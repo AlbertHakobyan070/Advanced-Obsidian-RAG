@@ -36,13 +36,13 @@ def _audit(n1, n2):
 
 @pytest.mark.parametrize("n1, n2", [(1, 2), ("1", "2")])
 def test_verdicts_reach_the_citations_as_int_or_string(n1, n2):
-    ans = Generator(_LLM(_audit(n1, n2))).generate("q", DOCS)
+    ans = Generator(_LLM(_audit(n1, n2)), verify_citations=True).generate("q", DOCS)
     assert [c.supported for c in ans.citations] == [True, False]
     assert ans.citations[1].note == "not in the source"
 
 
 def test_query_returns_the_verification(monkeypatch):
-    gen = Generator(_LLM(_audit(1, 2)))
+    gen = Generator(_LLM(_audit(1, 2)), verify_citations=True)
     rag = SimpleNamespace(generator=gen, search=lambda *a, **k: (DOCS, {"rerank_mode": "lexical"}))
     monkeypatch.setitem(serve_api._STATE, "rag", rag)
     monkeypatch.setattr(serve_api, "_generator_for", lambda provider, model: gen)

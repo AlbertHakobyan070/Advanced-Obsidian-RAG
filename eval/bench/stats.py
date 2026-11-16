@@ -5,11 +5,12 @@ Every mean carries a percentile-bootstrap 95% CI with a FIXED seed, so
 re-running the same rows reproduces the same interval; an interval that moves
 on a re-run reads as a different result. A-vs-B comparisons are PAIRED (same
 questions, same order): the per-question difference has far less variance than
-two independent means, so paired_diff_ci bootstraps that difference, and
-mcnemar_exact is the exact two-sided test for binary metrics, from the
-discordant counts alone. shapley() splits a value function's total across
-factors by exact enumeration (cheap for the six pipeline factors): the ladder
-shows one ordering of the components, Shapley averages over all of them.
+two independent means, so paired_diff_ci bootstraps that difference,
+paired_ratio_ci the median per-question ratio (latency), and mcnemar_exact is
+the exact two-sided test for binary metrics, from the discordant counts alone.
+shapley() splits a value function's total across factors by exact enumeration
+(cheap for the six pipeline factors): the ladder shows one ordering of the
+components, Shapley averages over all of them.
 """
 from __future__ import annotations
 
@@ -42,6 +43,31 @@ def paired_diff_ci(a: Sequence[float], b: Sequence[float], **kw) -> tuple[float,
     if len(a) != len(b):
         raise ValueError(f"paired_diff_ci: {len(a)} vs {len(b)} rows — not paired")
     return bootstrap_ci([y - x for x, y in zip(a, b)], **kw)
+
+
+def paired_ratio_ci(a: Sequence[float], b: Sequence[float], seed: int,
+                    n_boot: int = 10_000) -> tuple[float, float, float]:
+    """Median over PAIRED rows (same questions, same order) of b / a, with a 95%
+    percentile bootstrap over the rows: (median, lo, hi). The latency effect of an
+    arm: a ratio per question cancels what a slow minute does to both arms, and the
+    median keeps one stalled search from moving it. A ratio to 0 is undefined, so
+    every `a` must be above 0. No rows: nan, as bootstrap_ci."""
+    a_arr, b_arr = np.asarray(list(a), dtype=float), np.asarray(list(b), dtype=float)
+    if a_arr.size != b_arr.size:
+        raise ValueError(f"paired_ratio_ci: {a_arr.size} vs {b_arr.size} rows — not paired")
+    if np.any(a_arr <= 0):
+        raise ValueError(f"paired_ratio_ci: {int(np.sum(a_arr <= 0))} baseline value(s) <= 0, "
+                         f"where b / a is undefined")
+    r = b_arr / a_arr
+    if r.size == 0:
+        return (math.nan, math.nan, math.nan)
+    med = float(np.median(r))
+    if r.size == 1 or np.all(r == r[0]):
+        return (med, med, med)
+    rng = np.random.default_rng(seed)
+    meds = np.median(r[rng.integers(0, r.size, size=(n_boot, r.size))], axis=1)
+    lo, hi = np.quantile(meds, [0.025, 0.975])
+    return (med, float(lo), float(hi))
 
 
 def mcnemar_exact(n01: int, n10: int) -> float:

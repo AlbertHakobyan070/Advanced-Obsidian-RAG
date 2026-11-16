@@ -87,6 +87,8 @@ A 4-5B param Q8 model is capable but smaller than flagship closed-source
 models. Two things keep citation quality high:
 - `src/prompts/generation.yaml` is written with explicit, strict citation
   rules (small models need tighter constraints than large ones).
-- `verify_citations: true` runs a second local pass to audit each
-  citation. It's free locally — just slower. Keep
-  `src/prompts/verify.yaml` short.
+- `audit_mode: full` (or the legacy `verify_citations: true`) runs the opt-in
+  citation audit's LLM pass: one more local call that reads the answer against all
+  of its sources and judges each citation. It's free locally — just slower.
+  `deterministic` runs only the free checks; `gated` makes that call only for an
+  answer they flag. Keep `src/prompts/verify.yaml` short.

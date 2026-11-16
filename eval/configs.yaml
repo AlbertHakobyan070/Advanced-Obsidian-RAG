@@ -34,11 +34,39 @@ configs:
   # The free kill gate of docs/laya-finetune.md §2 (step 0): does the teacher
   # beat the shipped reranker at all? The shipped pipeline with HyDE off (so no
   # LLM is in the loop), and ONLY the reranker differs. The report pairs them.
+  # rerank_pool: 0 pins these four uncapped (every fused candidate is reranked), so
+  # they keep their meaning if the shipped retrieval.rerank_pool default changes.
   rr-minilm:            # the shipped MiniLM cross-encoder, in process
     top_k: 10
     hyde: false
     rerank: cross_encoder
+    rerank_pool: 0
   rr-bge-m3-http:       # bge-reranker-v2-m3 behind retrieval.rerank_http (embed-sidecar, SIDECAR_TASK=rerank)
     top_k: 10
     hyde: false
     rerank: http
+    rerank_pool: 0
+  # Decision-model spike (docs/decision-rerank-spike.md): the same http lane,
+  # served by tools/decision-rerank; the name says which model was behind it.
+  rr-nanojev-http:      # nano-jev v1.0 P(directly answers), CPU
+    top_k: 10
+    hyde: false
+    rerank: http
+    rerank_pool: 0
+  rr-kev4b-http:        # Kev-4B P(true) via llama.cpp /v1/systemone
+    top_k: 10
+    hyde: false
+    rerank: http
+    rerank_pool: 0
+  # The rerank pool cap (retrieval.rerank_pool): rr-minilm with only the first N fused
+  # candidates reranked; each arm pairs against rr-minilm. p-fast is the fast profile.
+  rp-40:  {top_k: 10, hyde: false, rerank: cross_encoder, rerank_pool: 40}
+  rp-20:  {top_k: 10, hyde: false, rerank: cross_encoder, rerank_pool: 20}
+  rp-12:  {top_k: 10, hyde: false, rerank: cross_encoder, rerank_pool: 12}
+  p-fast: {top_k: 10, rerank: none, auto_preset: false, hyde: false, decompose: false, gate: false, omnisearch: false, hype: false}   # the retrieval keys of profiles.fast (T7 pins the equality)
+  # Reranker-spec arms (bench only): `reranker:` overrides cross_encoder_max_length / _backend /
+  # _onnx_file for a reranker of the arm's own, built from config.yaml with the Reranker's own
+  # checks; each pairs against rr-minilm.
+  ml-256:     {top_k: 10, hyde: false, rerank: cross_encoder, rerank_pool: 0, reranker: {max_length: 256}}
+  rp20-ml256: {top_k: 10, hyde: false, rerank: cross_encoder, rerank_pool: 20, reranker: {max_length: 256}}
+  onnx-q8:    {top_k: 10, hyde: false, rerank: cross_encoder, rerank_pool: 0, reranker: {backend: onnx}}

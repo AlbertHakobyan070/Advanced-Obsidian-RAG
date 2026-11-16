@@ -34,8 +34,10 @@ class _Search:
     def __call__(self, question, **kw):
         self.calls.append(kw)
         docs = _search_docs()
-        return docs[:kw.get("top_k") or 3], {
-            "rerank_top_k": kw.get("top_k") or 3, "rerank_mode": "cross_encoder",
+        k, cap = kw.get("top_k") or 3, kw.get("rerank_pool") or 0
+        return docs[:k], {
+            "rerank_top_k": k, "rerank_mode": "cross_encoder",
+            "rerank_pool": max(cap, k) if cap else 0,       # as search() echoes the cap it applied
             "rerank_instruction": "prefer primary sources",
             "parent_context": bool(kw.get("parent_context")), "parent_swaps": 0,
             "parent_siblings_dropped": 0, "neighbor_context": False, "neighbors_added": 0,
@@ -136,6 +138,15 @@ def test_walk_adds_chunks_and_reranks_to_the_same_top_k():
     assert {"graph_seed", "graph_expand", "graph_rerank"} <= set(t)
     assert t["total"] == pytest.approx(10.0 + t["graph_seed"] + t["graph_expand"] + t["graph_rerank"],
                                        abs=0.05)
+
+
+def test_rerank_pool_reaches_the_search_but_never_caps_the_union_rerank():
+    rag = _rag(_Graph(walked_ids=["w1", "w2"]))
+    rag.graph_search("q", graph={"depth": 1}, top_k=3, rerank_pool=3)
+    assert rag.search.calls == [{"top_k": 3, "rerank_pool": 3,
+                                 "parent_context": False, "neighbor_context": False}]
+    (call,) = rag.reranker.calls
+    assert call["ids"] == ["n1", "c1", "p1", "w1", "w2"]            # 5 > the cap of 3: uncapped
 
 
 def test_walk_with_no_additions_returns_the_search_result_unreranked():

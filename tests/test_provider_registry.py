@@ -290,3 +290,42 @@ def test_a_routing_proxy_reports_the_model_that_answered():
     assert llm._complete_openai_compatible("s", "u", 0.0, 5).model == "openai/gpt-oss-120b"
     reported[:] = [None]                                   # a provider that says nothing
     assert llm._complete_openai_compatible("s", "u", 0.0, 5).model == "auto"
+
+
+@pytest.mark.parametrize("kind", ["openai", "anthropic"])
+def test_a_timeout_goes_to_a_per_call_copy_of_the_sdk_client(kind):
+    """complete(timeout=) sends through the SDK client's with_options(timeout=) and passes
+    nothing else, so the SDK keeps its retries and the timeout bounds each attempt. The
+    shared client is never changed: a concurrent call keeps its own settings."""
+    from types import SimpleNamespace as NS
+    log = []
+    llm = LLMClient(provider=kind, model="m", api_key="x", base_url="http://127.0.0.1:9")
+
+    def sdk(name, **extra):
+        def create(**kw):
+            log.append(name)
+            if name == "timed":
+                assert llm._client is base                 # in flight: the shared client is untouched
+            if kind == "anthropic":
+                return NS(content=[NS(type="text", text="ok")], usage=None)
+            return NS(choices=[NS(message=NS(content="ok"))], usage=None, model="m")
+        return NS(messages=NS(create=create), chat=NS(completions=NS(create=create)), **extra)
+    timed = sdk("timed")
+    llm._client = base = sdk("base", with_options=lambda **kw: log.append(kw) or timed)
+    assert llm.complete("s", "u", timeout=7).text == "ok"
+    llm.complete("s", "u")
+    assert log == [{"timeout": 7}, "timed", "base"] and llm._client is base
+    # The real SDK client _build_client returns for this kind has with_options, and it keeps its retries.
+    real = LLMClient(provider=kind, model="m", api_key="x", base_url="http://127.0.0.1:9")._client
+    copy = real.with_options(timeout=7)
+    assert real.max_retries > 0
+    assert (copy.timeout, copy.max_retries) == (7, real.max_retries) and real.timeout != 7
+
+
+def test_a_client_without_with_options_cannot_take_a_timeout():
+    """Refused before any request, naming the provider kind: "local" runs on the openai package."""
+    from types import SimpleNamespace as NS
+    llm = LLMClient(provider="local", model="m", api_key="x", base_url="http://127.0.0.1:9/v1")
+    llm._client = NS(chat=NS(completions=NS(create=lambda **kw: pytest.fail("a request was sent"))))
+    with pytest.raises(NotImplementedError, match="local"):
+        llm.complete("s", "u", timeout=7)

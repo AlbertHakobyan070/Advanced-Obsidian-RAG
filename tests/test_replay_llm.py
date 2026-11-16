@@ -36,6 +36,12 @@ def test_a_hit_answers_with_the_stores_model_label(tmp_path):
     assert r.text == "draft one" and r.model == llm.model == "claude-sonnet-5-5"
 
 
+def test_a_timeout_is_accepted_and_ignored(tmp_path):
+    # The generator's audit call passes timeout=; the prompt key (so every store) is unchanged.
+    llm = ReplayLLM(_store(tmp_path / "s.jsonl", _done("sys", "u1", "draft one")))
+    assert llm.complete(system="sys", user="u1", max_tokens=500, timeout=45).text == "draft one"
+
+
 def test_replay_miss_raises_and_records_nothing(tmp_path):
     llm = ReplayLLM(_store(tmp_path / "s.jsonl", _done("sys", "u1", "x")), mode="replay")
     with pytest.raises(ReplayMiss):
@@ -104,7 +110,7 @@ class _Rag:
     def search(self, q, **kw):
         return [_Doc("1", "a.md"), _Doc("2", "b.md")], {
             "timings": {"total": 1.0}, "lanes_run": {}, "cold": False,
-            "hyde_cache": self.hyde_status}
+            "hyde_cache": self.hyde_status, "candidates": 2, "reranked": [2]}
 
 
 def _q(i, text="q?"):

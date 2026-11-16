@@ -1,8 +1,8 @@
 site_name: Noetrix
 site_description: >-
   Grounded, cited question-answering over your own documents — hybrid
-  retrieval, scope routing, a code lane, swappable reranking, and
-  citation-audited generation, running on free / local infrastructure.
+  retrieval, scope routing, a code lane, swappable reranking, and grounded
+  generation with an opt-in citation audit, running on free / local infrastructure.
 site_url: ""
 repo_url: https://github.com/AlbertHakobyan070/Advanced-Obsidian-RAG
 repo_name: Advanced-Obsidian-RAG

@@ -528,3 +528,19 @@ def test_the_protected_names_are_the_ones_config_gives_each_lane(monkeypatch, tm
         _build_argv("ingest_notebooks", {"output": "data/src_code_chunks.jsonl"})
     argv = _build_argv("ingest_notebooks", {"output": "data/code_chunks.jsonl"})   # nobody's now
     assert argv[argv.index("--output") + 1].endswith("code_chunks.jsonl")
+
+
+@pytestmark_console
+def test_a_scoped_md_run_may_not_write_the_chunks_file_config_names(monkeypatch, tmp_path):
+    """paths.chunks_file pointed elsewhere moves the markdown lane's canonical
+    file; refusing only the built-in chunks.jsonl would guard the wrong one."""
+    import manage_api
+    from src.utils.config_loader import Config
+    monkeypatch.setattr(manage_api, "CFG", Config(
+        {"paths": {"chunks_file": "data/md_chunks.jsonl"}}, tmp_path))
+    for out in ("data/md_chunks.jsonl", "data/MD_CHUNKS.JSONL"):   # NTFS: same file
+        with pytest.raises(ValueError):
+            _build_argv("ingest_md", {"include_path": "Inbox", "output": out})
+    argv = _build_argv("ingest_md", {"include_path": "Inbox",
+                                     "output": "data/chunks.jsonl"})   # nobody's now
+    assert Path(argv[argv.index("--output") + 1]).name == "chunks.jsonl"

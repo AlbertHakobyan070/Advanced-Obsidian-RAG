@@ -21,12 +21,18 @@ def test_the_mcp_config_block_loads(name):
     if not (ROOT / name).is_file():
         pytest.skip(f"no {name} in this checkout")
     mcp = load_config(ROOT / name).get("mcp")
-    assert set(mcp) == {"port", "startup_retry_s", "timeouts_s", "search_defaults"}
+    assert set(mcp) == {"port", "startup_retry_s", "timeouts_s", "search_defaults", "codemode"}
     assert set(mcp["timeouts_s"]) == {"default", "query", "compare", "job_log_margin"}
     assert set(mcp["search_defaults"]) == {"include_text", "max_sources"}
     numbers = [mcp["port"], mcp["startup_retry_s"], *mcp["timeouts_s"].values(),
                *mcp["search_defaults"].values()]
     assert all(isinstance(v, (int, float)) for v in numbers)
+    codemode = mcp["codemode"]
+    assert set(codemode) == {"enabled", "timeout_s", "memory_mb", "disk_mb", "max_output_chars", "max_script_chars",
+                             "max_calls", "allow"}
+    assert codemode["enabled"] is False                     # off as shipped; docs/mcp.md "Codemode"
+    assert all(type(codemode[k]) is int for k in set(codemode) - {"enabled", "allow"})
+    assert codemode["allow"] and all(isinstance(op, str) for op in codemode["allow"])
 
 
 def test_the_sdk_is_installed_and_our_package_does_not_shadow_it():

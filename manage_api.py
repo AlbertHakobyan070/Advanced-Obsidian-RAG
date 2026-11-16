@@ -59,6 +59,7 @@ from eval.bench.questions import (
 from eval.bench.relevance import norm_file
 from src import index_ops
 from src.index_ops import DROP, HYPE_SIDECAR, rewrite_jsonl
+from src.generation.citation_audit import AUDIT_MODES, resolve_mode
 from src.retrieval.sparse_tantivy import SPARSE_BACKENDS
 from src.utils.branding import CONSOLE_API_TITLE, CONSOLE_SERVICE
 from src.utils.chroma_client import persistent_client
@@ -2953,6 +2954,19 @@ EDITABLE_SETTINGS: dict[str, dict] = {
     "retrieval.cross_encoder_device": {"kind": "enum", "restart": ":8051",
                                      "values": [],
                                      "label": "Cross-encoder device"},
+    "retrieval.cross_encoder_backend": {"kind": "enum", "restart": ":8051",
+                                     "values": ["torch", "onnx"],
+                                     "label": "Cross-encoder backend",
+                                     "desc": "onnx is opt-in: MiniLM-style cross-encoders only, on CPU, its "
+                                             "file downloaded once on first use; measure it before switching."},
+    "retrieval.cross_encoder_onnx_file": {"kind": "str", "restart": ":8051",
+                                     "label": "ONNX file in the model's Hugging Face repo (onnx backend)"},
+    # A whole number, written bare so YAML reads an int; a bad one is refused at Save
+    # with the startup check's message.
+    "retrieval.rerank_pool":        {"kind": "str",  "restart": ":8051",
+                                     "label": "Rerank pool (fused candidates the reranker scores)",
+                                     "desc": "The first N fused candidates are reranked, the rest are cut "
+                                             "(0 = all; never fewer than a call's top_k)."},
     "retrieval.rerank_mode":        {"kind": "enum", "restart": ":8051",
                                      "values": ["cross_encoder", "lexical",
                                                 "http", "none", "laya"],
@@ -3013,6 +3027,23 @@ EDITABLE_SETTINGS: dict[str, dict] = {
                                      "label": "Generation endpoint (legacy providers only)"},
     "generation.model":             {"kind": "str",  "restart": ":8051",
                                      "label": "Generation model id"},
+    # "null" keeps the legacy generation.verify_citations switch; "off" lands quoted
+    # (see _persist_section_keys), since YAML reads a bare off as false.
+    "generation.audit_mode":        {"kind": "enum", "restart": ":8051",
+                                     "values": ["null", *AUDIT_MODES],
+                                     "label": "Citation audit",
+                                     "desc": "deterministic = free checks only; gated = one more LLM call "
+                                             "for a flagged answer; full = for every cited answer; "
+                                             "null = follow generation.verify_citations."},
+    "generation.audit.min_coverage": {"kind": "str", "restart": ":8051",
+                                     "label": "Citation audit: minimum coverage (0 to 1)",
+                                     "desc": "deterministic / gated: a citation whose citing sentence shares "
+                                             "less than this share of its content words with the cited "
+                                             "chunk is flagged."},
+    "generation.audit.timeout_s":   {"kind": "str", "restart": ":8051",
+                                     "label": "Citation audit: LLM call time limit (seconds)",
+                                     "desc": "gated / full: seconds each attempt of the audit's LLM call "
+                                             "may wait; the client's own retries come on top."},
     # Graph tab "suggest label" backend. Values are filled in at request time
     # from the providers: registry; "null" = the generation role's backend.
     # Read per request, so nothing restarts.
@@ -3299,6 +3330,29 @@ def _yaml_key_index(lines: list[str]) -> list[tuple[int, str, "re.Match[str]"]]:
 _CONFIG_WRITE_LOCK = threading.RLock()
 
 
+def _yaml_scalar(sval: str) -> str:
+    """The text the config writer puts after a key. Bare when it is safe, i.e. YAML reads it
+    back as typed or as the number it spells; true / false stay bare too, the console's own
+    spelling of a boolean. Quoted: anything that YAML would mangle (paths with ':' etc.),
+    and every other spelling of a YAML boolean word (Off, YES, True ...): a bare off is
+    false, not the audit mode "off"."""
+    if re.fullmatch(r"[\w.\-/]+", sval) and (
+            sval.lower() not in ("on", "off", "yes", "no", "true", "false") or sval in ("true", "false")):
+        return sval
+    # Backslashes first: in a double-quoted value YAML reads \n, \x41 ... as escapes.
+    return '"' + sval.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _read_back(dotted: str, sval: str) -> Any:
+    """What YAML reads from the line the writer writes for `sval`. A ValueError naming the
+    key when it cannot read it at all (a control character, say), so a caller answers 400."""
+    try:
+        return yaml.safe_load(_yaml_scalar(sval))
+    except yaml.YAMLError as e:
+        raise ValueError(f"{dotted}: YAML cannot read this value back "
+                         f"({getattr(e, 'problem', None) or type(e).__name__})") from e
+
+
 def _persist_section_keys(cfg_path: Path, changes: dict[str, Any]) -> list[str]:
     """Rewrite dotted keys in config.yaml IN PLACE, preserving comments and
     layout.
@@ -3318,9 +3372,8 @@ def _persist_section_keys(cfg_path: Path, changes: dict[str, Any]) -> list[str]:
             sval = ("true" if value else "false") if isinstance(value, bool) else str(value)
             if any(c in sval for c in "\r\n"):
                 raise ValueError(f"{dotted}: newlines not allowed")
-            # quote strings that YAML would mangle (paths with ':' etc.)
-            if not re.fullmatch(r"[\w.\-/]+", sval):
-                sval = '"' + sval.replace('"', '\\"') + '"'
+            _read_back(dotted, sval)            # a line YAML cannot read is never written
+            sval = _yaml_scalar(sval)
             hits = [(i, m) for i, path, m in index if path == dotted]
             if not hits:
                 raise ValueError(f"{dotted}: no such key in {cfg_path.name} — add it "
@@ -3416,6 +3469,22 @@ def settings() -> dict:
         "null", "local", *(disk_cfg.get("embedding.providers") or {})]
     editable["graph.embedding_provider"]["value"] = (
         disk_cfg.get("graph.embedding_provider") or "null")
+    # Same "null" round-trip. A value outside the list (a bare YAML off reads as false, which
+    # :8051 refuses) is offered as its own option, spelt as the page spells it, so saving
+    # another field cannot quietly rewrite it to the list's first entry.
+    audit_mode = disk_cfg.get("generation.audit_mode")
+    shown = "null" if audit_mode is None else audit_mode
+    editable["generation.audit_mode"]["value"] = shown
+    editable["generation.audit_mode"]["values"] = _with_current(
+        editable["generation.audit_mode"]["values"],
+        json.dumps(shown) if isinstance(shown, bool) else shown)
+    # What runs, read as Reranker.from_config reads it: the code default when the key is
+    # absent (every config.yaml written before it), lower-cased otherwise, and any other
+    # value offered as its own option; else the page would post its first option on every save.
+    backend = str(disk_cfg.get("retrieval.cross_encoder_backend", "torch")).lower()
+    editable["retrieval.cross_encoder_backend"]["value"] = backend
+    editable["retrieval.cross_encoder_backend"]["values"] = _with_current(
+        editable["retrieval.cross_encoder_backend"]["values"], backend)
     editable["embedding.provider"]["values"] = _embedding_provider_values(disk_cfg)
     return {
         "embedders": _embedder_options(disk_cfg),
@@ -3427,7 +3496,14 @@ def settings() -> dict:
         "providers": provider_details,
         "hub": _hub_credentials(),
         "rerankers": [{"id": k, **v} for k, v in KNOWN_RERANKERS.items()],
-        "rerank_profiles": [{"id": k, **v} for k, v in RERANK_PROFILES.items()],
+        # A setup that sets a model sets the backend too (torch): onnx scores MiniLM-style models
+        # only, so applying one restores torch, and the page's active mark compares the backend.
+        # ponytail: added as served, since src/retrieval is frozen after M1; into RERANK_PROFILES in 0.34.
+        "rerank_profiles": [
+            {"id": k, **v, "settings": {**v["settings"], **(
+                {"retrieval.cross_encoder_backend": "torch"}
+                if "retrieval.cross_encoder_model" in v["settings"] else {})}}
+            for k, v in RERANK_PROFILES.items()],
         "gpu": gpu,
         "vault_path": str(CFG.get("pdf.vault_path") or CFG.get("parser.vault_path")),
         "inbox_dir": CFG.get("webui.inbox_dir") or "Inbox",
@@ -3443,6 +3519,13 @@ def settings() -> dict:
             for feat in EXPERIMENTAL_FEATURES
         ],
     }
+
+
+# The KNOWN_RERANKERS the onnx backend can score: onnx_reranker.py returns raw logits, so it takes
+# only a MiniLM-style cross-encoder (one whose config declares an Identity activation) and refuses
+# any other at its first load, which fails every search.
+# ponytail: a hand-kept list; a per-model flag in KNOWN_RERANKERS in 0.34 (src/retrieval is frozen after M1).
+_ONNX_RERANKERS = frozenset({"cross-encoder/ms-marco-MiniLM-L-6-v2"})
 
 
 @app.post("/api/settings")
@@ -3588,6 +3671,63 @@ def settings_update(body: SettingsIn) -> dict:
                           f"{known['context_length']}-token context limit"},
                 status_code=400,
             )
+
+    # Keys :8051 checks when it starts: the same rules here, on the value as YAML will read
+    # the written line, so a save cannot write one that stops the next restart.
+    # ponytail: the rules are copied from src/pipeline._pool_cap and Generator.__init__ (importing
+    # them would load the pipeline's modules into the console); tests/test_config_writer.py
+    # holds each message to the startup check's.
+    def read_back(key):
+        return _read_back(key, changes[key])
+
+    def merged(key, default):           # the saved value, else the one on disk
+        return read_back(key) if key in changes else disk_cfg.get(key, default)
+
+    refusal = None
+    try:                                # ValueError: a value YAML cannot read, or a pair startup refuses
+        if "retrieval.rerank_pool" in changes:
+            v = read_back("retrieval.rerank_pool")
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                refusal = (f"retrieval.rerank_pool must be a whole number >= 0 (0 = every fused "
+                           f"candidate reaches the reranker), got {v!r}")
+        if refusal is None and "generation.audit.min_coverage" in changes:
+            v = read_back("generation.audit.min_coverage")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+                refusal = f"generation.audit.min_coverage must be a number from 0 to 1, got {v!r}"
+        if refusal is None and "generation.audit.timeout_s" in changes:
+            v = read_back("generation.audit.timeout_s")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < float("inf"):
+                refusal = (f"generation.audit.timeout_s must be a finite number of seconds greater "
+                           f"than 0, got {v!r}")
+        if refusal is None and "generation.audit_mode" in changes:
+            # the pair startup refuses: a mode other than full next to verify_citations: true
+            resolve_mode(read_back("generation.audit_mode"),
+                         disk_cfg.get("generation.verify_citations", False))
+        if refusal is None and {"retrieval.cross_encoder_backend",
+                                "retrieval.cross_encoder_device"} & changes.keys():
+            # The pair startup refuses: the onnx backend runs on CPU. Reranker's own check
+            # (_check_backend, run by __init__, which loads no model), on the values as
+            # Reranker.from_config reads them.
+            from src.retrieval.reranker import Reranker
+            Reranker("(backend / device check)",
+                     device=merged("retrieval.cross_encoder_device", "auto"),
+                     backend=str(merged("retrieval.cross_encoder_backend", "torch")).lower())
+        if refusal is None and {"retrieval.cross_encoder_backend",
+                                "retrieval.cross_encoder_model"} & changes.keys():
+            # The pair every search refuses (see _ONNX_RERANKERS), for the known models; any other
+            # model id is left to onnx_reranker.py's own check at its first load.
+            from src.retrieval.reranker import KNOWN_RERANKERS
+            model = merged("retrieval.cross_encoder_model", None)
+            if (str(merged("retrieval.cross_encoder_backend", "torch")).lower() == "onnx"
+                    and model in KNOWN_RERANKERS and model not in _ONNX_RERANKERS):
+                refusal = (f"retrieval.cross_encoder_backend: onnx scores only MiniLM-style "
+                           f"cross-encoders, and retrieval.cross_encoder_model {model!r} is not one, "
+                           f"so every cross_encoder search would fail: set the backend to torch for this model, "
+                           f"or pick {', '.join(sorted(_ONNX_RERANKERS))}")
+    except ValueError as e:
+        refusal = str(e)
+    if refusal is not None:
+        return JSONResponse({"ok": False, "error": refusal}, status_code=400)
 
     if not changes:
         return {"ok": True, "written": [], "note": "nothing changed", "notes": notes}
@@ -5821,14 +5961,14 @@ PIPELINE_STATE_KEYS: tuple[str, ...] = (
     "retrieval.route.per_target", "retrieval.route.max_targets", "retrieval.route.max_new",
     "retrieval.rerank_mode", "retrieval.rerank_top_k", "retrieval.cross_encoder_model",
     "retrieval.cross_encoder_device", "retrieval.rerank_instruction",
-    "retrieval.rerank_http.base_url",
+    "retrieval.rerank_http.base_url", "retrieval.rerank_pool",
     "retrieval.laya.enabled", "retrieval.laya.model_dir", "retrieval.laya.device",
     "retrieval.relevance_gate.enabled", "retrieval.relevance_gate.scorer",
     "retrieval.relevance_gate.threshold",
     "retrieval.parent_context", "retrieval.neighbor_context", "retrieval.parents_file",
     "retrieval.neighbor_max_per_doc", "retrieval.neighbor_max_total",
     "generation.provider", "generation.model", "generation.max_tokens",
-    "generation.temperature", "generation.verify_citations",
+    "generation.temperature", "generation.verify_citations", "generation.audit_mode",
     "graph.enabled", "graph.file_type", "graph.max_depth", "graph.max_per_hop",
     "graph.max_total", "graph.seed_top_k", "graph.bridges", "graph.cross_canvas",
     "graph.wikilinks", "graph.direction", "graph.edge_types",

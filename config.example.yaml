@@ -260,7 +260,11 @@ generation:
   model: "auto"
   temperature: 0.1
   max_tokens: 2500
-  verify_citations: false                          # text-embedding-3-small native dim
+  verify_citations: false   # legacy switch: true means audit_mode "full" when audit_mode is null
+  audit_mode: null          # null | "off" | deterministic | gated | full  (quote "off")
+  audit:
+    min_coverage: 0.5       # deterministic / gated: a citation whose citing sentence shares less than this fraction of its content words with the cited chunk is flagged
+    timeout_s: 45           # gated / full: seconds the audit's LLM call may wait, per attempt; the SDK's retries come on top; when it runs out the answer stays and audit.error says so
   # Reserved legacy `local` provider (KoboldCPP/OpenAI-compatible). Prefer a
   # named registry entry for new setups; this block preserves older configs.
   local:
@@ -280,6 +284,7 @@ retrieval:
   tantivy_filter_pool: 2000                 # tantivy only: hits a filtered lane (scope/code, generated_mode drop) filters
   rrf_k: 60
   rerank_top_k: 7
+  rerank_pool: 40  # how many fused candidates, best first, reach the reranker (40 selected on the dev split for the in-process MiniLM cross-encoder, but it caps every rerank mode and every preset); 0 = all (the pre-0.33 behaviour: it keeps the 0.32 ranking, e.g. for lexical, http or laya). Never fewer than the call's top_k. A row cut here cannot be returned.
   rerank_mode: cross_encoder                # cross_encoder | http | lexical | none | laya; anything else is a startup error
                                             # (laya = EXPERIMENTAL, see laya: below)
   # Any HF cross-encoder id. Bigger rerankers score better on public benchmarks
@@ -292,6 +297,11 @@ retrieval:
   cross_encoder_model: "cross-encoder/ms-marco-MiniLM-L-6-v2"
   cross_encoder_max_length: 512     # bge-base hard limit; v2-m3 supports 8192
   cross_encoder_device: auto        # auto | cpu | cuda | cuda:0 | cuda:1
+  cross_encoder_backend: torch      # torch | onnx; anything else is a startup error. onnx (opt-in) scores with onnxruntime on CPU, so the device must be auto or cpu, and fetches cross_encoder_onnx_file on first use
+  cross_encoder_onnx_file: onnx/model_quint8_avx2.onnx   # a file inside the cross_encoder_model's Hugging Face repo, used when the backend is onnx; onnx/model.onnx is the unquantized one; the avx512 files need an AVX-512 CPU
+  warm_on_boot: false   # true = when :8051 starts, load the in-process cross-encoder and make one embedding call,
+                        # so the first request is not the slow one; boot waits for both, and a fresh install
+                        # downloads the cross-encoder then. false = load on first use, the behaviour before 0.33
   # Used only when rerank_mode: http. Point at any OpenAI-style /v1/rerank
   # service (llama.cpp --reranking, TEI, Infinity, etc.).
   rerank_http:
@@ -354,9 +364,11 @@ retrieval:
   # generated hits cite. Weighting them individually is a much finer
   # instrument than "more keyword, less vector".
   #
-  # A weight of 0 does NOT disable a lane: its candidates still reach the
-  # reranker, they just stop contributing to the fused ORDER. To remove a
-  # lane, turn the lane off.
+  # A weight of 0 does NOT disable a lane: its candidates stay in the pool,
+  # they just stop contributing to the fused ORDER. A candidate found only by
+  # a zero-weighted lane ranks last in that order, so retrieval.rerank_pool
+  # cuts it first and it may never reach the reranker. To remove a lane, turn
+  # the lane off.
   #
   # Per-call override: {"lane_weights": {"sparse": 1.5}} on /search and
   # /query. Per-preset override: a lane_weights map inside retrieval.presets.*.
@@ -386,14 +398,14 @@ retrieval:
     enabled: true
     path: data/cache/hyde.sqlite
   # If a query mentions a course/domain, bias retrieval toward it
-  metadata_boost: false     # off by default: no effect after rerank, -0.040 nDCG@10 without it (dev, 2026-10-11)
+  metadata_boost: false     # off by default: no effect after rerank with the pool uncapped, -0.040 nDCG@10 without it (dev, 2026-10-11)
   # Scope lanes: when the query names a domain or content type (retrieval.
   # domain_signals / content_signals), add the filtered dense_scope and
   # sparse_scope lanes to the fusion. false = the scope is still DETECTED (and
   # echoed as retrieval.scope) but those two lanes are neither run nor fused.
   # Independent of metadata_boost above. Per-call override: {"scope_lanes": false}
   # on /search, /query and /compare.
-  scope_lanes: false        # off by default: same evidence; the scope is still detected
+  scope_lanes: false        # off by default: same evidence with the pool uncapped; the scope is still detected
   # Per-file cap on the FINAL list: at most this many chunks of one source file,
   # best first; if that leaves fewer than top_k, the skipped ones fill the tail.
   # Stops one book filling every seat and crowding out a second source.
@@ -490,9 +502,10 @@ retrieval:
 
   # File types that count as "the author's own code" for the code lane: when a
   # code-intent query fires, an extra dense+sparse pass restricted to these
-  # types joins the RRF fusion, guaranteeing actual script/notebook chunks
-  # reach the reranker (they're ~2.4% of the corpus and otherwise get
-  # outscored by lecture PDFs that merely mention the same keywords).
+  # types joins the RRF fusion, giving actual script/notebook chunks seats in
+  # the fused pool (they're ~2.4% of the corpus and otherwise get outscored by
+  # lecture PDFs that merely mention the same keywords); only the first
+  # retrieval.rerank_pool of that pool reach the reranker (0 = all).
   code_file_types: [ipynb, py, r, rmd]
 
   # ------------------------------------------------------------------
@@ -579,15 +592,26 @@ retrieval:
   # Named retrieval presets — per-query bundles of overrides, selected via
   # POST /query {"preset": "code"}, `python main.py query --preset code`, or
   # the Streamlit sidebar. The "code" preset is auto-applied when a query
-  # trips hyde_skip_signals (wider candidate pool so BM25's code hits survive
-  # RRF fusion and reach the reranker). Omitted keys fall back to the
-  # defaults above.
+  # trips hyde_skip_signals (wider candidate pool so BM25's code hits get
+  # seats in the fused pool). retrieval.rerank_pool caps presets too: a preset
+  # may set its own rerank_pool, none of these does, so only the first
+  # rerank_pool of a widened pool reach the reranker (a call sends
+  # rerank_pool: 0 for all). Omitted keys fall back to the defaults above.
   # (presets may also set `omnisearch: true` to include the live-vault lane)
   presets:
     code:      {rerank_top_k: 10, use_hyde: false, dense_top_k: 40, sparse_top_k: 40, boost_code: true}
     concept:   {rerank_top_k: 5,  use_hyde: false}
     synthesis: {rerank_top_k: 10, use_hyde: false, dense_top_k: 30, sparse_top_k: 30, parent_context: true, neighbor_context: true}
     fresh:     {rerank_top_k: 8,  omnisearch: true}
+
+
+# Execution profiles: a named bundle of REQUEST fields (the names /search and /query accept).
+# Per call: an explicit request field > profile > preset > the defaults above.
+# A profile says how much work to spend; a preset says what shape the question has.
+profiles:
+  fast:     {rerank: none, auto_preset: false, hyde: false, decompose: false, gate: false, omnisearch: false, hype: false, audit_mode: "off"}
+  balanced: {rerank_pool: 40, audit_mode: deterministic}
+  strict:   {rerank_pool: 0, audit_mode: full}
 
 
 # ---------------------------------------------------------------------------
@@ -927,6 +951,27 @@ mcp:
   startup_retry_s: 8                # first tools/list wait for a down service; under Codex's 10 s startup budget
   timeouts_s: {default: 30, query: 180, compare: 240, job_log_margin: 15}
   search_defaults: {include_text: 700, max_sources: 5}   # noetrix_search fills these only when unset
+  codemode:
+    # noetrix_codemode: an agent-written Python script, run in a contained child process
+    # with `nx` (the client SDK) bound to the routes in `allow`. Windows only.
+    enabled: false          # off by default; read docs/mcp.md "Codemode" before turning it on
+    timeout_s: 45           # wall clock for the whole script, HTTP calls included
+    memory_mb: 256          # Job Object limit on the child
+    disk_mb: 64             # cap on the files under a script's scratch directory, added up 0.25 s after each pass
+    max_output_chars: 20000 # result + printed output; more is cut and marked truncated
+    max_script_chars: 20000 # a longer script is refused before anything starts
+    max_calls: 40           # nx calls per script, refused ones included
+    allow:                  # the ONLY routes a script can reach; every one must be read tier
+      - "POST /search"
+      - "POST /evidence_pack"
+      - "POST /graph/expand"
+      - "GET /chunks/{chunk_id}"
+      - "GET /outline"
+      - "GET /outline/{source}"
+      - "GET /stats"
+      - "GET /health"
+      - "GET /api/documents"
+      - "GET /api/vault/search"
 
 webui:
   # Management console (manage_api.py) — ingest/index/OCR/delete from a browser.

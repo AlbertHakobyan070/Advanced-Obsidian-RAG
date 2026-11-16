@@ -182,7 +182,9 @@ class Reranker:
                  http_timeout: int = 120,
                  instruction: str | None = None,
                  instruction_format: str = "prefix",
-                 laya_scorer: LayaScorer | None = None):
+                 laya_scorer: LayaScorer | None = None,
+                 backend: str = "torch",
+                 onnx_file: str = "onnx/model_quint8_avx2.onnx"):
         self.model_name = model_name
         self.top_k = top_k
         if mode not in RERANK_MODES:
@@ -203,6 +205,13 @@ class Reranker:
         self.device = (device or "").strip().lower() or None
         if self.device == "auto":
             self.device = None
+        # What runs the cross_encoder mode: torch (sentence-transformers), or
+        # opt-in onnx (onnx_reranker.py: onnxruntime on CPU, onnx_file from the
+        # model's own Hugging Face repo, fetched on first use). _get_model reads
+        # both at the first load, so a caller may still set them before then.
+        self.backend = backend
+        self.onnx_file = onnx_file
+        self._check_backend()
         # mode="http": the model is served OUT OF PROCESS behind an
         # OpenAI-style /v1/rerank endpoint (llama-server --reranking
         # --pooling rank). Same shape as the VLM-OCR lane, and the reason it
@@ -278,6 +287,9 @@ class Reranker:
             mode=mode,
             max_length=cfg.get("retrieval.cross_encoder_max_length", 512),
             device=cfg.get("retrieval.cross_encoder_device", "auto"),
+            backend=str(cfg.get("retrieval.cross_encoder_backend", "torch")).lower(),
+            onnx_file=cfg.get("retrieval.cross_encoder_onnx_file",
+                              "onnx/model_quint8_avx2.onnx"),
             http_url=cfg.get("retrieval.rerank_http.base_url"),
             http_model=cfg.get("retrieval.rerank_http.model"),
             http_timeout=cfg.get("retrieval.rerank_http.timeout", 120),
@@ -427,16 +439,37 @@ class Reranker:
         log.info("laya-reranked %d candidates -> top %d", len(docs), k)
         return reranked[:k]
 
+    def _check_backend(self) -> None:
+        """torch, or onnx on CPU. Run by __init__ and again by _get_model before
+        the load, so a value set after construction is refused the same way
+        instead of being scored by torch."""
+        if self.backend not in ("torch", "onnx"):
+            raise ValueError(
+                "retrieval.cross_encoder_backend must be 'torch' or 'onnx', "
+                f"got {self.backend!r}: fix it in config.yaml")
+        if self.backend == "onnx" and self.device not in (None, "cpu"):
+            raise ValueError(
+                f"retrieval.cross_encoder_device={self.device!r} cannot pin "
+                "cross_encoder_backend: onnx, because the onnx backend runs on "
+                "CPU: set the device to auto or cpu, or the backend to torch")
+
     def _get_model(self):
         if self._model is None:
-            from sentence_transformers import CrossEncoder
-            log.info("Loading cross-encoder: %s (max_length=%d, device=%s)",
-                     self.model_name, self.max_length, self.device or "auto")
+            self._check_backend()
+            log.info("Loading cross-encoder: %s (backend=%s, max_length=%d, device=%s)",
+                     self.model_name, self.backend, self.max_length,
+                     self.device or "auto")
             t0 = time.time()
-            kwargs: dict = {"max_length": self.max_length}
-            if self.device:
-                kwargs["device"] = self.device
-            self._model = CrossEncoder(self.model_name, **kwargs)
+            if self.backend == "onnx":
+                from src.retrieval.onnx_reranker import OnnxCrossEncoder
+                self._model = OnnxCrossEncoder(self.model_name, self.onnx_file,
+                                               self.max_length)
+            elif self.backend == "torch":
+                from sentence_transformers import CrossEncoder
+                kwargs: dict = {"max_length": self.max_length}
+                if self.device:
+                    kwargs["device"] = self.device
+                self._model = CrossEncoder(self.model_name, **kwargs)
             # Big rerankers (bge-reranker-v2-m3 is 568M params / 2.2 GB) take
             # minutes to load on CPU the first time. Say so, or the first query
             # after a restart looks like a hang.
@@ -494,7 +527,8 @@ class Reranker:
             scores = model.predict(pairs)
         except Exception as e:
             raise RerankerExecutionError(
-                f"cross-encoder {self.model_name!r} failed while loading or scoring "
+                f"cross-encoder {self.model_name!r} ({self.backend} backend) "
+                "failed while loading or scoring "
                 f"{len(pairs)} candidate(s) at max_length={self.max_length}: "
                 f"{type(e).__name__}: {e}"
             ) from e

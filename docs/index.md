@@ -36,9 +36,12 @@ It is a full retrieval pipeline rather than a thin wrapper:
   area, path or file type, without ever being able to empty the result set.
 - **A dedicated code lane** so scripts and notebooks surface for code questions
   instead of being buried under prose.
-- **Swappable reranking** — cross-encoder, external HTTP reranker, model-free
+- **Swappable reranking** — cross-encoder (ms-marco MiniLM by default, with an
+  optional plain-text ranking instruction), external HTTP reranker, model-free
   lexical, or none, plus an experimental fine-tuned scorer (Laya) behind a flag.
-- **Citation-audited generation** — answers cite their sources and can self-verify.
+- **An opt-in citation audit** — answers cite their sources; the audit's modes
+  (`off`, `deterministic`, `gated`, `full`) add free deterministic checks and,
+  where asked, one LLM call that reads the answer against all of its sources.
 - **A management console and an agent-facing API**, plus a reproducible
   evaluation suite.
 
@@ -137,3 +140,7 @@ It is a full retrieval pipeline rather than a thin wrapper:
   evidence for fair answer comparisons.
 
 What changed in each release is in the [Release notes](release-notes.md).
+
+## License
+
+Noetrix is licensed under the GNU Affero General Public License (AGPL). The exact terms are the `LICENSE` file of the public repository.

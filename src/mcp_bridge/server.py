@@ -8,8 +8,9 @@ import anyio
 import mcp_types as types
 from mcp.server.lowlevel import Server
 
+from src.mcp_bridge import codemode
 from src.mcp_bridge.client import Catalog, Services, ToolOutcome, call_route, fetch_catalog, timeout_for
-from src.mcp_bridge.tools import HEALTH, build_tool_list, health, resolve, validate
+from src.mcp_bridge.tools import CODEMODE, HEALTH, build_tool_list, health, resolve, validate
 from src.utils.branding import SERVICE_SLUG
 from src.utils.release import PRODUCT_VERSION
 
@@ -23,6 +24,8 @@ class _State:
         self.services = services
         self.retry_s = float(cfg.get("mcp.startup_retry_s"))
         self.search_defaults = dict(cfg.get("mcp.search_defaults"))
+        self.codemode = codemode.limits_from(cfg)     # every key has a fallback: no block, no tool
+        self.codemode_why: str | None = None          # why the tool is enabled but not listed
         self.catalog: Catalog | None = None
         self.tools: dict[str, types.Tool] = {}
         self._lock = threading.Lock()
@@ -36,7 +39,14 @@ class _State:
                                              retry_s=self.retry_s if self.catalog is None else 0)
                 for service, why in self.catalog.missing.items():
                     log.warning("%s tools not loaded: %s", service, why)
-                self.tools = {t.name: t for t in build_tool_list(self.catalog)}
+                listing = None
+                if self.codemode["enabled"]:
+                    self.codemode_why = codemode.unavailable(self.codemode, self.catalog, self.services)
+                    if self.codemode_why is None:
+                        listing = (codemode.describe(self.codemode), self.codemode["max_script_chars"])
+                    else:
+                        log.warning("%s not loaded: %s", CODEMODE, self.codemode_why)
+                self.tools = {t.name: t for t in build_tool_list(self.catalog, listing)}
             return list(self.tools.values())
 
     def schema_for(self, name: str):
@@ -48,9 +58,9 @@ class _State:
         if self.catalog is None or self.catalog.missing:
             self.refresh()
         with self._lock:                          # the pair refresh() assigned together
-            catalog, tools = self.catalog, self.tools
+            catalog, tools, codemode_why = self.catalog, self.tools, self.codemode_why
         if name == HEALTH:
-            return health(catalog, self.services, list(tools))
+            return health(catalog, self.services, list(tools), codemode_why)
         tool = tools.get(name)
         if tool is None:
             return ToolOutcome(True, f"no tool named {name!r} is loaded; noetrix_health says which "
@@ -58,6 +68,8 @@ class _State:
         err = validate(tool.input_schema, args)
         if err:
             return ToolOutcome(True, f"{name}: invalid arguments: {err}")
+        if name == CODEMODE:                      # no route of its own: before the route lookup
+            return codemode.run_script(args["script"], catalog, self.services, self.codemode)
         target = resolve(catalog, name, args, self.search_defaults)
         if isinstance(target, ToolOutcome):
             return target

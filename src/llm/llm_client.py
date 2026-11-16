@@ -47,6 +47,7 @@ Local note (KoboldCPP serving Gemma-4-E4B-it-Q8):
 from __future__ import annotations
 
 import base64
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -362,11 +363,15 @@ class LLMClient:
         max_tokens: int | None = None,
         images: list[tuple[bytes, str]] | None = None,
         json_mode: bool = False,
+        timeout: float | None = None,
     ) -> LLMResponse:
         """Single-turn system+user completion. Synchronous.
 
         `json_mode` asks an OpenAI-compatible endpoint for a JSON object
         (response_format); the Anthropic branch ignores it.
+
+        `timeout` (seconds) bounds each attempt of this call only, through the
+        SDK client's with_options: the SDK keeps its own retries.
 
         `images` = [(bytes, mime), ...] go with the user message, and only to a
         client marked vision: true: some OpenAI-compatible endpoints drop image
@@ -383,10 +388,20 @@ class LLMClient:
                 raise ValueError(f"unsupported image type {', '.join(bad)}; "
                                  f"expected one of {', '.join(IMAGE_MIMES)}")
 
+        target = self
+        if timeout is not None:
+            if not hasattr(self._client, "with_options"):
+                raise NotImplementedError(
+                    f"the {self.provider} client has no with_options, so it cannot take a "
+                    f"per-call timeout: upgrade the "
+                    f"{'anthropic' if self.provider == 'anthropic' else 'openai'} package")
+            # A copy for this call only: the shared client is never changed under a concurrent call.
+            target = copy.copy(self)
+            target._client = self._client.with_options(timeout=timeout)
         if self.provider == "anthropic":
-            return self._complete_anthropic(system, user, temp, maxtok, images=images)
-        return self._complete_openai_compatible(system, user, temp, maxtok, images=images,
-                                                json_mode=json_mode)
+            return target._complete_anthropic(system, user, temp, maxtok, images=images)
+        return target._complete_openai_compatible(system, user, temp, maxtok, images=images,
+                                                  json_mode=json_mode)
 
     def _complete_anthropic(self, system, user, temp, maxtok, images=None) -> LLMResponse:
         content: Any = user

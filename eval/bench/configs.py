@@ -147,6 +147,11 @@ BASELINES: dict[str, str] = {
     "D-cap2": "D-off", "D-cap3": "D-off", "Q-on": "Q-off", "Q-on-cap2": "Q-off",
     "G-legacy": "G-off", "G-e1e4": "G-legacy", "GM-drop": "GM-off", "GM-route": "GM-drop",
     "rr-bge-m3-http": "rr-minilm",          # named configs in eval/configs.yaml (Laya step 0)
+    "rr-nanojev-http": "rr-minilm", "rr-kev4b-http": "rr-minilm",   # docs/decision-rerank-spike.md
+    "rp-40": "rr-minilm", "rp-20": "rr-minilm", "rp-12": "rr-minilm",  # the rerank_pool cap
+    "p-fast": "rr-minilm",
+    "ml-256": "rr-minilm", "rp20-ml256": "rr-minilm",   # bench-only reranker specs (runner.py)
+    "onnx-q8": "rr-minilm",
 }
 
 # config -> a second config it is paired with too, as summary[config]["paired_also"]: the

@@ -606,3 +606,117 @@ def test_every_retrieval_endpoint_forwards_the_whole_knob_set(monkeypatch):
             f"call site dropped {set(S._RETRIEVAL_FIELDS) - set(kwargs)} / "
             f"invented {set(kwargs) - set(S._RETRIEVAL_FIELDS)}")
         assert kwargs["rerank_instruction"] == "prefer procedures"
+
+
+def test_rerank_pool_reaches_search_from_every_endpoint_and_keys_the_evidence(monkeypatch):
+    """Forgetting one plumbing place makes the cap inert while the API still
+    accepts it; /compare must not share one evidence set across two caps."""
+    import serve_api as S
+
+    seen: list[dict] = []
+
+    def record(q, **kwargs):
+        seen.append(kwargs)
+        return [], {"rerank_mode": "cross_encoder"}
+
+    monkeypatch.setitem(S._STATE, "rag", SimpleNamespace(search=record))
+    S.search(S.SearchIn(q="question", rerank_pool=20))
+    S.query(S.QueryIn(q="question", retrieve_only=True, rerank_pool=20))
+    S.compare(S.CompareIn(q="question", branches=[S.CompareBranchIn(id="capped", rerank_pool=40),
+                                                  S.CompareBranchIn(id="uncapped")]))
+    assert [kw["rerank_pool"] for kw in seen] == [20, 20, 40, None]
+    assert (S._retrieval_cache_key(S.CompareBranchIn(id="a", rerank_pool=40))
+            != S._retrieval_cache_key(S.CompareBranchIn(id="a")))
+
+
+# ---- the boot warm-up (retrieval.warm_on_boot) ----
+
+def _warm_probe(mode="cross_encoder", fail=None):
+    """A built-pipeline stand-in: an embedder that records each call, and a real Reranker
+    (building one loads nothing) whose _get_model is spied on. Its model slot holds a
+    recorder, so the real _get_model returns that without a load. fail="embed_query"
+    makes the embedding call raise; fail="_get_model" leaves the slot empty and sets a
+    bogus backend, which the real _check_backend refuses before any load or download."""
+    from src.retrieval.reranker import Reranker
+    calls = []
+
+    def embed_query(text):
+        calls.append(("embed_query", text))
+        if fail == "embed_query":
+            raise OSError("embedding endpoint unreachable")
+
+    reranker = Reranker("m", mode=mode)
+    if fail == "_get_model":
+        reranker.backend = "bogus"
+    else:
+        reranker._model = SimpleNamespace(predict=lambda pairs: calls.append(("predict", pairs)))
+    load = reranker._get_model
+    reranker._get_model = lambda: calls.append(("_get_model",)) or load()
+    rag = SimpleNamespace(retriever=SimpleNamespace(embedder=SimpleNamespace(embed_query=embed_query)),
+                          reranker=reranker)
+    return rag, calls
+
+
+def _boot(monkeypatch, cfg_data, rag, load=None, build=None) -> dict:
+    """:8051's real lifespan over a config holding `cfg_data`, the pipeline build patched
+    to return `rag` (`load` / `build` replace load_config / RAGPipeline.from_config):
+    GET /health's report while it serves (tests/test_profiles.py's _boot)."""
+    import anyio
+    monkeypatch.setattr(serve_api, "load_config", load or (lambda *a, **k: Config(cfg_data, ROOT)))
+    monkeypatch.setattr(RAGPipeline, "from_config", build or (lambda cfg: rag))
+
+    async def go():
+        async with serve_api.lifespan(serve_api.app):
+            return serve_api.health()
+    return anyio.run(go)
+
+
+WARM = {"retrieval": {"warm_on_boot": True}}
+
+
+def test_boot_warms_when_configured(monkeypatch):
+    rag, calls = _warm_probe()
+    health = _boot(monkeypatch, WARM, rag)
+    assert calls == [("embed_query", "warm-up"), ("_get_model",),
+                     ("predict", [("warm-up", "warm-up")])]
+    assert health["ready"] is True and health["warm_error"] is None
+
+
+def test_warm_skips_the_cross_encoder_in_other_modes(monkeypatch):
+    for mode in RERANK_MODES:
+        if mode == "cross_encoder":
+            continue
+        rag, calls = _warm_probe(mode)
+        health = _boot(monkeypatch, WARM, rag)
+        # only the cross-encoder is warmed; laya's local checkpoint still loads on first use
+        assert calls == [("embed_query", "warm-up")], mode
+        assert health["ready"] is True and health["warm_error"] is None, mode
+
+
+def test_boot_warm_failure_is_reported_and_the_pipeline_stays_ready(monkeypatch, caplog):
+    for fail, want in (("embed_query", "OSError: embedding endpoint unreachable"),
+                       ("_get_model", "ValueError: retrieval.cross_encoder_backend must be "
+                                      "'torch' or 'onnx', got 'bogus'")):
+        caplog.clear()
+        rag, calls = _warm_probe(fail=fail)
+        health = _boot(monkeypatch, WARM, rag)
+        assert (health["warm_error"] or "").startswith(want), (fail, health["warm_error"])
+        assert health["ready"] is True and health["state"] == "ready" and "error" not in health, fail
+        assert any(r.exc_info for r in caplog.records if r.name == "serve_api"), fail   # with its traceback
+        if fail == "embed_query":
+            assert ("_get_model",) not in calls          # the warm-up stops at its first failure
+
+    def boom(*a, **k):
+        raise OSError("index path moved")
+    for step in ({"load": boom}, {"build": boom}):       # a failed build is not warmed: ready guards it
+        rag, calls = _warm_probe()
+        health = _boot(monkeypatch, WARM, rag, **step)
+        assert health["state"] == "failed" and health["warm_error"] is None and calls == [], step
+
+
+def test_warm_on_boot_false_loads_nothing(monkeypatch):
+    for cfg_data in ({}, {"retrieval": {"warm_on_boot": False}}):   # no key = the shipped false
+        rag, calls = _warm_probe()
+        health = _boot(monkeypatch, cfg_data, rag)
+        assert calls == [], cfg_data
+        assert health["ready"] is True and health["warm_error"] is None, cfg_data

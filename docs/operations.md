@@ -67,6 +67,7 @@ do this — follow the same pattern for any new one.
 1. `index --append` (auto-rebuilds sparse) **or** `rebuild_bm25.py`. `index --append` refuses a file that would leave rows a REPLACE removes (an edited or relabelled file): delete the source with `POST /api/documents/delete` and `"keep_jsonls": ["<that file>"]` (without it the delete empties the file waiting to be appended too), then run the same append again. A different document that only shares the stored path is renamed and re-ingested instead: deleting would drop the indexed one. A file renamed or moved in the vault is a different source and passes that check: move its rows with `main.py relocate` before re-ingesting it, then `recalibrate_courses.py --rename-map <the same map>` judges each moved label by the path it was made for.
 2. **Restart the query service** (`:8051`) — it loads indexes once at startup and stays
    warm on the pre-restart version until restarted.
+   With `retrieval.warm_on_boot: true` (default `false`) the restart also loads the in-process cross-encoder and makes one embedding call before `/health` answers, so the first query is not the slow one. Boot waits for both: with a hosted embedding provider that call is one request to its endpoint, bounded by that client's timeout and retries, and a fresh install downloads the cross-encoder then. A failed cross-encoder load or first embedding call leaves the service ready with the cause in `/health`'s `warm_error` (the warm-up stops at its first failure); a local embedding model that cannot load still fails the boot, as before 0.33.
 
 ## `/health` is failed with `UnstampedProvenanceError`
 
@@ -107,6 +108,40 @@ Rebuild the sidecar, then restart, whenever the set of generated rows changes:
 
 Until then, a generated row the sidecar has not seen is counted as `unrouted` and routes
 nothing.
+
+## Rerank pool, ONNX backend and citation audit settings
+
+These keys live in `config.yaml` and are read when the query API starts (a change needs a
+`:8051` restart). All but `profiles` are editable from the console's Settings tab. A config
+that lacks any of them behaves as shipped. On a `config.yaml` from before 0.33, copy these
+keys from `config.example.yaml` first: the Settings writer edits only keys already in the
+file.
+
+| Key | What it does |
+|---|---|
+| `retrieval.rerank_pool` | How many fused candidates, best first, the reranker scores; the rest are cut and cannot be returned. `0` = all, and a call never gets fewer than its `top_k`. A preset or a call can set its own. The shipped value was selected on the dev split for the in-process MiniLM cross-encoder ([Evaluation](evaluation.md#the-reranker-arms-and-the-decision-rule)), but the cap applies to every rerank mode and every preset: `0` keeps the 0.32 ranking, e.g. for `lexical`, `http` or `laya`. |
+| `retrieval.cross_encoder_backend` | `torch` (the default) or `onnx`, below. |
+| `retrieval.cross_encoder_onnx_file` | The ONNX file inside the cross-encoder's own Hugging Face repo that the `onnx` backend loads. |
+| `generation.audit_mode` | The [citation audit](api.md#citation-audit): `null` (shipped), `"off"`, `deterministic`, `gated` or `full`. Write `"off"` quoted: YAML reads a bare `off` as a boolean, and a boolean mode is a startup error. |
+| `generation.audit.min_coverage` | For `deterministic` and `gated`: a citation whose citing sentence shares less than this share of its content words with the cited chunk is flagged. |
+| `generation.audit.timeout_s` | For `gated` and `full`: the time limit, in seconds, for each attempt of the audit's LLM call. The client's own retries come on top, so a hung endpoint can hold the answer for a multiple of it before the audit gives up; the answer is then kept, `audit.overall` is `UNKNOWN` and `audit.error` names the timeout. With `gated` or `full` audits (or profile `strict`), set `mcp.timeouts_s.query`, and any SDK `timeout`, above retrieval + generation + about three times this value (the client's retries), and `.compare` above that once per generated branch (a query-mode `/compare` runs its branches one after another), or the [MCP bridge](mcp.md#configuration) or the SDK gives up before the answers the fail-soft audit keeps. |
+| `profiles` | Named [execution profiles](api.md#execution-profiles), one request-field bundle each. Not in the Settings tab: edit `config.yaml`. |
+
+**The legacy switch.** While `generation.audit_mode` is `null`,
+`generation.verify_citations` keeps its old meaning: `true` runs `full`, `false` runs no
+audit. A mode other than `full` next to `verify_citations: true` is a startup error: set
+one or the other.
+
+**The ONNX backend** is opt-in. It scores with onnxruntime on CPU, so
+`retrieval.cross_encoder_device` must be `auto` or `cpu`, and it takes only MiniLM-style
+cross-encoders, the ones whose config declares an Identity activation; any other model is
+refused when it loads. The ONNX file comes from the model's own Hugging Face repo on first
+use: a one-time download into the Hugging Face cache. On the development machine it
+measured slower than torch: measure on yours before switching.
+
+## Enabling codemode
+
+`noetrix_codemode` (the MCP tool that runs an agent-written Python script against an allowlist of read routes) ships off and is Windows only in this version. To enable it: set `RAG_API_TOKEN` in `.env` and restart both services, set `mcp.codemode.enabled: true` in `config.yaml`, restart the MCP server, then call `noetrix_health`: when the tool is not listed, `tools.not_loaded.noetrix_codemode` names the condition that failed. Read [Codemode](mcp.md#codemode) first, the "Does NOT protect against" list in particular: codemode contains a buggy script; it is not a boundary against a hostile one.
 
 ## Utilities
 

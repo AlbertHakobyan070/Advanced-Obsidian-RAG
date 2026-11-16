@@ -79,20 +79,34 @@ def _excludes_zero(d: dict) -> str:
     return "yes" if d["lo"] > 0 or d["hi"] < 0 else "no"
 
 
+def _latency_cell(lat: dict | None) -> str:
+    if not lat:
+        return DASH
+    spans = [f"{s} {r['median']:.3f} [{r['lo']:.3f}, {r['hi']:.3f}]"
+             for s in ("total", "rerank") if (r := lat.get(f"{s}_ratio"))]
+    return f"{', '.join(spans) or DASH} (n={lat['n']})"
+
+
 def _ladder_table(summary: dict) -> list[str]:
-    rows = []
+    rows, latency = [], []
     for name, c in summary.items():
         for p in filter(None, [c.get("paired"), *c.get("paired_also", [])]):
             d = p["ndcg@10"]
             rows.append([f"{name} vs {p['vs']}", str(p["n"]), _signed(d),
                          f"{p['hit@5_mcnemar_p']:.3f}", _excludes_zero(d)])
+            latency.append(p.get("latency"))
     if not rows:
         return []
-    return ["## Ladder steps and spec baselines (paired)", "",
-            "Δ nDCG@10 is B minus A over the questions both configurations scored. A step "
-            "is real only when its paired 95% CI excludes zero.", ""] \
-        + _table(["step (B vs A)", "n", "Δ nDCG@10 [95% CI]", "McNemar p (hit@5)",
-                  "CI excludes 0"], rows) + [""]
+    header = ["step (B vs A)", "n", "Δ nDCG@10 [95% CI]", "McNemar p (hit@5)", "CI excludes 0"]
+    intro = ("Δ nDCG@10 is B minus A over the questions both configurations scored. A step "
+             "is real only when its paired 95% CI excludes zero.")
+    if any(latency):            # a run recorded before the ratios existed renders as it always did
+        header.append("latency B/A, median [95% CI]")
+        rows = [r + [_latency_cell(lat)] for r, lat in zip(rows, latency)]
+        intro += (" Latency is B's time over A's per question, over the n questions both ran warm "
+                  "and without an error: the total, and the rerank span unless an arm has none or "
+                  "A's is 0 ms (rerank: none).")
+    return ["## Ladder steps and spec baselines (paired)", "", intro, ""] + _table(header, rows) + [""]
 
 
 def _group_table(summary: dict, key: str, groups, title: str, intro: str = "") -> list[str]:

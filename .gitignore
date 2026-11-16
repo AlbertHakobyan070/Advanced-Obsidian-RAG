@@ -12,6 +12,9 @@ data/
 logs/
 *.pkl
 *.jsonl
+# The one JSONL that is not data: the sealed-split access ledger, the audit trail
+# of every time the test split was opened. It must be versioned.
+!eval/test_ledger.jsonl
 
 # Local-only dedup artifacts (referenced by config, regenerable, private file lists)
 dedup_report.json
@@ -24,8 +27,31 @@ check_techbooks.py
 _verify_*.py
 _check_*.py
 
-# Eval outputs (keep golden_queries.yaml, ignore results)
-eval/results.json
+# v2 bench: run records quote the vault and name its files, and seed packs are
+# raw vault text. Local data, never synced.
+eval/runs/
+eval/seeds/
+# replay stores (src/llm/replay.py): recorded prompts carry retrieved vault text
+eval/llm/
+
+# Deploy: the container config is GENERATED (deploy/docker/make_docker_config.py),
+# never kept by hand and never committed -- it would be a second copy to drift.
+# .env is already ignored above; rag_data/ holds the derived indexes; models/ is
+# where a compose user drops a reranker GGUF.
+deploy/docker/config.docker.yaml
+deploy/k8s/base/config.docker.yaml
+rag_data/
+deploy/docker/models/
+
+# Docker/Mac bundle source. NOT build output — this folder is hand-maintained
+# and package.ps1 packages it into the tarballs. Deliberately kept OUT of the
+# master repo (see the CLAUDE.md-setup decision): edit the folder, re-run the
+# script, never edit the tarball. Ignored so `git add -A` cannot sweep it in.
+.release-staging/
+
+# Skill-version recovery notes: private session archaeology, same class as
+# the HANDOFF*.md rule above.
+_recovery/
 
 # Python
 __pycache__/
@@ -37,3 +63,16 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+.atlas-build/
+
+# Cygwin/MSYS bash crash dumps (Git Bash writes one into the cwd on a crash)
+*.stackdump
+
+# The review cache quotes raw note text (gold chunks) — local only, never pushed.
+eval/sets/.review_cache.json
+eval/sets/.sets.lock
+
+# Laya fine-tune. The pair export (data/laya/) is raw vault text and is already covered by
+# data/ above; the downloaded checkpoint (models/laya-noetrix) is large build output. Anchored,
+# so it can only ever mean the project's own top-level models/, not a future src/models/ package.
+/models/

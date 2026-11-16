@@ -77,7 +77,9 @@ class ReplayLLM:
         self._queued = {r.get("key") for r in _read_jsonl(self.pending)}
 
     def complete(self, system: str, user: str, temperature: float | None = None,
-                 max_tokens: int | None = None) -> LLMResponse:
+                 max_tokens: int | None = None, timeout: float | None = None) -> LLMResponse:
+        # `timeout` (the generator's audit call passes one) is accepted and ignored:
+        # a stored completion takes no time, and the prompt key does not include it.
         key = prompt_key(system, user)
         if key in self._done:
             return LLMResponse(text=self._done[key], model=self.model, provider=self.provider)

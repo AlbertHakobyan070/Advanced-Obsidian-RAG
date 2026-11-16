@@ -475,7 +475,7 @@ footer { border-top: 1px solid var(--hair); padding-block: 3rem 4rem; }
       <p class="lede measure">
         Point it at a folder. Notes, PDFs, scanned books, notebooks, source code.
         Ask a question and get an answer built only from what it actually
-        retrieved, with a marker on each claim that resolves to the passage it
+        retrieved, with citations that resolve to the passages they
         came from.
       </p>
 
@@ -569,7 +569,7 @@ footer { border-top: 1px solid var(--hair); padding-block: 3rem 4rem; }
           quarter<span class="cite">[2]</span>.
         </p>
         <p class="small mono" style="--d:2.6s; margin-top:.65rem; color:var(--ink-3)">
-          confidence: HIGH &nbsp;·&nbsp; 3 sources &nbsp;·&nbsp; every [n] resolves to a retrieved chunk
+          confidence: HIGH &nbsp;·&nbsp; 3 sources &nbsp;·&nbsp; every citation resolves to a retrieved chunk
         </p>
       </div>
     </figure>
@@ -588,9 +588,11 @@ footer { border-top: 1px solid var(--hair); padding-block: 3rem 4rem; }
       </p>
       <p class="measure dim">
         This indexes a document collection and answers strictly from it. The
-        citation isn't decoration, it's the contract. Every marker resolves to a
-        chunk that was actually retrieved, and a second pass can check that the
-        sentence is genuinely supported by the source it points at.
+        citation isn't decoration, it's the contract. Every citation resolves to a
+        chunk that was actually retrieved, and an opt-in audit can check that the
+        sentence is genuinely supported by the source it points at: free checks
+        first, then one more model call that reads the answer against all of its
+        sources.
       </p>
       <p class="measure dim">
         It reads Markdown (wikilinks and YAML frontmatter included), PDFs
@@ -644,7 +646,7 @@ footer { border-top: 1px solid var(--hair); padding-block: 3rem 4rem; }
       <div class="entries">
         <article class="entry">
           <h3>Soft scope routing <span class="tag">can't empty your results</span></h3>
-          <p>Scoped chunks get guaranteed seats in the candidate pool, but the reranker still makes the final call. A hint that turns out to be wrong degrades gracefully instead of returning nothing, which is what hard metadata filters do on the day you need them most.</p>
+          <p>Scoped chunks get their own seats in the fused candidate list, and the reranker still makes the final call. A hint that turns out to be wrong degrades gracefully instead of returning nothing, which is what hard metadata filters do on the day you need them most.</p>
         </article>
         <article class="entry">
           <h3>A dedicated code lane <span class="tag">or code never surfaces</span></h3>
@@ -897,7 +899,7 @@ python main.py <span class="k">bench</span> run --configs ladder   <span class="
     route: {
       title: "Read the intent",
       tag: "soft, never fatal",
-      body: "A question that names a subject area or a file type opens filtered lanes toward that material. Routing is <em>soft</em>: scoped passages are guaranteed seats in the candidate pool, but the reranker still decides the final order, so a wrong guess is outvoted rather than fatal. Hard metadata filters fail the opposite way: they return nothing on the day the guess is wrong.",
+      body: "A question that names a subject area or a file type opens filtered lanes toward that material. Routing is <em>soft</em>: scoped passages get their own seats in the fused candidate list, and the reranker still decides the final order, so a wrong guess is outvoted rather than fatal. Hard metadata filters fail the opposite way: they return nothing on the day the guess is wrong.",
       art: `<svg viewBox="0 0 380 150" aria-hidden="true">
         <rect class="s-box a-fade" style="--d:.05s" x="4" y="60" width="124" height="30" rx="2"/>
         <text class="s-t a-fade" style="--d:.1s" x="16" y="79">"in the policies"</text>
@@ -905,7 +907,7 @@ python main.py <span class="k">bench</span> run --configs ladder   <span class="
         <path class="s-line a-draw" style="--len:150;--d:.5s"  d="M128 75 H 200"/>
         <path class="s-line a-draw" style="--len:150;--d:.65s" d="M128 75 C 160 75, 168 122, 200 122"/>
         <rect class="s-hit a-fade" style="--d:.8s" x="200" y="13" width="170" height="30" rx="2"/>
-        <text class="s-t-hi a-fade" style="--d:.85s" x="212" y="32">policies · reserved seats</text>
+        <text class="s-t-hi a-fade" style="--d:.85s" x="212" y="32">policies · own lane</text>
         <rect class="s-box a-fade" style="--d:.9s" x="200" y="60" width="170" height="30" rx="2"/>
         <text class="s-t a-fade" style="--d:.95s" x="212" y="79">everything else</text>
         <rect class="s-box a-fade" style="--d:1s" x="200" y="107" width="170" height="30" rx="2"/>
@@ -989,7 +991,7 @@ python main.py <span class="k">bench</span> run --configs ladder   <span class="
     ground: {
       title: "Answer, cite, audit",
       tag: "the contract",
-      body: "The answer is written from the retrieved excerpts only. Each claim carries an <span class='mono'>[n]</span> marker that resolves to a passage that was actually retrieved, plus a confidence line. An optional second pass checks each cited sentence against the passage it points at.",
+      body: "The answer is written from the retrieved excerpts only. Each claim carries an <span class='mono'>[n]</span> citation that resolves to a passage that was actually retrieved, plus a confidence line. An opt-in audit checks the citing: free deterministic checks, then, in its gated and full modes, one more model call that reads the answer against all of its sources.",
       art: `<svg viewBox="0 0 380 150" aria-hidden="true">
         <rect class="s-box a-fade" style="--d:.05s" x="4" y="10" width="372" height="58" rx="2"/>
         <text class="s-t a-fade" style="--d:.15s" x="16" y="30">Backups are retained for the period in the schedule <tspan class="s-t-hi">[1]</tspan>,</text>
@@ -1001,7 +1003,7 @@ python main.py <span class="k">bench</span> run --configs ladder   <span class="
         <text class="s-t-hi a-fade" style="--d:.9s" x="14" y="110">[1] retention-schedule.pdf</text>
         <rect class="s-hit a-fade" style="--d:.95s" x="190" y="96" width="186" height="20" rx="2"/>
         <text class="s-t-hi a-fade" style="--d:1s" x="200" y="110">[2] continuity-plan.md</text>
-        <text class="s-t a-fade a-pulse" style="--d:1.2s" x="4" y="140">Every marker resolves, or the audit says which one does not.</text>
+        <text class="s-t a-fade a-pulse" style="--d:1.2s" x="4" y="140">Every citation resolves; an opt-in audit names stray markers.</text>
       </svg>`,
     },
   };

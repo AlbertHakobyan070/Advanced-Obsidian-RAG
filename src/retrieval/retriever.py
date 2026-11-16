@@ -130,6 +130,16 @@ def _within(target: dict, span: dict) -> dict | None:
     return dict(target, page_start=a, page_end=b) if a <= b else None
 
 
+def _ranked_rows(scores) -> "np.ndarray":
+    """Payload indices scoring above 0, best first, ties in index order: what
+    sorted(range(n), key=scores.__getitem__, reverse=True) gave for the rows it kept."""
+    s = np.asarray(scores)
+    nz = np.flatnonzero(s > 0)
+    # ponytail: sorts every row scoring > 0 (most of the corpus for a common term); argpartition
+    # the unfiltered lane first if the lane.sparse timing shows it (ties at the cut go by index).
+    return nz[np.argsort(-s[nz], kind="stable")]
+
+
 def _build_omnisearch(cfg: Config):
     """Construct the live-vault client iff the config block exists.
 
@@ -485,16 +495,17 @@ class HybridRetriever:
                     for i in rows[:top_k]]
         if scores is None:
             scores = self._bm25_scores(query)
-        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
-        if predicate is not None:
-            ranked = [i for i in ranked if predicate(payload["metadatas"][i])]
-        if drop_generated:
-            ranked = [i for i in ranked if i not in gen]
-        top = ranked[:top_k]
+        top: list[int] = []
+        for i in map(int, _ranked_rows(scores)):
+            if len(top) == top_k:
+                break
+            if predicate is not None and not predicate(payload["metadatas"][i]):
+                continue
+            if i not in gen:
+                top.append(i)
         return [
             (payload["ids"][i], payload["documents"][i], payload["metadatas"][i])
             for i in top
-            if scores[i] > 0
         ]
 
     def _dense_scope_search(
@@ -801,7 +812,9 @@ class HybridRetriever:
         lane_weights reweights the RRF fusion per lane, merged over the
         configured defaults. A weight of 0 does NOT remove the lane: its
         candidates still reach the reranker, they just contribute nothing to
-        the fused ORDER. To drop a lane entirely, turn the lane off.
+        the fused ORDER, unless rerank_pool cuts them: a candidate found only
+        by a zero-weighted lane ranks last in the fused order. To drop a lane
+        entirely, turn the lane off.
 
         lanes restricts which lanes RUN. None keeps today's behaviour; a list
         runs only those lanes — one outside it is not executed at all, and no

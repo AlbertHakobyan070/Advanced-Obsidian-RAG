@@ -3,8 +3,9 @@ generator.py — Grounded answer generation with inline citations.
 
 Takes the reranked top-k docs, formats them as numbered sources, asks the LLM to
 answer using ONLY those sources with [n] citations, parses out a confidence
-signal, and optionally runs a second LLM pass to verify each citation is actually
-supported by its source.
+signal, and runs the citation audit generation.audit_mode asks for: free
+deterministic checks (citation_audit.py) and/or a second LLM pass that verifies
+each citation is actually supported by its source.
 
 Usage:
     from src.generation.generator import Generator
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from src.generation.citation_audit import check, resolve_mode
 from src.llm.llm_client import LLMClient
 from src.prompts.loader import load_prompt
 from src.retrieval.retriever import RetrievedDoc
@@ -78,23 +80,54 @@ class Answer:
     # filled in by RAGPipeline.query so callers can see what actually ran.
     retrieval: dict[str, Any] | None = field(default=None)
     # Wall-clock ms of this answer's own stages — generate (the LLM call),
-    # parse, and verify when it ran. Retrieval's stages are in retrieval["timings"].
+    # parse (with the audit's free checks), and verify when it ran.
+    # Retrieval's stages are in retrieval["timings"].
     timings: dict[str, Any] | None = field(default=None)
     # Why `confidence` is not the model's own level: set only when
     # provenance.generated_only_confidence capped it.
     confidence_note: str | None = None
+    # The citation audit (generation.audit_mode); None when the mode is off.
+    # `verification` and each citation's `supported` stay the LLM pass's own.
+    audit: dict[str, Any] | None = None
+
+
+def _overall(citations: list[Citation], error: str | None) -> str:
+    """audit["overall"] after the LLM pass, computed from the verdicts folded
+    into the in-range `citations`: the model's own "overall" is never copied,
+    since it can contradict its verdicts."""
+    verdicts = [c.supported for c in citations]
+    if error is None and False in verdicts:
+        return "FLAG"
+    if error is None and all(v is True for v in verdicts):
+        return "PASS"
+    return "UNKNOWN"
 
 
 class Generator:
-    def __init__(self, llm: LLMClient, verify_citations: bool = True,
+    def __init__(self, llm: LLMClient, verify_citations: bool = False,
                  provenance: dict | None = None, label_generated: bool = False,
-                 generated_only_cap: str | None = None):
+                 generated_only_cap: str | None = None, audit_mode: str | None = None,
+                 audit_min_coverage: float = 0.5, audit_timeout_s: float = 45):
         if generated_only_cap not in (None, "MEDIUM", "LOW"):
             raise ValueError(
                 f"provenance.generated_only_confidence must be null, MEDIUM or LOW, "
                 f"got {generated_only_cap!r}: fix it in config.yaml")
+        if (isinstance(audit_min_coverage, bool) or not isinstance(audit_min_coverage, (int, float))
+                or not 0 <= audit_min_coverage <= 1):
+            raise ValueError(
+                f"generation.audit.min_coverage must be a number from 0 to 1, "
+                f"got {audit_min_coverage!r}: fix it in config.yaml")
+        if (isinstance(audit_timeout_s, bool) or not isinstance(audit_timeout_s, (int, float))
+                or not 0 < audit_timeout_s < float("inf")):
+            raise ValueError(
+                f"generation.audit.timeout_s must be a finite number of seconds greater than 0, "
+                f"got {audit_timeout_s!r}: fix it in config.yaml")
         self.llm = llm
         self.verify_citations = verify_citations
+        # A bad mode, or one verify_citations contradicts, fails here: at startup.
+        self.audit_mode = resolve_mode(audit_mode, verify_citations)
+        self.audit_min_coverage = audit_min_coverage
+        self.audit_timeout_s = audit_timeout_s
         self.provenance = provenance or {}
         self.label_generated = label_generated
         self.generated_only_cap = generated_only_cap
@@ -105,10 +138,13 @@ class Generator:
     def from_config(cls, cfg: Config, llm: LLMClient) -> "Generator":
         return cls(
             llm=llm,
-            verify_citations=cfg.get("generation.verify_citations", True),
+            verify_citations=cfg.get("generation.verify_citations", False),
             provenance=provenance_rule(cfg),
             label_generated=bool(cfg.get("provenance.label_generated", False)),
             generated_only_cap=cfg.get("provenance.generated_only_confidence"),
+            audit_mode=cfg.get("generation.audit_mode"),
+            audit_min_coverage=cfg.get("generation.audit.min_coverage", 0.5),
+            audit_timeout_s=cfg.get("generation.audit.timeout_s", 45),
         )
 
     # ---- context formatting ----
@@ -175,15 +211,19 @@ class Generator:
 
     def generate(
         self, query: str, docs: list[RetrievedDoc],
-        max_tokens: int | None = None,
+        max_tokens: int | None = None, audit_mode: str | None = None,
     ) -> Answer:
         """Answer `query` from `docs` only, numbered [1..n] in the order given.
 
         No docs -> a fixed LOW-confidence "nothing relevant" answer, and the
         LLM is never called. Otherwise: one completion, <think> blocks
         stripped, the CONFIDENCE line parsed out of the text, citations
-        resolved against `docs`, then the optional verification pass. A
-        failing generation call raises; only verification is fail-soft."""
+        resolved against `docs`, then the citation audit: `audit_mode` for
+        this call, else the configured mode (citation_audit.py). A failing
+        generation call raises; only the audit's LLM pass is fail-soft, and
+        its failure is reported in `audit["error"]`."""
+        # The per-call mode beats the configured one; a bad one raises before any LLM call.
+        mode = self.audit_mode if audit_mode is None else resolve_mode(audit_mode, False)
         if not docs:
             return Answer(
                 text="Your notes don't contain anything relevant to this question.",
@@ -214,6 +254,9 @@ class Generator:
             confidence = self._extract_confidence(raw)
             clean_text = _CONFIDENCE_RE.sub("", raw).strip()
             citations = self._extract_citations(clean_text, docs)
+            audit = None if mode == "off" else {
+                "mode": mode, **check(clean_text, docs, self.audit_min_coverage),
+                "escalated": False, "overall": None, "error": None}
 
         answer = Answer(
             text=clean_text,
@@ -221,6 +264,7 @@ class Generator:
             citations=citations,
             sources=docs,
             usage=resp.usage,
+            audit=audit,
         )
         # The model's own level is about its sources' support, not their origin:
         # an answer resting only on LLM-written summaries is capped, and says so.
@@ -229,9 +273,12 @@ class Generator:
             answer.confidence = confidence = cap
             answer.confidence_note = f"capped at {cap}: every cited source is generated"
 
-        if self.verify_citations and citations:
+        # The LLM pass: full audits every cited answer, gated only a flagged one.
+        if citations and (mode == "full" or (mode == "gated" and audit["flagged"])):
             with tr.span("verify"):
-                answer.verification = self._verify(clean_text, docs, citations)
+                answer.verification = self._verify(clean_text, docs, citations, audit)
+            audit["escalated"] = True
+            audit["overall"] = _overall(citations, audit["error"])
         answer.timings = tr.timings()
 
         log.info(
@@ -271,8 +318,12 @@ class Generator:
     # ---- citation verification (second LLM pass) ----
 
     def _verify(
-        self, answer_text: str, docs: list[RetrievedDoc], citations: list[Citation]
+        self, answer_text: str, docs: list[RetrievedDoc], citations: list[Citation],
+        audit: dict[str, Any],
     ) -> dict[str, Any]:
+        """The audit's LLM pass. Fail-soft by design: the answer survives a
+        failed pass, which returns an UNKNOWN verification and says why in
+        audit["error"]."""
         context = self._format_context(docs)
         try:
             resp = self.llm.complete(
@@ -280,10 +331,12 @@ class Generator:
                 user=self._verify_prompt["user"].format(answer=answer_text, context=context),
                 temperature=0.0,
                 max_tokens=500,
+                timeout=self.audit_timeout_s,       # per attempt: the SDK still retries
             )
-            data = self._parse_json(resp.text)
+            # Stripped first: a <think> block's own braces would start the JSON slice.
+            data = self._parse_json(_strip_reasoning(resp.text))
             if not data:
-                return {"overall": "UNKNOWN", "verdicts": []}
+                raise ValueError("no parseable JSON object in the verdict reply")
 
             # Fold verdicts back into the Citation objects
             # Keyed as strings: a model may write the number as 1 or as "1".
@@ -291,11 +344,16 @@ class Generator:
             for c in citations:
                 v = verdict_map.get(str(c.number))
                 if v:
-                    c.supported = bool(v.get("supported", False))
+                    s = v.get("supported", False)
+                    if isinstance(s, str):          # a quoted boolean from an off-format model
+                        c.supported = {"true": True, "false": False}.get(s.strip().lower())   # None: unreadable
+                    else:
+                        c.supported = bool(s)
                     c.note = str(v.get("note", ""))
             return data
         except Exception as e:
             log.warning("citation verification failed: %s", e)
+            audit["error"] = f"{type(e).__name__}: {e}"
             return {"overall": "UNKNOWN", "verdicts": []}
 
     @staticmethod

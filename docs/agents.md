@@ -130,7 +130,8 @@ for each sub-problem:
   2. SEARCH   POST /search (preset by shape, small include_text, 4-6 sources)
   3. TRIAGE   read labels + scores — is the real source material here?
   4. GROUND   yes -> pull the top 1-2 chunks in full, build on them, cite labels
-              no  -> climb the ladder ONCE (scope, preset, expansion, wider pool)
+              no  -> climb the ladder ONCE (scope, preset, expansion,
+                     wider pool with rerank_pool: 0)
                      still nothing -> answer from general knowledge and SAY SO
   5. VERIFY   for each non-trivial claim, point at the chunk backing it;
               drop or re-search anything unsupported
@@ -155,14 +156,32 @@ language or library in the query (`sql`, `pytorch`, `ggplot`) is itself a
 routing signal: it opens the code lane and keeps HyDE off, even when the call
 turns it on.
 
+### Choosing a profile by what the answer must carry
+
+A preset says what shape the question has; a profile says how much work to spend
+on it, and the two combine. `GET /schema` lists the live profiles (`profiles`);
+the precedence rules are under [Execution profiles](api.md#execution-profiles).
+
+| Need | Profile | Why |
+|---|---|---|
+| A lookup, "which file covers X", an id to fetch | `fast` | Fused order with no reranker and no LLM step: the cheapest call. |
+| An ordinary question | *omit* | The configured defaults. |
+| A cheap check that the answer cites what it says | `balanced` | The configured defaults plus, on `/query`, the free deterministic citation checks. |
+| An answer that will be quoted | `strict` | The full rerank pool and the `full` citation audit: one more call that reads the answer against all of its sources. `"audit_mode": "full"` alone adds that audit on the configured pool. |
+
+An explicit field beats the profile: `{"profile": "strict", "top_k": 4}` keeps
+`strict`'s audit and your `top_k`.
+
 ## When one search is not enough
 
 Do not relay a weak result — branch:
 
 - **Decompose** a multi-part request into its parts and search each.
 - **Re-frame** with the vocabulary the corpus actually uses, not the user's.
-- **Widen** once: raise `dense_top_k` / `sparse_top_k`, or turn on
-  `parent_context` for more surrounding text.
+- **Widen** once: raise `dense_top_k` / `sparse_top_k` and send
+  `"rerank_pool": 0` (or `"profile": "strict"`) on that call, because the shipped
+  rerank pool cap cuts the widened tail first; or turn on `parent_context` for
+  more surrounding text.
 - **Compare** if you genuinely do not know which setting is right —
   `POST /compare` runs the branches in one call and reports overlap and rank
   shifts instead of leaving you to diff two responses by eye. Call
@@ -375,6 +394,43 @@ The response, abridged (`timings` and `graph_stats` emptied):
 The second item was reached by walking: its `via_path` and its entry in `paths`
 show the route, here a `Source:` line on the canvas node that cites that PDF
 page. The fields are listed in the [API reference](api.md#evidence-pack).
+
+## Script several calls with the client SDK
+
+`src/sdk/noetrix.py` is a typed client for both services, standard library only.
+It has a method for these read routes (`health`, `schema`, `stats`, `search`, `query`,
+`evidence_pack`, `graph_expand`, `get_chunk`, `outline`, `outline_source`,
+`documents`, `vault_search`) and `call(op, **params)` for any other op as
+`GET /schema` writes it; it has no method for a mutating or destructive route. A
+failed call raises `NoetrixError` (`status`, `detail`, `op`), and so does a `200`
+whose body reports a failure, so an error never reads as "no results". The token
+is passed in; the SDK never reads the environment. It drops every `None`, so it
+cannot send the explicit `null` that keeps a field away from a
+[profile](api.md#execution-profiles): to do that, pass the value you want for that
+field (the preset's when the call names a preset that sets it, else the configured
+one; for `audit_mode`, the mode itself, such as `"off"`), or leave the profile out.
+
+```python
+import os
+from src.sdk.noetrix import Noetrix, NoetrixError   # from the repository root
+
+nx = Noetrix(token=os.environ.get("RAG_API_TOKEN"))   # :8051 and :8052 on 127.0.0.1
+hits = nx.search("conjugate priors in my homework", profile="fast", max_sources=5, include_text=300)
+for r in hits["results"]:
+    print(r["id"], r["label"])
+try:
+    out = nx.query("How do my notes connect bias and variance?", profile="strict")
+    print(out["answer"], out["audit"])
+except NoetrixError as e:
+    print(e.status, e.detail)
+```
+
+**When one call is enough, and when to script.** One question is one call: a
+search, an evidence pack (several sub-questions at once) or a query, through the
+MCP tools or plain HTTP. Script when each step depends on the last and you would
+otherwise relay every result through the conversation: paging `GET /outline`,
+pulling the full text of many ids, or running a set of questions under two
+profiles and keeping only the comparison.
 
 ## Permission tiers on the management API
 

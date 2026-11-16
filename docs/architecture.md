@@ -104,9 +104,9 @@ Queries that name a domain or content type are routed toward where they point:
 With `retrieval.scope_lanes` on (it ships off; a call can also set `scope_lanes`), a
 detected scope adds **filtered dense + sparse lanes** to the fusion. With it off, the
 scope is still detected and reported in the retrieval echo, but no scope lane runs.
-Routing is **soft**: in-scope chunks are guaranteed seats in the candidate pool, but the
-reranker still makes the final call — so a wrong hint degrades gracefully instead of
-returning nothing. Both dictionaries are config-only; extend them without touching code.
+Routing is **soft**: in-scope chunks get seats in the fused pool, of which only the first
+`retrieval.rerank_pool` reach the reranker (`0` = all), and the reranker makes the final
+call — so a wrong hint degrades gracefully instead of returning nothing. Both dictionaries are config-only; extend them without touching code.
 
 ## The code lane
 
@@ -119,8 +119,8 @@ The fix, triggered by a configurable code-intent signal list:
 
 1. **Skip HyDE** if it is on (a prose hypothetical hurts code retrieval).
 2. **Widen** the dense/sparse candidate pool.
-3. **Reserve a filtered lane** for script/notebook chunks so they always reach the
-   reranker.
+3. **Reserve a filtered lane** for script/notebook chunks so they get seats in the fused
+   pool; only the first `retrieval.rerank_pool` of that pool reach the reranker (`0` = all).
 
 Concept queries are untouched; code queries get their own material back at the top.
 
@@ -155,8 +155,11 @@ surrounding parent context before generation, trading prompt length for complete
 ## Grounded generation
 
 The generator answers from the retrieved excerpts **only**, emits inline `[n]`
-citations and a confidence line, and can run a **second pass** that checks each citation
-actually supports the sentence it's attached to. A provider registry resolves the
+citations and a confidence line, and can run an opt-in **citation audit**. Its modes are
+`off`, `deterministic` (free checks on the answer text), `gated` and `full`; the last two
+add one more LLM call that reads the answer against all of its sources and judges each
+citation, `gated` only for an answer the free checks flag (see
+[Citation audit](api.md#citation-audit)). A provider registry resolves the
 wire protocol, endpoint, default model, and secret environment variable; a query may
 override only the configured provider/model pair, never inject an endpoint or key. If
 generation is unavailable, the API returns a provider-aware error object and

@@ -25,6 +25,7 @@ class NamedTool:
 
 
 HEALTH = "noetrix_health"
+CODEMODE = "noetrix_codemode"            # route-less like HEALTH, and listed apart from NAMED for that reason
 SEARCH = "noetrix_search"
 JOB = "noetrix_job"
 JOB_GET = "GET /api/jobs/{jid}"
@@ -36,6 +37,10 @@ _PROVENANCE = ("Each source says its provenance (authored, source or generated).
                "noetrix_health shows generated_mode off, the server keeps generated chunks (maps, "
                "summaries, agent files) out of the evidence; under off, cite only authored or source. "
                "`found_via` names the map that found a source; cite the source, not the map.")
+# How noetrix_search and noetrix_query pick a profile (GET /schema `profiles`). Before
+# _PROVENANCE, which stays the last paragraph of every evidence tool.
+_PROFILE = ("profile picks the depth: fast (no reranker; file discovery and exact lookups), balanced, "
+            "strict (full pool, full citation audit).")
 
 NAMED: tuple[NamedTool, ...] = (
     NamedTool(HEALTH, "", False,
@@ -45,7 +50,8 @@ NAMED: tuple[NamedTool, ...] = (
               "maps are listed apart and are not evidence."),
     NamedTool(SEARCH, "POST /search", True,
               "Default to this one: reranked chunks with labels, text and stable ids, no generated "
-              "answer. Escalate to noetrix_query only for a cited write-up. " + _PROVENANCE),
+              "answer. Escalate to noetrix_query only for a cited write-up. " + _PROFILE + " "
+              + _PROVENANCE),
     NamedTool("noetrix_evidence_pack", "POST /evidence_pack", True,
               "One call for a multi-part question: 2-4 sub_questions in, evidence with provenance, "
               "coverage and gaps out. graph=true walks the vault's graphs (graph mode must be on). "
@@ -57,7 +63,8 @@ NAMED: tuple[NamedTool, ...] = (
     NamedTool("noetrix_query", "POST /query", True,
               "A generated, cited answer: it spends a generation call, so use it for a deliverable, "
               "not to explore. confidence ERROR comes back as an error that keeps the sources. "
-              + _PROVENANCE),
+              "audit_mode chooses the citation audit for this answer (deterministic is free; gated and "
+              "full may spend one more model call). " + _PROFILE + " " + _PROVENANCE),
     NamedTool("noetrix_compare", "POST /compare", True,
               "Take ready-made branches from noetrix_compare_options."),
     NamedTool("noetrix_compare_options", "GET /compare/options", False,
@@ -128,9 +135,11 @@ def _dispatcher_description(tier: str, ops: list[str]) -> str:
             + "\n".join(ops))
 
 
-def build_tool_list(catalog: Catalog) -> list[types.Tool]:
+def build_tool_list(catalog: Catalog, codemode: tuple[str, int] | None = None) -> list[types.Tool]:
     """Every tool the catalog can back. A named tool whose route is absent is
-    omitted, and so is a dispatcher with no ops; noetrix_health says why."""
+    omitted, and so is a dispatcher with no ops; noetrix_health says why.
+    `codemode` is (description, mcp.codemode.max_script_chars) when the script
+    tool may be listed (src/mcp_bridge/codemode.py decides), else None."""
     tools = [_tool(HEALTH, "Both services' readiness, which tools loaded, and why any did not. "
                    + NAMED[0].guidance, _EMPTY, "read", False)]
     for t in NAMED[1:]:
@@ -145,6 +154,11 @@ def build_tool_list(catalog: Catalog) -> list[types.Tool]:
             # and the OCR warm-up: both can call a model. Removal never does.
             tools.append(_tool(name, _dispatcher_description(tier, ops), _DISPATCH_SCHEMA, tier,
                                open_world=tier != "destructive"))
+    if codemode is not None:
+        # Not read-only: the client asks the user, who sees the script (PROMPT_META).
+        schema = {"type": "object", "properties": {"script": {"type": "string", "maxLength": codemode[1]}},
+                  "required": ["script"], "additionalProperties": False}
+        tools.append(_tool(CODEMODE, codemode[0], schema, "mutating", True))
     return tools
 
 
@@ -207,8 +221,11 @@ def resolve(catalog: Catalog, name: str, args: dict, search_defaults: dict) -> t
     return route, params
 
 
-def health(catalog: Catalog, services: Services, loaded: list[str]) -> ToolOutcome:
+def health(catalog: Catalog, services: Services, loaded: list[str],
+           codemode_why: str | None = None) -> ToolOutcome:
     not_loaded = {}
+    if codemode_why:                        # only when mcp.codemode.enabled is true
+        not_loaded[CODEMODE] = codemode_why
     for t in NAMED[1:]:
         if t.name not in loaded:
             service = "console" if t.route_key.split(" ", 1)[1].startswith("/api/") else "query"

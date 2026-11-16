@@ -32,13 +32,21 @@ Decisions that live here, each for a reason:
   HyDE is cached for the run. Its drafts come from an LLM at temperature 0.3, so
   without the disk cache two runs of one configuration retrieve different text
   and any comparison between configurations is noise.
+
+  A `reranker:` key (max_length, backend, onnx_file) is the bench's own, never a
+  search() override: the arm's rows run under a reranker of its own, built from a
+  copy of the config carrying those values (so the Reranker's own checks apply),
+  swapped in for each search and put back after it, so an alternate reranker can
+  sit beside the shipped one in one process and one run.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import os
+import random
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -52,8 +60,10 @@ from eval.bench.questions import AUTHORS, STRATEGIES, SUITES, TIERS, question_to
 from eval.bench.relevance import Judged, judge
 from eval.bench.report import render
 from eval.bench.route_strata import STRATA_PREFIXES
-from eval.bench.stats import bootstrap_ci, mcnemar_exact, paired_diff_ci, percentiles
+from eval.bench.stats import bootstrap_ci, mcnemar_exact, paired_diff_ci, paired_ratio_ci, percentiles
 from src.retrieval.hyde_cache import HydeCache
+from src.retrieval.reranker import Reranker
+from src.utils.config_loader import Config
 from src.utils.provenance import RouteUnavailableError
 from src.utils.timing import ROUTE_KEYS
 
@@ -67,6 +77,10 @@ DEFAULT_LEDGER = REPO_ROOT / "eval" / "test_ledger.jsonl"
 SEED = 0                          # bootstrap seed; recorded in run.json
 SPLITS = ("dev", "test", "all")
 SEALED = ("test", "all")
+# A named configuration's `reranker:` spec: key -> (type, the retrieval.* key it stands in for
+# in the copy of the config that the arm's own reranker is built from).
+SPEC_KEYS = {"max_length": (int, "cross_encoder_max_length"), "backend": (str, "cross_encoder_backend"),
+             "onnx_file": (str, "cross_encoder_onnx_file")}
 
 
 class SealedSplitError(PermissionError):
@@ -91,6 +105,88 @@ def _quiet_src_logs(quiet: bool):
         yield
     finally:
         lg.setLevel(before)
+
+
+@contextmanager
+def _swapped(rag, reranker):
+    """rag.reranker is `reranker` inside the block and the pipeline's own again after
+    it, exception or not; None leaves it alone (a stand-in pipeline may have none)."""
+    if reranker is None:
+        yield
+        return
+    own, rag.reranker = rag.reranker, reranker
+    try:
+        yield
+    finally:
+        rag.reranker = own
+
+
+def _reranker_specs(configs) -> dict[str, tuple]:
+    """config name -> its `reranker:` spec as sorted (key, value) pairs, for the configs
+    that carry one. The gate and the graph walk hold their own reference to the
+    pipeline's reranker (its Laya scorer, the walk's seed ordering), so an arm running
+    either under a spec would measure a mix of two rerankers: refused, like a bad spec."""
+    out = {}
+    for name, o in configs:
+        if "reranker" not in o:
+            continue
+        spec = o["reranker"]
+        if not isinstance(spec, dict):
+            raise RunSetupError(f"config {name!r}: reranker must be a mapping of "
+                                f"{', '.join(SPEC_KEYS)}, got {spec!r}")
+        if not spec:
+            raise RunSetupError(f"config {name!r}: an empty reranker spec changes nothing: set "
+                                f"{', '.join(SPEC_KEYS)}, or drop the key")
+        unknown = sorted(str(k) for k in spec if k not in SPEC_KEYS)
+        if unknown:
+            raise RunSetupError(f"config {name!r}: unknown reranker key(s) {', '.join(unknown)}; "
+                                f"known: {', '.join(SPEC_KEYS)}")
+        for k, v in spec.items():
+            if isinstance(v, bool) or not isinstance(v, SPEC_KEYS[k][0]):
+                raise RunSetupError(f"config {name!r}: reranker.{k} must be {SPEC_KEYS[k][0].__name__}, "
+                                    f"got {v!r}")
+        if ("graph" in o or o.get("gate") or o.get("gate_threshold") is not None
+                or o.get("gate_scorer") is not None):
+            raise RunSetupError(f"config {name!r}: a reranker spec cannot be combined with the relevance gate "
+                                f"or a graph walk (both hold the pipeline's own reranker): drop graph, "
+                                f"gate_threshold and gate_scorer, and leave gate false or unset")
+        out[name] = tuple(sorted(spec.items()))
+    return out
+
+
+def _spec_reranker(cfg, name: str, spec: tuple):
+    """The arms' own reranker for one spec: Reranker.from_config over a copy of the config
+    whose retrieval.cross_encoder_* keys carry the spec (the reembed config_for_collection
+    pattern), so the Reranker's own checks apply to it: the backend, onnx on a pinned
+    device, max_length against the model's context. `name` is the first arm naming it."""
+    data = copy.deepcopy(cfg.as_dict())
+    retrieval = data.setdefault("retrieval", {})
+    for k, v in spec:
+        retrieval[SPEC_KEYS[k][1]] = v
+    try:
+        r = Reranker.from_config(Config(data, cfg.project_root))
+    except ValueError as e:
+        keys = ", ".join(f"reranker.{k}" for k, _ in spec)
+        raise RunSetupError(f"config {name!r}: {keys} fails the reranker's own check: {e}") from e
+    if "onnx_file" in dict(spec) and r.backend != "onnx":
+        raise RunSetupError(f"config {name!r}: reranker.onnx_file is read by the onnx backend only, and "
+                            f"this arm's is {r.backend!r}: add backend: onnx, or drop onnx_file")
+    return r
+
+
+def _check_spec_arm(rag, name: str, o: dict, reranker) -> None:
+    """A spec arm must rerank with the cross-encoder (its `rerank`, else retrieval.rerank_mode),
+    the one mode a spec changes, and must not gate: the relevance gate, configured on or not,
+    holds the pipeline's own Laya scorer. Either way the arm would carry a name it did not earn."""
+    mode = str(o.get("rerank") or reranker.mode).lower()
+    if mode != "cross_encoder":
+        raise RunSetupError(f"config {name!r}: a reranker spec applies to rerank: cross_encoder only, and "
+                            f"this arm reranks with {mode!r}: set rerank: cross_encoder, or drop the spec")
+    gate = getattr(rag, "gate", None)
+    if gate is not None and gate.is_on(o.get("gate"), o.get("gate_threshold"), o.get("gate_scorer")):
+        raise RunSetupError(f"config {name!r}: the relevance gate is on for this arm "
+                            f"(retrieval.relevance_gate in config.yaml), and it holds the pipeline's own "
+                            f"reranker: set gate: false on the arm")
 
 
 def _select(questions, split: str) -> list:
@@ -125,12 +221,13 @@ def _write_json(path: Path, obj) -> None:
 
 
 def _run_one(rag, q, name: str, overrides: dict, *, answer_k: int | None = None,
-             strict_llm: bool = False) -> dict:
+             strict_llm: bool = False, reranker=None) -> dict:
     """One question under one configuration. `answer_k` set = also generate an
     answer from the first answer_k chunks of the final list. `strict_llm` = the
     LLM is a replay store (--llm): HyDE swallows LLM errors by design and falls
     back to the raw question, which under a fixed LLM is a broken run, not a
-    degraded one, so that row becomes an error."""
+    degraded one, so that row becomes an error. `reranker` (a spec arm's own) is
+    rag.reranker for this row's search only."""
     row = {"qid": q.id, "config": name, "suite": q.suite, "tier": q.tier, "split": q.split,
            "author": q.provenance.get("author"), "answerable": q.answerable, "strategy": q.strategy,
            "ids": [], "files": [], "match": [], "doc_match": [],
@@ -142,11 +239,12 @@ def _run_one(rag, q, name: str, overrides: dict, *, answer_k: int | None = None,
             row["metrics"] = retrieval_metrics(Judged([], []), q.gold)     # all 0.0
         return row
     try:
-        if "graph" in overrides:              # the graph ablation: search, walk, union rerank
-            rest = {k: v for k, v in overrides.items() if k != "graph"}
-            docs, info = rag.graph_search(q.question, graph=overrides["graph"], **rest)
-        else:
-            docs, info = rag.search(q.question, **overrides)
+        with _swapped(rag, reranker):
+            if "graph" in overrides:              # the graph ablation: search, walk, union rerank
+                rest = {k: v for k, v in overrides.items() if k != "graph"}
+                docs, info = rag.graph_search(q.question, graph=overrides["graph"], **rest)
+            else:
+                docs, info = rag.search(q.question, **overrides)
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {e}"
         return row
@@ -155,7 +253,12 @@ def _run_one(rag, q, name: str, overrides: dict, *, answer_k: int | None = None,
     row.update(ids=[d.id for d in docs], files=[m.get("source_file") for m in metas],
                match=[sorted(s) for s in j.matches], doc_match=[sorted(s) for s in j.doc_matches],
                timings=info["timings"], lanes_run=info["lanes_run"], cold=info["cold"],
-               hyde_cache=info["hyde_cache"])
+               hyde_cache=info["hyde_cache"],
+               # pairs the reranker scored per branch, and the fused pool they came from
+               reranked=info["reranked"], candidates=info["candidates"],
+               # what scored the row (None outside cross_encoder); .get: stand-in echoes lack it
+               reranker={"backend": info.get("reranker_backend"),
+                         "max_length": info.get("reranker_max_length")})
     if info.get("graph"):
         # Credit the walk only with its own chunks (not the query seeds) and only with
         # gold the search's own top 10, before the union rerank, did not hold.
@@ -260,9 +363,18 @@ def _by_prefix(scored: list[dict]) -> dict:
     return out
 
 
+def _warm_timings(rows: list[dict]) -> dict[str, dict]:
+    """qid -> timings of the rows that searched warm and without an error."""
+    return {r["qid"]: r["timings"] for r in rows if not r["cold"] and r["timings"] and "error" not in r}
+
+
 def _paired(rows_a: list[dict], rows_b: list[dict]) -> dict | None:
     """B minus A over the questions BOTH scored: the per-question difference has
-    far less variance than two independent means."""
+    far less variance than two independent means. `latency` is B over A per
+    question, the median ratio and its CI, over the questions both ran warm and
+    without an error (answerable or not): the total, and the rerank span unless an
+    arm lacks it or A's is 0 ms on one of them (a `rerank: none` span rounds to 0,
+    and a ratio to 0 is undefined). No such question: no `latency`."""
     a = {r["qid"]: r["metrics"] for r in rows_a if "metrics" in r}
     b = {r["qid"]: r["metrics"] for r in rows_b if "metrics" in r}
     qids = [q for q in a if q in b]
@@ -272,8 +384,17 @@ def _paired(rows_a: list[dict], rows_b: list[dict]) -> dict | None:
                                   [b[q]["ndcg@10"] for q in qids], seed=SEED)
     only_b = sum(1 for q in qids if a[q]["hit@5"] == 0.0 and b[q]["hit@5"] == 1.0)
     only_a = sum(1 for q in qids if a[q]["hit@5"] == 1.0 and b[q]["hit@5"] == 0.0)
-    return {"n": len(qids), "ndcg@10": {"mean": mean, "lo": lo, "hi": hi},
-            "hit@5_mcnemar_p": mcnemar_exact(only_b, only_a)}
+    out = {"n": len(qids), "ndcg@10": {"mean": mean, "lo": lo, "hi": hi},
+           "hit@5_mcnemar_p": mcnemar_exact(only_b, only_a)}
+    ta, tb = _warm_timings(rows_a), _warm_timings(rows_b)
+    timed = [q for q in ta if q in tb]
+    if timed:
+        out["latency"] = {"n": len(timed)}
+        for span in ("total", "rerank"):
+            if all(span in ta[q] and span in tb[q] and ta[q][span] > 0 for q in timed):
+                ratio = paired_ratio_ci([ta[q][span] for q in timed], [tb[q][span] for q in timed], seed=SEED)
+                out["latency"][f"{span}_ratio"] = dict(zip(("median", "lo", "hi"), ratio))
+    return out
 
 
 def summarise(rows_by_config: dict[str, list[dict]]) -> dict:
@@ -326,11 +447,13 @@ def summarise(rows_by_config: dict[str, list[dict]]) -> dict:
 
 # --- the run ------------------------------------------------------------------------
 
-def _warm_up(rag, configs) -> None:
+def _warm_up(rag, configs, rerankers: dict) -> None:
     """One discarded search per distinct rerank mode, before anything is timed. The
     first embed and the first rerank in a process pay one-off costs (kernel and
     tokenizer initialisation as well as the lazy loads) — measured at ~5 s on the
-    first "warm" row of a live run — and the cold flag does not see all of them. A
+    first "warm" row of a live run — and the cold flag does not see all of them. Each
+    distinct `reranker:` spec (`rerankers`: config name -> its reranker) adds one
+    under its own reranker, which loads its own model. A
     route arm adds one route-mode search with its lanes: the first routed retrieve()
     builds the store's per-file row index. Like every warm call it fails the run here,
     before any row is timed, when the store cannot route; a missing sidecar fails it as
@@ -341,6 +464,17 @@ def _warm_up(rag, configs) -> None:
         if mode is not None:
             kw["rerank"] = mode
         rag.search("warm-up", **kw)
+    warmed = set()
+    for name, o in configs:
+        r = rerankers.get(name)
+        if r is None or id(r) in warmed or o.get("lanes") == []:
+            continue
+        warmed.add(id(r))
+        kw = {"hyde": False, "top_k": 1}
+        if o.get("rerank") is not None:
+            kw["rerank"] = o["rerank"]
+        with _swapped(rag, r):
+            rag.search("warm-up", **kw)
     if any(o.get("graph") is not None for _, o in configs):
         # the first walk with cross_canvas on builds the canvas index (a read of the whole lane)
         rag.graph_search("warm-up", graph={"bridges": True, "cross_canvas": True, "wikilinks": True},
@@ -362,14 +496,19 @@ def _warm_up(rag, configs) -> None:
 def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool = False,
               out_root: Path = DEFAULT_RUNS, rag=None, ledger: Path = DEFAULT_LEDGER,
               progress=print, limit: int | None = None, quiet_logs: bool = True,
-              warmup: bool = False, llm=None, answers: bool = False) -> Path:
+              warmup: bool = False, llm=None, answers: bool = False,
+              interleave: bool = False) -> Path:
     """Run `configs` ([(name, search-overrides)]) over the selected `questions`
     and return the run directory. `split` is dev | test | all; test and all need
     `unseal_test`. `limit` keeps the first N questions AFTER the split filter.
     `progress` is called once per finished configuration with one line of text.
     `llm` (a ReplayLLM) replaces the LLM of HyDE and the generator for the whole
     run. `answers` also generates an answer per row from the production number
-    of chunks (retrieval.rerank_top_k), for the judge to grade.
+    of chunks (retrieval.rerank_top_k), for the judge to grade. `interleave` runs
+    every configuration on a question before the next question, in a seeded
+    random order per question, so a slow minute hits every arm alike (the latency
+    A/B); each configuration's rows keep question order, per_query.jsonl is in
+    run order, and every configuration finishes (and reports progress) at the end.
     """
     if split not in SPLITS:
         raise RunSetupError(f"split must be one of {', '.join(SPLITS)}, got {split!r}")
@@ -383,6 +522,7 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
         raise RunSetupError(f"duplicate config name(s) {', '.join(dupes)}: rows are keyed by name")
+    specs = _reranker_specs(configs)
     if limit is not None and limit < 1:
         raise RunSetupError(f"limit must be at least 1, got {limit}")
     selected = _select(questions, split)
@@ -410,6 +550,16 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
             f"graph.edge_types is set ({', '.join(sorted(configured))}) and {', '.join(inherits)} would "
             f"inherit it, but those walks are measured unfiltered: set graph.edge_types: null in "
             f"config.yaml for the bench run, or give each walk config its own edge_types")
+    # One reranker per distinct spec, shared by the arms that name it; search() never sees the key.
+    built = {}
+    for name, s in specs.items():
+        if s not in built:
+            built[s] = _spec_reranker(cfg, name, s)
+    rerankers = {name: built[s] for name, s in specs.items()}
+    for name, o in configs:
+        if name in rerankers:
+            _check_spec_arm(rag, name, o, rerankers[name])
+    runs = [(name, {k: v for k, v in o.items() if k != "reranker"}) for name, o in configs]
     if rag.hyde.cache is None:
         rag.hyde.cache = HydeCache(cfg.path("retrieval.hyde_cache.path", "data/cache/hyde.sqlite"))
     if llm is not None:
@@ -422,7 +572,7 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
         "git": git, "config_digest": config_digest(cfg), "index": index_fingerprint(cfg, rag),
         "questions_digest": _questions_digest(selected), "split": split,
         "suites": [s for s in SUITES if any(q.suite == s for q in selected)],
-        "n_questions": len(selected), "limit": limit, "seed": SEED,
+        "n_questions": len(selected), "limit": limit, "seed": SEED, "interleave": interleave,
         "configs": {name: dict(overrides) for name, overrides in configs},
         "llm": ({"mode": llm.mode, "store": str(llm.store), "model": llm.model}
                 if llm is not None else None),
@@ -440,26 +590,47 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
     _write_json(run_dir / "run.json", meta)
 
     t_run = time.perf_counter()
-    rows_by_config: dict[str, list[dict]] = {}
+    rows_by_config: dict[str, list[dict]] = {name: [] for name in names}
+    spent = dict.fromkeys(names, 0.0)               # seconds each configuration's rows took
     try:
         with _quiet_src_logs(quiet_logs), \
                 open(run_dir / "per_query.jsonl", "w", encoding="utf-8", newline="\n") as out:
-            if warmup:
-                _warm_up(rag, configs)
-            for i, (name, overrides) in enumerate(configs, 1):
-                t_cfg = time.perf_counter()
-                rows = rows_by_config[name] = []
-                for q in selected:
-                    row = _run_one(rag, q, name, overrides, answer_k=answer_k,
-                                   strict_llm=llm is not None)
-                    rows.append(row)
-                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    out.flush()
+
+            def run(q, name, overrides):
+                t0 = time.perf_counter()
+                row = _run_one(rag, q, name, overrides, answer_k=answer_k,
+                               strict_llm=llm is not None, reranker=rerankers.get(name))
+                rows_by_config[name].append(row)
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                out.flush()
+                spent[name] += time.perf_counter() - t0
+
+            def done(i, name):
+                rows = rows_by_config[name]
                 errors = sum(1 for r in rows if "error" in r)
                 ndcg = [r["metrics"]["ndcg@10"] for r in rows if "metrics" in r]
                 mean = f"{sum(ndcg) / len(ndcg):.3f}" if ndcg else "n/a"
                 progress(f"[{i}/{len(configs)}] {name}: {len(rows)} questions, {errors} error(s), "
-                         f"nDCG@10 {mean}, {time.perf_counter() - t_cfg:.1f}s")
+                         f"nDCG@10 {mean}, {spent[name]:.1f}s")
+
+            if warmup:
+                _warm_up(rag, runs, rerankers)
+            if interleave:
+                # A permutation per question, not a fixed rotation: a rotation would keep
+                # every arm behind the same neighbour on almost every question, so
+                # carryover (a warm cache, a busy core) would not cancel.
+                for i, q in enumerate(selected):
+                    for name, overrides in random.Random(SEED + i).sample(runs, len(runs)):
+                        run(q, name, overrides)
+                # ponytail: no progress line until every arm finishes at the end; tail
+                # per_query.jsonl (flushed per row) meanwhile, or add a heartbeat if that falls short.
+                for i, name in enumerate(names, 1):
+                    done(i, name)
+            else:
+                for i, (name, overrides) in enumerate(runs, 1):
+                    for q in selected:
+                        run(q, name, overrides)
+                    done(i, name)
         summary = summarise(rows_by_config)
         _write_json(run_dir / "summary.json", summary)
         meta.update(status="done", finished_at=_now(),

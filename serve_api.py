@@ -77,14 +77,17 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from src.generation.citation_audit import AUDIT_MODES
 from src.generation.generator import Generator
 from src.llm.llm_client import LLMClient
 from src.pipeline import RAGPipeline
+from src.profiles import fill, load_profiles
 from src.retrieval.evidence_pack import build_evidence_pack
 from src.retrieval.outline import source_outline
-from src.retrieval.retriever import LANES, RetrievedDoc
+from src.retrieval.relevance_gate import GATE_SCORERS
+from src.retrieval.retriever import LANES, RetrievedDoc, _clean_lane_set, _clean_lane_weights
 from src.retrieval.reranker import RERANK_MODES, RerankerExecutionError
 from src.utils.config_loader import Config, load_config, persist_config_values
 from src.utils.http_guard import GuardSettings, guard_settings, install_guard
@@ -148,6 +151,7 @@ async def lifespan(app: FastAPI):
     # 503 carrying the same text. Nothing degrades silently and nothing falls
     # back to a different pipeline.
     _STATE["boot_error"] = None
+    _STATE["warm_error"] = None
     _STATE["ready"] = False
     _STATE["started_at"] = time.time()
     try:
@@ -155,6 +159,8 @@ async def lifespan(app: FastAPI):
         # Stored BEFORE the build: the request guard takes its settings from it, so
         # a pipeline that fails to build is still guarded by the configured ones.
         _STATE["cfg"] = cfg
+        # Before the build: a bad profile is a boot error, so no pipeline serves without it.
+        _STATE["profiles"] = checked_profiles(cfg)
         _STATE["rag"] = RAGPipeline.from_config(cfg)
         _STATE["cfg_path"] = cfg.project_root / "config.yaml"
         _STATE["generators"] = {}
@@ -163,6 +169,23 @@ async def lifespan(app: FastAPI):
         log.exception("query API failed to build its pipeline")
         _STATE["boot_error"] = f"{type(e).__name__}: {e}"
         _STATE["boot_traceback"] = traceback.format_exc()
+    # Opt-in (retrieval.warm_on_boot): pay the embedder's and the in-process
+    # cross-encoder's first-use cost now, so the first request is not the slow
+    # one. No warm-up search: that touches the indexes, and a fresh install
+    # without them must still boot healthy. A failure here is reported the same
+    # way as a build failure, but the pipeline stays ready: /health carries
+    # warm_error, and the first request that needs the model tries again, as
+    # with the key off.
+    if _STATE["ready"] and _STATE["cfg"].get("retrieval.warm_on_boot", False):
+        rag = _STATE["rag"]
+        try:
+            rag.retriever.embedder.embed_query("warm-up")
+            if rag.reranker.mode == "cross_encoder":
+                # ponytail: a private call from the lifespan keeps src/retrieval byte-identical to what M1 measured; promote to Reranker.warm() in 0.34.
+                rag.reranker._get_model().predict([("warm-up", "warm-up")])
+        except Exception as e:                   # noqa: BLE001 — reported below
+            log.exception("query API failed to warm its models")
+            _STATE["warm_error"] = f"{type(e).__name__}: {e}"
     yield
     _STATE.clear()
 
@@ -198,6 +221,17 @@ app.add_middleware(
 )
 
 
+# The per-call citation audit on /query, /answer and /compare. A generation knob,
+# so it stays out of _RETRIEVAL_FIELDS; retrieve_only and /compare mode search ignore it.
+_AUDIT_MODE_HELP = ("Citation audit for this call: off | deterministic (free checks, no LLM) | gated "
+                    "(LLM audit only when a check flags) | full (LLM audit on every cited answer). "
+                    "Unset = the server's generation.audit_mode.")
+# A named bundle of request fields (src/profiles.py). Never a retrieval field itself: each
+# handler fills it in (_apply_profile) before _retrieval_kwargs reads the body.
+_PROFILE_HELP = ("Named execution profile from GET /schema `profiles` (fast | balanced | strict as "
+                 "shipped). Fields you set yourself win.")
+
+
 class QueryIn(BaseModel):
     q: str
     # Per-call override of rerank_top_k (how many reranked chunks reach the
@@ -212,6 +246,7 @@ class QueryIn(BaseModel):
     # Named bundle from retrieval.presets. GET /schema returns the live names.
     # Unset = auto (code preset kicks in on code-intent queries when available).
     preset: str | None = None
+    profile: str | None = Field(default=None, description=_PROFILE_HELP)
     # False suppresses the implicit code preset and gives comparison calls an
     # explicit config-only baseline.
     auto_preset: bool = True
@@ -241,11 +276,18 @@ class QueryIn(BaseModel):
     # whether it was actually applied). Pass "" to disable a configured
     # instruction for this call only.
     rerank_instruction: str | None = Field(default=None, max_length=2000)
+    # How many fused candidates, best first, reach the reranker for this call
+    # (0 = all; never below top_k; unset = the preset's, then
+    # retrieval.rerank_pool). A row cut here cannot be returned. Part of the
+    # retrieval key.
+    rerank_pool: int | None = Field(default=None, ge=0, le=500)
     # Per-lane RRF fusion weights, e.g. {"sparse": 1.5, "hype": 0.5}. Merged
     # over the configured retrieval.lane_weights and over the preset's, lane
     # by lane — so setting one lane leaves the other eight where they were.
     # Every lane defaults to 1.0. A weight of 0 keeps the lane's candidates in
-    # the pool for the reranker but drops its contribution to the fused order.
+    # the pool for the reranker but drops its contribution to the fused order,
+    # unless rerank_pool cuts them: a candidate found only by a zero-weighted
+    # lane ranks last in the fused order.
     # Lanes: dense, sparse, dense_code, sparse_code, dense_scope, sparse_scope,
     # omnisearch, hype, routed. An unknown lane name is an error, not a no-op.
     lane_weights: dict[str, float] | None = None
@@ -310,6 +352,8 @@ class QueryIn(BaseModel):
     # config default (generation.max_tokens, 2500). No effect on retrieval or
     # retrieve_only calls — it only bounds generation.
     max_tokens: int | None = Field(default=None, ge=64, le=8192)
+    audit_mode: Literal["off", "deterministic", "gated", "full"] | None = Field(
+        default=None, description=_AUDIT_MODE_HELP)
     # Optional provider-registry override. Endpoint/key facts still come only
     # from config.yaml; a caller cannot inject an arbitrary URL or secret.
     provider: str | None = None
@@ -322,6 +366,7 @@ class SearchIn(BaseModel):
     dense_top_k: int | None = Field(default=None, ge=1, le=200)
     sparse_top_k: int | None = Field(default=None, ge=1, le=200)
     preset: str | None = None
+    profile: str | None = Field(default=None, description=_PROFILE_HELP)
     auto_preset: bool = True
     hyde: bool | None = None
     omnisearch: bool | None = None
@@ -340,11 +385,15 @@ class SearchIn(BaseModel):
     # whether it was actually applied). Pass "" to disable a configured
     # instruction for this call only.
     rerank_instruction: str | None = Field(default=None, max_length=2000)
+    # How many fused candidates reach the reranker, as on /query.
+    rerank_pool: int | None = Field(default=None, ge=0, le=500)
     # Per-lane RRF fusion weights, e.g. {"sparse": 1.5, "hype": 0.5}. Merged
     # over the configured retrieval.lane_weights and over the preset's, lane
     # by lane — so setting one lane leaves the other eight where they were.
     # Every lane defaults to 1.0. A weight of 0 keeps the lane's candidates in
-    # the pool for the reranker but drops its contribution to the fused order.
+    # the pool for the reranker but drops its contribution to the fused order,
+    # unless rerank_pool cuts them: a candidate found only by a zero-weighted
+    # lane ranks last in the fused order.
     # Lanes: dense, sparse, dense_code, sparse_code, dense_scope, sparse_scope,
     # omnisearch, hype, routed. An unknown lane name is an error, not a no-op.
     lane_weights: dict[str, float] | None = None
@@ -386,8 +435,8 @@ class SearchIn(BaseModel):
 class CitationOut(BaseModel):
     n: int
     label: str
-    # The verification pass's verdict; None when generation.verify_citations is
-    # off or it returned none for this citation.
+    # The citation audit's LLM verdict; None when the audit's LLM pass did not run
+    # or gave no readable verdict for this citation.
     supported: bool | None = None
 
 
@@ -431,6 +480,9 @@ class QueryOut(BaseModel):
     generation: dict[str, Any] = Field(default_factory=dict)
     # The verification pass's {overall, verdicts}; None when it did not run.
     verification: dict[str, Any] | None = None
+    # The citation audit (the call's audit_mode, else generation.audit_mode); None when its
+    # mode is off or no source reached the generator.
+    audit: dict[str, Any] | None = None
 
 
 class CompareBranchIn(BaseModel):
@@ -441,6 +493,8 @@ class CompareBranchIn(BaseModel):
     dense_top_k: int | None = Field(default=None, ge=1, le=200)
     sparse_top_k: int | None = Field(default=None, ge=1, le=200)
     preset: str | None = None
+    # Its retrieval keys only: the tree's audit_mode governs generation.
+    profile: str | None = Field(default=None, description=_PROFILE_HELP)
     auto_preset: bool = True
     hyde: bool | None = None
     omnisearch: bool | None = None
@@ -449,6 +503,9 @@ class CompareBranchIn(BaseModel):
     hype: bool | None = None
     rerank: str | None = None
     rerank_instruction: str | None = Field(default=None, max_length=2000)
+    # How many fused candidates reach the reranker, as on /query. Part of the
+    # retrieval key, so branches that differ only by it do not share evidence.
+    rerank_pool: int | None = Field(default=None, ge=0, le=500)
     lane_weights: dict[str, float] | None = None
     lanes: list[str] | None = None
     metadata_boost: bool | None = None
@@ -493,6 +550,8 @@ class CompareIn(BaseModel):
     include_text: int = Field(default=900, ge=0, le=6000)
     max_sources: int | None = Field(default=None, ge=1)
     max_tokens: int | None = Field(default=None, ge=64, le=8192)
+    audit_mode: Literal["off", "deterministic", "gated", "full"] | None = Field(
+        default=None, description=_AUDIT_MODE_HELP)
 
 
 class _NavigatorWalk(BaseModel):
@@ -533,6 +592,10 @@ class AnswerIn(BaseModel):
     provider: str | None = None
     model: str | None = None
     max_tokens: int | None = Field(default=None, ge=64, le=8192)
+    audit_mode: Literal["off", "deterministic", "gated", "full"] | None = Field(
+        default=None, description=_AUDIT_MODE_HELP)
+    # No retrieval runs here, so a profile gives /answer its audit_mode alone.
+    profile: str | None = Field(default=None, description=_PROFILE_HELP)
     include_text: int | None = Field(default=None, ge=0, le=6000)
     max_sources: int | None = Field(default=None, ge=1)
 
@@ -656,7 +719,7 @@ _RETRIEVAL_FIELDS = (
     "hyde", "omnisearch", "parent_context", "neighbor_context", "hype",
     "rerank", "rerank_instruction", "lane_weights", "lanes", "metadata_boost",
     "scope_lanes", "gate", "gate_threshold", "gate_scorer", "max_per_file", "decompose",
-    "generated_mode", "source_file", "pages",
+    "generated_mode", "source_file", "pages", "rerank_pool",
 )
 # The walk knobs /evidence_pack hands RAGPipeline.graph_search (its WALK_KEYS).
 _WALK_FIELDS = ("depth", "max_per_hop", "max_total", "seed_top_k", "bridges",
@@ -666,6 +729,64 @@ _WALK_FIELDS = ("depth", "max_per_hop", "max_total", "seed_top_k", "bridges",
 def _retrieval_kwargs(body: BaseModel) -> dict[str, Any]:
     """Extract only per-call search knobs from any request/branch model."""
     return {name: getattr(body, name) for name in _RETRIEVAL_FIELDS}
+
+
+def _audit_kwargs(mode: str | None) -> dict[str, str]:
+    """generate()'s audit_mode keyword, only when the call set one: unset leaves the
+    configured mode, and generator stand-ins written before 0.33 take no such keyword."""
+    return {} if mode is None else {"audit_mode": mode}
+
+
+def checked_profiles(cfg: Config) -> dict[str, dict]:
+    """The configured profiles (src/profiles.load_profiles), each bundle checked as a call
+    sending it would be (QueryIn) and kept as validated, since model_copy(update=...) in
+    _apply_profile coerces nothing. A bad value is a ValueError naming profiles.<name>.<field>.
+    The lifespan and `main.py query --profile` both take their profiles from here."""
+    profiles = load_profiles(cfg)
+    for name, bundle in profiles.items():
+        try:
+            checked = QueryIn(q="x", **bundle)
+        except ValidationError as e:
+            raise ValueError("; ".join(
+                f"profiles.{name}.{'.'.join(map(str, err['loc']))}: {err['msg']}"
+                for err in e.errors())) from e
+        # What QueryIn's types let through but every call taking the profile then refuses, by
+        # the reranker's, retrieve()'s and the gate's own sets; rerank spelt as GET /schema lists it.
+        where = f"profiles.{name}"
+        if checked.rerank is not None and checked.rerank not in RERANK_MODES:
+            raise ValueError(f"{where}.rerank: unknown rerank mode {checked.rerank!r}; "
+                             f"use one of {', '.join(RERANK_MODES)}")
+        _clean_lane_set(checked.lanes, f"{where}.lanes")
+        _clean_lane_weights(checked.lane_weights, f"{where}.lane_weights")
+        if checked.gate_scorer is not None and checked.gate_scorer not in GATE_SCORERS:
+            raise ValueError(f"{where}.gate_scorer: unknown gate scorer {checked.gate_scorer!r}; "
+                             f"use one of {', '.join(GATE_SCORERS)}")
+        profiles[name] = {key: getattr(checked, key) for key in bundle}
+    return profiles
+
+
+def _apply_profile(body: Any) -> tuple[Any, dict | None]:
+    """The body with its named profile filled in, and the echo {name, applied}; (body,
+    None) when it names none. Only the fields the caller left unset and this model has are
+    filled, so an explicit field beats the profile, and the profile beats the preset (the
+    pipeline applies a preset only under fields that reach it unset). An unknown name is a
+    KeyError listing the loaded ones, which each endpoint refuses as an unknown preset."""
+    if body.profile is None:
+        return body, None
+    profiles = _STATE.get("profiles", {})     # the lifespan loads them before the pipeline
+    if body.profile not in profiles:
+        raise KeyError(f"Unknown profile {body.profile!r}. Available: {sorted(profiles)}")
+    fields_set = body.model_fields_set
+    # The gate's own rule (RelevanceGate.is_on): a per-call threshold or scorer that is not
+    # null turns it on, so a profile's gate: false would switch it back off unseen. gate then
+    # stays unset and the gate's rules decide. /answer's model has neither field.
+    if getattr(body, "gate_threshold", None) is not None or getattr(body, "gate_scorer", None) is not None:
+        fields_set = fields_set | {"gate"}
+    model_fields = set(type(body).model_fields)
+    if getattr(body, "retrieve_only", False):   # generates nothing: as on /search, no audit_mode
+        model_fields.discard("audit_mode")
+    applied = fill(profiles[body.profile], fields_set, model_fields)
+    return body.model_copy(update=applied), {"name": body.profile, "applied": applied}
 
 
 def _retrieval_cache_key(branch: CompareBranchIn) -> str:
@@ -883,6 +1004,8 @@ def health() -> dict:
                     if _STATE.get("started_at") else None,
         "version": PRODUCT_VERSION,
         "commit": _STARTED_COMMIT,
+        # retrieval.warm_on_boot's load failed (the service still serves); else null
+        "warm_error": _STATE.get("warm_error"),
     }
     if ready:
         # retrieval.generated_mode as the pipeline resolved it (spec §5.1).
@@ -948,6 +1071,11 @@ def set_config(body: ConfigIn) -> dict:
 def query(body: QueryIn) -> QueryOut:
     rag = _rag()
     t0 = time.perf_counter()
+    try:
+        body, profile = _apply_profile(body)
+    except KeyError as e:                       # refused as an unknown preset is below
+        return QueryOut(answer=f"Bad request: {e.args[0]}",
+                        confidence="ERROR", citations=[], sources=[])
 
     # ---- retrieval-only fast path: no LLM, works with the proxy down ----
     if body.retrieve_only:
@@ -965,6 +1093,8 @@ def query(body: QueryIn) -> QueryOut:
             return QueryOut(
                 answer=f"Retrieval failed ({type(e).__name__}: {e})",
                 confidence="ERROR", citations=[], sources=[])
+        if profile:
+            info["profile"] = profile
         inc = 1200 if body.include_text is None else body.include_text
         _record_history("/query(retrieve_only)", body, info,
                         "RETRIEVE_ONLY", len(docs), t0,
@@ -1007,6 +1137,8 @@ def query(body: QueryIn) -> QueryOut:
             citations=[],
             sources=[],
         )
+    if profile:
+        info["profile"] = profile
 
     try:
         generator = _generator_for(body.provider, body.model)
@@ -1031,7 +1163,8 @@ def query(body: QueryIn) -> QueryOut:
         )
 
     try:
-        ans = generator.generate(body.q, docs, max_tokens=body.max_tokens)
+        ans = generator.generate(body.q, docs, max_tokens=body.max_tokens,
+                                 **_audit_kwargs(body.audit_mode))
         ans.retrieval = info
     except Exception as e:
         # Return a provider-aware payload the agent can relay instead of a raw
@@ -1078,6 +1211,7 @@ def query(body: QueryIn) -> QueryOut:
         retrieval=ans.retrieval or {},
         generation=generation,
         verification=ans.verification,
+        audit=getattr(ans, "audit", None),
     )
 
 
@@ -1092,6 +1226,7 @@ def search(body: SearchIn) -> dict:
     rag = _rag()
     t0 = time.perf_counter()
     try:
+        body, profile = _apply_profile(body)
         docs, info = rag.search(body.q, **_retrieval_kwargs(body))
     except (KeyError, ValueError) as e:
         return {"error": e.args[0], "results": [], "retrieval": {}}
@@ -1103,6 +1238,8 @@ def search(body: SearchIn) -> dict:
     except Exception as e:
         return {"error": f"Retrieval failed ({type(e).__name__}: {e})",
                 "results": [], "retrieval": {}}
+    if profile:
+        info["profile"] = profile
     _record_history("/search", body, info, "RETRIEVE_ONLY", len(docs), t0,
                     timings=info.get("timings"))
     results = _sources_out(docs, [], body.include_text, body.max_sources)
@@ -1231,6 +1368,10 @@ def answer(body: AnswerIn) -> QueryOut:
     """
     rag = _rag()
     t0 = time.perf_counter()
+    try:
+        body, profile = _apply_profile(body)
+    except KeyError as e:                       # a 400, as every caller error here is
+        raise HTTPException(status_code=400, detail=e.args[0]) from e
     ids = [str(d) for d in dict.fromkeys(body.docs)]
     unfetchable = [i for i in ids if i.startswith(("live:", "parent:"))]
     if unfetchable:
@@ -1281,6 +1422,8 @@ def answer(body: AnswerIn) -> QueryOut:
     # nothing was chosen, when in fact the caller chose everything.
     info = {"mode": "caller_supplied_docs", "docs": len(docs),
             "retrieval_ran": False}
+    if profile:
+        info["profile"] = profile
 
     try:
         generator = _generator_for(body.provider, body.model)
@@ -1294,7 +1437,8 @@ def answer(body: AnswerIn) -> QueryOut:
             generation={"backend": body.provider, "model": body.model,
                         "error": str(e)})
     try:
-        ans = generator.generate(body.q, docs, max_tokens=body.max_tokens)
+        ans = generator.generate(body.q, docs, max_tokens=body.max_tokens,
+                                 **_audit_kwargs(body.audit_mode))
     except Exception as e:
         backend = getattr(generator.llm, "backend", generator.llm.provider)
         return QueryOut(
@@ -1323,6 +1467,7 @@ def answer(body: AnswerIn) -> QueryOut:
         retrieval=info,
         generation=generation,
         verification=ans.verification,
+        audit=getattr(ans, "audit", None),
     )
 
 
@@ -1343,6 +1488,10 @@ def evidence_pack(body: EvidencePackIn) -> dict:
                    "sub-question, so send top_k instead")
     if body.graph:
         _graph()            # the 503 naming graph.enabled, never a graph-less pack
+    try:
+        body, profile = _apply_profile(body)    # once: every sub-question's search takes it
+    except KeyError as e:                       # the 400 an unknown preset gets below
+        raise HTTPException(status_code=400, detail=e.args[0]) from e
     cfg = _STATE["cfg"]
     kw = _retrieval_kwargs(body)
     kw["top_k"] = body.top_k or cfg.get("evidence_pack.top_k", 5)
@@ -1365,6 +1514,9 @@ def evidence_pack(body: EvidencePackIn) -> dict:
     except Exception as e:
         return {"error": f"Evidence pack failed ({type(e).__name__}: {e})",
                 "evidence": [], "retrieval": []}
+    if profile:
+        for entry in pack["retrieval"]:         # one entry per sub-question's search
+            entry["profile"] = profile
     pack["ms"] = int((time.perf_counter() - t0) * 1000)
     return pack
 
@@ -1472,16 +1624,20 @@ def compare(body: CompareIn) -> dict:
             "sources": [],
             "retrieval": {},
             "generation": {},
+            "verification": None,
+            "audit": None,
             "error": None,
             "retrieval_error": False,
         }
-        cache_key = _retrieval_cache_key(branch)
         try:
+            branch, profile = _apply_profile(branch)
+            cache_key = _retrieval_cache_key(branch)     # the resolved knobs, never the name
             if cache_key not in evidence:
                 evidence[cache_key] = rag.search(
                     body.q, **_retrieval_kwargs(branch))
             docs, info = evidence[cache_key]
-            row["retrieval"] = info
+            # A copy: branches that share evidence share its info dict.
+            row["retrieval"] = {**info, "profile": profile} if profile else info
             row["sources"] = [
                 source.model_dump()
                 for source in _sources_out(
@@ -1534,13 +1690,17 @@ def compare(body: CompareIn) -> dict:
             if generator is not None:
                 try:
                     answer = generator.generate(
-                        body.q, docs, max_tokens=body.max_tokens)
+                        body.q, docs, max_tokens=body.max_tokens,
+                        **_audit_kwargs(body.audit_mode))
                     row["answer"] = answer.text
                     row["confidence"] = answer.confidence
                     row["citations"] = [
-                        {"n": citation.number, "label": citation.source_label}
+                        {"n": citation.number, "label": citation.source_label,
+                         "supported": citation.supported}
                         for citation in answer.citations
                     ]
+                    row["verification"] = answer.verification
+                    row["audit"] = getattr(answer, "audit", None)
                     row["sources"] = [
                         source.model_dump()
                         for source in _sources_out(
@@ -1634,6 +1794,14 @@ def compare_options() -> dict:
                 "purpose": "same retrieval knobs, different named bundles",
                 "branches": presets,
             },
+            "profile": {
+                "mode": "search",
+                "purpose": "same question, different depth: each branch takes its "
+                           "profile's retrieval keys (the tree's audit_mode governs "
+                           "generation)",
+                "branches": [{"id": f"profile_{name}", "label": f"profile:{name}",
+                              "profile": name} for name in _STATE.get("profiles", {})],
+            },
             "reranker": {
                 "mode": "search",
                 "purpose": "same candidate pool, different final ordering",
@@ -1662,9 +1830,12 @@ def history(limit: int = 20) -> dict:
     """
     return {"calls": list(_HISTORY)[: max(1, min(limit, 50))],
             "note": "in-memory since the last :8051 restart; knobs shows only "
-                    "what the caller explicitly set — everything else ran on "
-                    "preset/config defaults (see retrieval for the effective "
-                    "values)."}
+                    "what the caller explicitly set, plus, on /search, /query and "
+                    "/answer, what a named profile filled (retrieval.profile.applied); "
+                    "a /compare entry keeps its branches as sent (each /compare "
+                    "response row's retrieval.profile.applied says what its profile "
+                    "filled) — everything else ran on preset/config defaults (see "
+                    "retrieval for the effective values)."}
 
 
 @app.get("/omnisearch")
@@ -1859,6 +2030,9 @@ def schema() -> dict:
         "dense_top_k": "1-200? (vector lane pool into RRF)",
         "sparse_top_k": "1-200? (BM25 lane pool into RRF)",
         "preset": "str? (name from the live presets map)",
+        "profile": "str? (name from the live profiles map; it fills the fields you omit, but not "
+                   "gate when you send gate_threshold or gate_scorer; an explicit null counts "
+                   "as set, so the preset's or the configured value applies)",
         "auto_preset": "bool (false suppresses implicit code preset; default true)",
         "hyde": "bool?",
         "omnisearch": "bool?",
@@ -1873,6 +2047,13 @@ def schema() -> dict:
                               "never filters it. Ignored by "
                               "rerank=lexical|none|laya. "
                               "\"\" disables a configured instruction for one call",
+        "rerank_pool": "int? 0..500 (how many fused candidates, best first, reach the "
+                       "reranker, in every decompose branch too; 0 = all, and never below "
+                       "top_k. Unset follows the preset's, then retrieval.rerank_pool. A row "
+                       "cut here cannot be returned, and a candidate found only by a "
+                       "zero-weighted lane (lane_weights) ranks last in the fused order, so "
+                       "it is cut first. The echo's rerank_pool is the cap applied "
+                       "and reranked the pairs scored per branch)",
         "lane_weights": {
             "purpose": "per-lane RRF fusion weights; fused score is "
                        "sum(weight(lane) / (rrf_k + rank_in_lane))",
@@ -1883,7 +2064,9 @@ def schema() -> dict:
                        "lane leaves the others untouched",
             "zero": "keeps the lane's candidates in the pool for the reranker "
                     "but drops its contribution to the fused order; it does "
-                    "not disable the lane",
+                    "not disable the lane. Under rerank_pool, a candidate found "
+                    "only by a zero-weighted lane ranks last in the fused order, "
+                    "so the cap cuts it first",
             "errors": "an unknown lane name or a negative weight comes back "
                       "as HTTP 200 with an `error` that names it (on /query: "
                       "confidence ERROR, the same text as the answer); a "
@@ -2089,10 +2272,14 @@ def schema() -> dict:
                             "chunks, in the map's place)",
                     "provider": "str?", "model": "str?",
                     "max_tokens": "64-8192?",
+                    "audit_mode": f"{'|'.join(AUDIT_MODES)}? (citation audit for this "
+                                  "answer; null = generation.audit_mode)",
+                    "profile": "str? (name from the live profiles map; no retrieval runs "
+                               "here, so only its audit_mode applies)",
                     "include_text": "0-6000?", "max_sources": "int?",
                 },
                 "response": "the /query shape: answer, citations, sources, "
-                            "generation provenance, verification",
+                            "generation provenance, verification, audit",
             },
             "POST /evidence_pack": {
                 # Available without graph mode: only graph=true needs it.
@@ -2148,10 +2335,18 @@ def schema() -> dict:
                     "include_text": "0-6000 chars?",
                     "max_sources": "int?",
                     "max_tokens": "64-8192? (cap answer output tokens)",
+                    "audit_mode": f"{'|'.join(AUDIT_MODES)}? (citation audit for this "
+                                  "answer; null = generation.audit_mode; ignored with "
+                                  "retrieve_only)",
                 },
                 "response": "answer/citations, stable evidence + origin ids, effective "
                             "retrieval echo, and generation "
-                            "backend/protocol/model/usage provenance",
+                            "backend/protocol/model/usage provenance; verification and "
+                            "citations[].supported: the audit's LLM pass, one call over the "
+                            "answer and all its sources (null when that pass did not run; "
+                            "supported is also null for a citation with no readable verdict); audit: the "
+                            "citation audit (null when its mode is off or no source "
+                            "reached the generator)",
                 "confidence_values": ["HIGH", "MEDIUM", "LOW", "UNKNOWN",
                                       "RETRIEVE_ONLY", "ERROR"],
             },
@@ -2174,6 +2369,8 @@ def schema() -> dict:
                     "include_text": "0-6000 chars",
                     "max_sources": "int?",
                     "max_tokens": "64-8192? (query mode)",
+                    "audit_mode": f"{'|'.join(AUDIT_MODES)}? (query mode: every "
+                                  "branch's citation audit; null = generation.audit_mode)",
                 },
                 "response": "per-branch results plus effective-evidence and "
                             "origin-chunk membership/ranks, common/unique ids "
@@ -2185,7 +2382,7 @@ def schema() -> dict:
                            "post as-is, per dimension",
             },
             "GET /compare/options": "ready-to-post /compare branches per "
-                                    "dimension (preset / reranker / provider), "
+                                    "dimension (preset / profile / reranker / provider), "
                                     "with the real branch caps and the reason "
                                     "any backend is unavailable",
             "GET /history?limit=": "last /search, /query and /compare calls "
@@ -2197,6 +2394,10 @@ def schema() -> dict:
                      "ingest and index jobs live on the management console "
                      "(:8052) — GET :8052/api/schema for that capability map.",
         "presets": {name: dict(vals) for name, vals in (rag.presets or {}).items()},
+        "profiles": {name: dict(vals) for name, vals in _STATE.get("profiles", {}).items()},
+        "profile_order": "per call, an explicit request field beats the profile, which beats the "
+                         "preset, which beats the configured defaults: a profile says how much "
+                         "work to spend, a preset what shape the question has",
         "rerank_modes": rerank_choices,
         "provenance": {
             "retrieval": "effective preset/mode/reranker model/max length and "

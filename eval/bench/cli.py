@@ -121,7 +121,8 @@ def _cmd_run(args) -> None:
             cfg, questions, configs, split=args.split, unseal_test=args.unseal_test,
             out_root=Path(args.out_root) if args.out_root else runner.DEFAULT_RUNS,
             ledger=runner.DEFAULT_LEDGER, limit=args.limit,
-            quiet_logs=not args.verbose, warmup=True, llm=llm, answers=args.answers)
+            quiet_logs=not args.verbose, warmup=True, llm=llm, answers=args.answers,
+            interleave=args.interleave)
     except (runner.SealedSplitError, runner.RunSetupError) as e:
         _fail(str(e))
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -358,6 +359,10 @@ def add_bench_parser(subparsers) -> None:
     r.add_argument("--answers", action="store_true",
                    help="also generate an answer per row from the first retrieval.rerank_top_k "
                         "chunks, for `bench judge` to grade")
+    r.add_argument("--interleave", action="store_true",
+                   help="run every configuration on a question before the next question, in a "
+                        "seeded random order per question, so load drift hits every arm alike "
+                        "(latency A/B runs); the report adds paired latency ratios either way")
 
     j = sub.add_parser("judge", help="Grade the answers of a `run --answers` (nuggets, citations, "
                                      "abstention); writes judge.jsonl / judge.md beside the run")

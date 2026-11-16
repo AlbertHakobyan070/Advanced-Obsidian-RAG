@@ -28,6 +28,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from src.profiles import DEFAULT_PROFILES
+
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
 DOCKER = DEPLOY / "docker"
@@ -70,6 +72,8 @@ def test_the_example_config_generates_a_container_config(generator, tmp_path):
     assert tree["pdf"]["paddle_ocr"]["base_url"] == "http://paddleocr:8103"
     assert tree["paths"]["chroma_dir"] == "/rag_data/chroma_db"
     assert tree["knowledge_map"]["staging_dir"] == "/rag_data/canvas_maps/staging"
+    # A top-level block no rewrite touches still arrives whole (0.33's profiles).
+    assert tree["profiles"] == DEFAULT_PROFILES
 
 
 def test_the_container_config_has_one_code_section(generator, tmp_path):

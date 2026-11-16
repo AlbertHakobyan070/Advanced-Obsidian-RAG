@@ -15,6 +15,164 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.33.0] - 2026-11-16
+
+### Added
+- Execution profiles: `profile: "fast" | "balanced" | "strict"` on `/search`, `/query`, `/answer`,
+  `/compare` branches and each `/evidence_pack` sub-search, and `rag query --profile`. A profile is a
+  named bundle of request fields: a field you set yourself wins, then the profile, then the preset, then
+  the configured default (an explicit null counts as set; the API docs' "Execution profiles" section
+  gives the exceptions). `GET /schema` lists them under `profiles`, `GET /compare/options` offers one
+  branch per profile, and the echo says what a profile filled. As shipped, `fast` turns off the
+  reranker, the automatic preset, the query rewrites (HyDE, decomposition), HyPE, Omnisearch, the
+  relevance gate and the audit; `balanced` caps the rerank pool at 40 and adds the deterministic
+  citation checks; `strict` reranks the full pool with the full LLM audit. Your own profiles go in the
+  top-level `profiles:` block of `config.yaml`, and that block replaces the shipped three: a config with
+  no `profiles:` key (every config from before 0.33) gets `fast`, `balanced` and `strict`, but once the
+  block exists only its entries load (`profiles: {}` means none), so copy the block from
+  `config.example.yaml` and add yours to it. A profile sets only the per-call search fields its startup
+  error lists (not `preset`, `source_file` or `pages`, nor `/evidence_pack`'s walk fields or
+  `min_score`), plus `audit_mode`; it can turn HyDE off but not on; its name is 1 to 56 letters,
+  digits, `_`, `.` or `-`. A profile that breaks these rules, or holds a value every call would refuse,
+  fails the query service's startup: `:8051` keeps running but not ready, `GET /health` reports
+  `state: "failed"` with an error naming the profile and, where one is at fault, the field, and every
+  retrieval route answers 503 until the config is fixed and the service restarted.
+- A citation audit with four modes (`generation.audit_mode`; per call `audit_mode`; `rag query
+  --audit-mode`): `off`; `deterministic` (free checks: out-of-range markers, an answer with no in-range
+  citation that contains neither of the two fixed abstention sentences, and per citation the share of the citing sentence's
+  content words found in the cited source); `gated` (the LLM audit runs only on a flagged answer that
+  has an in-range citation); `full` (the LLM audit on every cited answer). The result is a new `audit`
+  object; `verification` and `citations[].supported` come only from the LLM pass. `generation.audit_mode`
+  ships as `null`, which follows the legacy `generation.verify_citations` (`true` means `full`, `false`
+  means `off`). A mode other than `full` next to `verify_citations: true`, an unknown mode, or a bare
+  `off` (YAML reads it as a boolean: write `"off"`) fails the query service's startup with a message
+  naming the fix. `generation.audit.min_coverage` (0.5) is a filter for which answers get the LLM
+  audit, not a guarantee. `generation.audit.timeout_s` (45) limits each attempt of the audit's LLM call;
+  the client's own retries come on top.
+  - Chosen offline on the judged run `20261014-032420-a260f5b` (603 answers), 2026-11-16: with each
+    citation re-pointed to another source of the same question (targets from the same file excluded),
+    0.5 flags 81.7% of the re-pointed citations (0.3: 58.1%); on the real answers `gated` escalates
+    31.7% of them to the LLM audit, and the one known bad citation is flagged; the checks cost
+    1.7 ms per answer at the median.
+- `retrieval.rerank_pool`, a preset's own `rerank_pool` and the per-call `rerank_pool`: the reranker
+  scores only the first N fused candidates, never fewer than the call's `top_k` and counted in each
+  decompose branch (0 = all). A call's value (or its profile's) wins, then the preset's, then
+  `retrieval.rerank_pool`. The echo adds `rerank_pool` (the cap applied) and `reranked` (pairs scored,
+  one count per branch) beside `candidates`.
+- An optional ONNX backend for the cross-encoder (`retrieval.cross_encoder_backend: onnx`,
+  `retrieval.cross_encoder_onnx_file`), run on CPU by the onnxruntime already installed: with `onnx`, a
+  `retrieval.cross_encoder_device` other than `auto` or `cpu` fails the query service's startup, and the
+  console refuses it at Save. The file comes from the model's own Hugging Face repository on first use;
+  the default, `onnx/model_quint8_avx2.onnx`, is an 8-bit quantized export whose scores are close to
+  torch's but not identical (`onnx/model.onnx` is the unquantized one). Only for cross-encoders that
+  declare an Identity activation (ms-marco MiniLM does): another model is refused when it first loads,
+  so every `cross_encoder` search then fails, and the console's reranker setups switch the backend back
+  to torch. The retrieval echo's new `reranker_backend` (`torch` or `onnx`; null when the call's rerank
+  mode is not `cross_encoder`) says which backend scored a call.
+- `retrieval.warm_on_boot` (off by default): when `:8051` starts, load the in-process cross-encoder and
+  make one embedding call, so the first request is not the slow one. `GET /health` reports
+  `warm_error` when that warm-up fails; the service stays ready.
+- A stdlib-only Python client, `src/sdk/noetrix.py`. `Noetrix(...)` has a method for these read
+  routes: `health`, `schema`, `stats`, `search`, `query`, `evidence_pack`, `graph_expand`,
+  `get_chunk`, `outline`, `outline_source` and, on the console, `documents` and `vault_search`. Any
+  other op, such as `POST /answer`, `POST /compare` or `GET /history`, goes through `call(op, ...)`,
+  written as `GET /schema` writes it; a failure raises `NoetrixError`. No method targets a mutating
+  route, but `call` sends whatever op it is given: the client is a convenience, not a guard.
+- `noetrix_codemode`, an MCP tool that runs a short Python script in a contained child process. The
+  script's `nx` client reaches only the read-tier routes listed in `mcp.codemode.allow` (the shipped
+  list leaves out the routes that generate: `/query`, `/answer`, `/compare`), with HyDE and query
+  decomposition forced off. Off by default (`mcp.codemode.enabled`), Windows only, and listed only when
+  `RAG_API_TOKEN` is set for the MCP server and both services demand it; limits on time, memory, calls,
+  output, script size and scratch disk use. "codemode contains a buggy script; it is not a boundary
+  against a hostile one."
+  - Overheads only, measured offline on 2026-11-16 (Intel i5-8400, the test suite's in-process
+    services, other processes using 28 to 45% of the CPU, sampled right after the run): starting the
+    child and running a one-line script took 156 ms at the median (range 146 to 176 ms, 15 runs); a script
+    that overran a 2 s limit was stopped and answered 16 ms after it at the median (range 1 to 24 ms, 5 runs);
+    the tool adds 2,855 bytes to the `tools/list` reply. No token, context-size or wall-time comparison
+    with `noetrix_search` was made.
+- The console's Settings tab edits the new keys (the rerank pool, the reranker backend and its ONNX
+  file, the citation audit's mode, minimum coverage and time limit), and refuses at Save a value the
+  query service would refuse at its next start, in the startup check's own words. The Settings writer
+  edits only keys already in `config.yaml`: on a config from before 0.33, copy these keys from
+  `config.example.yaml` first, or a save of one of them is refused ("no such key").
+- Bench: `bench run --interleave` runs every arm on a question before the next question (seeded order
+  per question), the report adds paired latency ratios with bootstrap intervals, and an arm can carry
+  a `reranker:` block (`max_length`, `backend`, `onnx_file`). New arms `rp-40`, `rp-20`, `rp-12`,
+  `ml-256`, `rp20-ml256`, `onnx-q8`, `p-fast`.
+- From the decision-rerank spike: the bench arms `rr-nanojev-http` and `rr-kev4b-http`, which rerank
+  the full pool with `rerank: http`; to run them, point `retrieval.rerank_http` (`base_url`, `model`
+  and a longer `timeout`) at a server that answers `/v1/rerank` for those decision models, in a local,
+  uncommitted `config.yaml`. The pre-registered spike they served found neither model better than the
+  shipped reranker, and nothing in the default pipeline changed.
+- From the review fixes after 0.32.1: `/query` and `/answer` return `verification` and `citations[].supported`;
+  `requirements-dev.txt`; a test workflow for the public repository.
+
+### Changed
+- `retrieval.rerank_pool` defaults to 40: in a search, only the first 40 fused candidates reach the
+  reranker (never fewer than the call's `top_k`; counted in each decompose branch), in every rerank
+  mode and in every preset that sets no pool of its own, which no shipped preset does
+  (`rerank_pool: 0` keeps the 0.32 behaviour). Graph mode's own reranks (the query seeding of
+  `/graph/expand` and of a graph-on `/evidence_pack`, and that pack's union rerank of search hits and
+  walked chunks) are not capped, and `reranked` does not count them; the search inside a graph-on pack
+  is capped as usual. The fused order now decides which candidates reach the reranker, so settings
+  that shape that order (lane weights, the metadata boost, and the scope lanes, which also add
+  candidates of their own) can change results: a candidate only a zero-weighted lane found ranks last
+  and is cut first, where in 0.32 it still reached the reranker. Selected for the
+  in-process MiniLM cross-encoder on the dev split by a pre-registered non-inferiority rule, not
+  confirmed on the sealed test split; the other rerank modes were not measured.
+  - Run `20261116-062711-85f5a22`, 2026-11-16, Intel i5-8400 (6 cores), one interleaved run,
+    cache-warm, with about a third of the CPU used by other processes: nDCG@10 +0.0009 (95% CI -0.0137
+    to +0.0116, 179 answerable dev questions); on the 40 code-intent questions (those where the
+    baseline ran a code lane), total latency paired ratio median 0.46 (0.43 to 0.48); over all 201
+    questions, paired ratio median 0.95 (0.90 to 0.98) and total p95 7.5 s -> 3.9 s. Identical rankings
+    wherever 40 or fewer candidates exist (130 of 201 questions). The shipped configuration reproduces
+    that arm's top 10 on all 201 dev questions (run `20261116-113918-92e12cd`). The caps were tested in
+    a fixed sequence (40, then 20), which keeps the error rate at the per-test level inside that
+    family; across the cap family, the 256-token arm and the combined arm it is not controlled.
+  - Not shown non-inferior on dev, so unchanged: a pool of 20 (nDCG@10 -0.0131, -0.0387 to +0.0092) and
+    a 256-token cross-encoder input (-0.0577, -0.0895 to -0.0286).
+  - Reported only, never candidate defaults (same run and label): the ONNX backend with its default
+    quantized file kept quality (-0.0005, -0.0092 to +0.0079) but was slower than torch on this machine
+    (paired total-latency ratio median 1.48, 1.45 to 1.54), so it would not have passed the rule; it
+    stays opt-in. The `fast` profile: nDCG@10 -0.0524 (-0.0925 to -0.0135), paired total ratio median
+    0.10 (p50 2.7 s -> 0.27 s; a warm, contended run flatters an arm with no rerank stage most).
+- BM25 lanes (the bm25s backend) pick their top results with numpy instead of sorting every row in
+  Python: identical results on all 201 dev questions in the main sparse lane (with and without the
+  generated-row drop) and the code lane; the median time to pick the
+  top results from one query's scores fell 116 -> 16 ms (main lane) and 219 -> 17 ms (code lane),
+  measured in-process on 2026-11-16, i5-8400. BM25 scoring itself is unchanged.
+- A config without `generation.verify_citations` no longer runs the LLM citation pass (the default is
+  now off); `verify_citations: true` still means the `full` audit.
+- `/compare` query rows keep `verification`, `audit` and `citations[].supported`, as `/query` does (in
+  0.32 the rows dropped the verification result, and each citation carried only `n` and `label`).
+- The docs describe the citation audit as opt-in (one LLM call over the answer and all its sources)
+  and the reranker as ms-marco MiniLM with an optional plain-text instruction, the agent guidance pairs
+  widening the candidate pools with lifting the rerank pool cap, and README and the docs index name the
+  license: the GNU Affero General Public License.
+- From the review fixes after 0.32.1: a mistyped `retrieval.rerank_mode` fails the query service's startup instead of turning
+  reranking off (`"off"` still means none); `starlette` is pinned at the tested version; the bench
+  report reads a zero-width paired interval away from zero (one question, or every paired difference
+  identical) as "indeterminate" instead of a real step, while an interval that spans zero still reads
+  "no", and `docs/evaluation.md` states the same rule.
+
+### Fixed
+- When the citation audit runs (any mode but `off`; the shipped config runs none), an out-of-range
+  citation marker is listed in `audit.dropped_markers` (and `audit.reasons` includes `out_of_range`)
+  instead of vanishing;
+  it still never becomes a `citations` entry.
+- A reasoning (`<think>`) block in the verdict reply no longer breaks the audit parse, and a failed
+  audit pass is visible in the response (`audit.error`) while the answer survives.
+- A verdict the model quotes (`"supported": "false"`) no longer reads as supported.
+- The comment on `generation.verify_citations` said the wrong thing.
+- The console's config writer escapes backslashes, so a Windows path saved from the Settings tab reads
+  back unchanged; it quotes YAML's boolean words (on, off, yes, no, in any case) in string settings, so
+  they no longer read back as booleans; and it refuses a value YAML cannot read back instead of writing
+  it.
+- From the review fixes after 0.32.1: a citation verdict the model numbers as a string (`"citation": "1"` instead of `1`) is no
+  longer lost; before, that citation's `supported` stayed null.
+- From the review fixes after 0.32.1: the tests run under pytest 9.2 (fixtures no longer patch `app.state`).
+
 ## [0.32.1] - 2026-11-01
 
 ### Fixed

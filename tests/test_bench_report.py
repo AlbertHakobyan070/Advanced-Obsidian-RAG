@@ -128,6 +128,22 @@ def test_identical_configurations_still_read_no():
     assert _step_verdict(0.0, 0.0, 0.0) == "no"
 
 
+def test_a_pair_with_latency_prints_its_ratios_on_its_line():
+    s = copy.deepcopy(SUMMARY)
+    ratio = lambda med, lo, hi: {"median": med, "lo": lo, "hi": hi}
+    s["R3-routing"]["paired"]["latency"] = {"n": 51, "total_ratio": ratio(0.72, 0.7, 0.75),
+                                            "rerank_ratio": ratio(0.48, 0.45, 0.5)}
+    lines = render(s, META).splitlines()
+    assert next(l for l in lines if l.startswith("| step (B vs A)")).rstrip(" |").endswith("[95% CI]")
+    timed = next(l for l in lines if l.startswith("| R3-routing vs R2-hybrid"))
+    assert "| yes | total 0.720 [0.700, 0.750], rerank 0.480 [0.450, 0.500] (n=51) |" in timed
+    untimed = next(l for l in lines if l.startswith("| R4-code vs R3-routing"))
+    assert untimed.endswith("| no | – |")                     # a pair without the block: a dash
+    s["R4-code"]["paired"]["latency"] = {"n": 50, "total_ratio": ratio(1.0, 0.98, 1.03)}   # no rerank span
+    untimed = next(l for l in render(s, META).splitlines() if l.startswith("| R4-code vs R3-routing"))
+    assert untimed.endswith("| total 1.000 [0.980, 1.030] (n=50) |")
+
+
 def test_no_ladder_pair_means_no_ladder_section():
     solo = {"custom": {k: v for k, v in SUMMARY["R2-hybrid"].items()}}
     assert "Ladder" not in render(solo, META)

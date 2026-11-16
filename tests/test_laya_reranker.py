@@ -614,6 +614,15 @@ def test_search_in_laya_mode_orders_by_p_true_and_the_echo_says_the_instruction_
     assert info["reranker_model"] is None and info["reranker_max_length"] is None
 
 
+def test_the_echo_names_the_cross_encoder_backend():
+    """reranker_backend sits beside reranker_model: what scored the cross_encoder mode."""
+    default, onnx = Reranker("x"), Reranker("x", backend="onnx")
+    for reranker, want in ((default, "torch"), (onnx, "onnx")):
+        reranker._model = SimpleNamespace(predict=lambda pairs: [0.0] * len(pairs))   # no load
+        assert _pipeline(reranker).search("q")[1]["reranker_backend"] == want
+    assert _pipeline(onnx).search("q", rerank="lexical")[1]["reranker_backend"] is None
+
+
 def test_the_cold_flag_counts_the_laya_checkpoint_load(install_laya, checkpoint):
     """Loading ~2 GB on the first laya call is a spike the latency numbers must flag."""
     install_laya()

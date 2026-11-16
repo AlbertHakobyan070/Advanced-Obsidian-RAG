@@ -28,10 +28,20 @@ python main.py route-pointers [--out PATH] # build route mode's pointer sidecar 
 python main.py relocate --map rename_map.jsonl [--dry-run|--verify]  # metadata-only move of indexed files to new vault paths, no re-embed (servers down, then rebuild_bm25.py)
 python main.py fetch-web --urls "https://…" [--backend auto|requests|crawl4ai|scrapling|crawlee] [--format md|pdf]
 python main.py convert-files --files "report.docx" [--ocr-pages "1-4,9"]       # markitdown → .md
-python main.py query "<question>" [--preset code|concept|synthesis] [--top-k N] [--max-tokens N]
+python main.py query "<question>" [--preset code|concept|synthesis] [--profile NAME] [--top-k N] [--max-tokens N] [--audit-mode off|deterministic|gated|full]
 python main.py chat                        # interactive REPL
 python main.py bench run --configs ladder  # score labelled questions per pipeline configuration (also: report | split | validate | sample)
 ```
+
+**Profiles and the citation audit** (`query`): `--profile NAME` applies an
+execution profile from `profiles:` in `config.yaml` (as shipped: `fast`,
+`balanced`, `strict`); an option you give beats it, as a request field does on
+the API. `--audit-mode` picks the citation audit for this answer: `off`,
+`deterministic` (free checks, no LLM call), `gated` (one more LLM call, over the
+answer and all its sources, only when a check flags the answer) or `full` (that
+call for every cited answer); unset follows `generation.audit_mode`. See
+[Execution profiles](api.md#execution-profiles) and
+[Citation audit](api.md#citation-audit).
 
 **OCR engines** (`--ocr-engine`, also per job in the console): `auto` — probe for
 Tesseract and use it if present (the default); `tesseract` — pin the classic
@@ -152,7 +162,7 @@ actually ran, confidence and timing — so an agent tuning hyperparameters can s
 it already tried instead of re-deriving it.
 
 `GET /compare/options` returns ready-to-post `/compare` branches for each
-dimension (presets, rerank methods, generation backends) together with the live
+dimension (presets, profiles, rerank methods, generation backends) together with the live
 branch caps — so building a comparison never means joining `/schema` and
 `/providers` by hand.
 

@@ -46,6 +46,7 @@ that full rebuild as the `index_rebuild` job.
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
 from pathlib import Path
 
@@ -54,6 +55,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from eval.bench.cli import add_bench_parser
 from src import index_ops
+from src.generation.citation_audit import AUDIT_MODES
+from src.profiles import fill
 from src.utils import lane_guard
 from src.utils.config_loader import load_config
 from src.utils.console import force_utf8_console
@@ -491,6 +494,17 @@ def _render_answer(answer) -> None:
             print(f"  [{c.number}] {c.source_label}{mark}")
     if answer.verification:
         print(f"\nCitation audit: {answer.verification.get('overall', 'N/A')}")
+    if answer.audit:
+        a = answer.audit
+        print(f"\nAudit mode: {a['mode']}"
+              + (f" · flagged: {', '.join(a['reasons'])}" if a["flagged"] else " · no flags"))
+        for c in a["checks"]:
+            if c["flag"]:
+                print(f"  [{c['n']}] coverage {c['coverage']:.2f}")
+        if a["dropped_markers"]:
+            print(f"  dropped markers: {', '.join(f'[{n}]' for n in a['dropped_markers'])}")
+        if a["escalated"]:          # overall is set only when the LLM pass ran
+            print(f"  LLM audit: {a['overall']}" + (f" ({a['error']})" if a["error"] else ""))
     if answer.usage:
         print(f"\nTokens: {answer.usage}")
 
@@ -500,10 +514,22 @@ def cmd_query(args):
     _bootstrap_logging(cfg)
     from src.pipeline import RAGPipeline
 
+    kw = {"preset": args.preset, "top_k": args.top_k, "max_tokens": args.max_tokens,
+          "audit_mode": args.audit_mode}
+    if args.profile is not None:
+        # :8051's own check (QueryIn), so a bundle arrives here as it would there; imported
+        # only with --profile. Before the build, so an unknown name loads no model.
+        from serve_api import checked_profiles
+        profiles = checked_profiles(cfg)
+        if args.profile not in profiles:
+            print(f"ERROR: Unknown profile {args.profile!r}. Available: {sorted(profiles)}")
+            sys.exit(2)
+        # A flag the user gave beats the profile, as a request field does on the API.
+        kw.update(fill(profiles[args.profile], {k for k, v in kw.items() if v is not None},
+                       set(inspect.signature(RAGPipeline.query).parameters)))
     rag = RAGPipeline.from_config(cfg)
     try:
-        answer = rag.query(args.question, preset=args.preset, top_k=args.top_k,
-                           max_tokens=args.max_tokens)
+        answer = rag.query(args.question, **kw)
     except KeyError as e:
         print(f"ERROR: {e.args[0]}")
         sys.exit(2)
@@ -1018,9 +1044,16 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--preset", default=None,
                    help="Retrieval preset from config (code | concept | synthesis); "
                         "omit for auto (code preset fires on code-intent queries)")
+    q.add_argument("--profile", default=None,
+                   help="Execution profile from config (fast | balanced | strict as shipped); "
+                        "an option you give beats it")
     q.add_argument("--max-tokens", type=int, default=None, dest="max_tokens",
                    help="Cap the answer's output tokens for this query "
                         "(default: generation.max_tokens from config)")
+    q.add_argument("--audit-mode", choices=AUDIT_MODES, default=None, dest="audit_mode",
+                   help="Citation audit for this query: off | deterministic (free checks, no LLM) | "
+                        "gated (LLM audit only when a check flags) | full (LLM audit on every "
+                        "cited answer) (default: generation.audit_mode from config)")
     q.set_defaults(func=cmd_query)
 
     sub.add_parser("chat", help="Interactive REPL").set_defaults(func=cmd_chat)

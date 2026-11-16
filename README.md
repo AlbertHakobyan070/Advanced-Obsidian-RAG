@@ -33,9 +33,11 @@ can check them.
 
 This is a full retrieval pipeline, not a wrapper around an embedding call:
 hybrid retrieval, query expansion, intent-aware scope routing, a dedicated code
-lane, cross-encoder reranking, grounded generation with a citation-audit pass, a
-management console, an agent-facing HTTP API, and a reproducible evaluation
-suite.
+lane, cross-encoder reranking (ms-marco MiniLM by default, with an optional
+plain-text ranking instruction), grounded generation with an opt-in citation
+audit (free deterministic checks, and one LLM call over the answer and all its
+sources), a management console, an agent-facing HTTP API, and a reproducible
+evaluation suite.
 
 It reads Markdown, PDFs (including scanned ones, via OCR), Jupyter/R notebooks,
 source code in most languages, and Office documents. Wikilinks and YAML
@@ -80,7 +82,8 @@ the query calls for it.
 - **Intent-aware scope routing.** A query that names a subject area or a content
   type ("in the compliance policies", "in the textbooks", "the onboarding docs")
   can open *filtered* lanes toward that material. Routing is **soft**: scoped
-  chunks get guaranteed seats in the candidate pool, but the reranker still makes
+  chunks get seats in the fused candidate pool, of which only the first
+  `retrieval.rerank_pool` reach the reranker (`0` = all), and the reranker makes
   the final call — a wrong hint degrades gracefully and can never empty your
   results. The scope lanes ship switched off (`retrieval.scope_lanes`, or per
   call); the scope is still detected and reported in the retrieval echo, and the
@@ -108,8 +111,9 @@ the query calls for it.
   experimental fine-tuned scorer (Laya), sits behind a flag, off by default; see
   Evaluation below.
 - **Grounded, cited generation** answers from the retrieved excerpts only, emits
-  inline `[n]` citations and a confidence line, and can run a second pass that
-  verifies each citation actually supports its sentence.
+  inline `[n]` citations and a confidence line, and can run an opt-in citation
+  audit: free deterministic checks and, where its mode asks, one more LLM call
+  that reads the answer against all of its sources.
 
 ## Tuning without restarts
 
@@ -600,6 +604,8 @@ landing/       # the project site
   every query answers 503 with the same text instead of a bare refusal.
 
 ## License & credits
+
+Noetrix is licensed under the GNU Affero General Public License (AGPL). The exact terms are the `LICENSE` file of the public repository.
 
 Built by [Albert Hakobyan](https://AlbertHakobyan.us.kg).
 Project site: **[the landing page](landing/index.html)** ·

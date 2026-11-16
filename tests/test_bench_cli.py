@@ -145,16 +145,18 @@ def test_run_passes_its_flags_through_and_defaults_to_the_ladder(tmp_path, fake_
     sets = _sets(tmp_path, _q(1), _q(2, suite="paraphrase"))
     _run("bench", "run", "--sets", str(sets), "--out-root", str(tmp_path / "r"))
     kw = fake_bench.kw
-    assert (kw["split"], kw["unseal_test"], kw["limit"], kw["quiet_logs"]) == ("dev", False, None, True)
+    assert (kw["split"], kw["unseal_test"], kw["limit"], kw["quiet_logs"], kw["interleave"]) == \
+        ("dev", False, None, True, False)
     assert kw["out_root"] == tmp_path / "r" and kw["ledger"] == tmp_path / "ledger.jsonl"
     assert fake_bench.configs[0] == "R0-bm25" and fake_bench.configs[-1] == "R6-hyde"
     assert fake_bench.questions == ["lex-0001", "par-0002"]
 
     _run("bench", "run", "--sets", str(sets), "--suites", "paraphrase", "--split", "all",
-         "--unseal-test", "--configs", "wide-pools", "--limit", "3", "--verbose",
+         "--unseal-test", "--configs", "wide-pools", "--limit", "3", "--verbose", "--interleave",
          "--out-root", str(tmp_path / "r"))
     kw = fake_bench.kw
-    assert (kw["split"], kw["unseal_test"], kw["limit"], kw["quiet_logs"]) == ("all", True, 3, False)
+    assert (kw["split"], kw["unseal_test"], kw["limit"], kw["quiet_logs"], kw["interleave"]) == \
+        ("all", True, 3, False, True)
     assert fake_bench.questions == ["par-0002"] and fake_bench.configs == ["wide-pools"]
 
 

@@ -158,6 +158,14 @@ def _file_filter(source_file: str | None, pages) -> dict | None:
     return {"source_file": source_file, "page_start": first, "page_end": last}
 
 
+def _pool_cap(value, key: str) -> int:
+    """rerank_pool's one rule, for the config, a preset and a call: a whole number >= 0."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{key} must be a whole number >= 0 (0 = every fused candidate "
+                         f"reaches the reranker), got {value!r}")
+    return value
+
+
 class RAGPipeline:
     def __init__(
         self,
@@ -177,14 +185,27 @@ class RAGPipeline:
         decomposer: Decomposer | None = None,
         provenance_map: dict[str, str] | None = None,
         generated_mode: str = "off",
+        rerank_pool: int = 40,
     ):
         self.retriever = retriever
         self.reranker = reranker
         self.hyde = hyde
         self.generator = generator
         self.rerank_top_k = rerank_top_k
+        # retrieval.rerank_pool: how many fused candidates, best first, reach the
+        # reranker (0 = all). Checked here, so a bad value fails the build.
+        self.rerank_pool = _pool_cap(rerank_pool, "retrieval.rerank_pool")
         # Named override bundles from retrieval.presets (code/concept/synthesis).
         self.presets = presets or {}
+        if not isinstance(self.presets, dict):
+            raise ValueError(
+                "retrieval.presets must be a mapping of preset name -> overrides, "
+                f"got {type(self.presets).__name__}: fix it in config.yaml")
+        # A preset's rerank_pool is checked here too, so a bad one fails the build
+        # instead of every request that names (or auto-applies) that preset.
+        for name, bundle in self.presets.items():
+            if isinstance(bundle, dict) and bundle.get("rerank_pool") is not None:
+                _pool_cap(bundle["rerank_pool"], f"retrieval.presets.{name}.rerank_pool")
         # Domain/content-type routing (retrieval.domain_signals / content_signals).
         self.scope_router = scope_router or ScopeRouter(None, None)
         # retrieval.scope_lanes: whether a detected scope opens the dense_scope /
@@ -298,6 +319,7 @@ class RAGPipeline:
             decomposer=Decomposer.from_config(cfg, llm),
             provenance_map=rule,
             generated_mode=mode,
+            rerank_pool=cfg.get("retrieval.rerank_pool", 40),
         )
         # A configured off keeps them, so a per-call drop or route can refuse.
         rag.unstamped, rag.generated_rows, rag.chroma_only = unstamped, generated_rows, chroma_only
@@ -390,6 +412,7 @@ class RAGPipeline:
         generated_mode: str | None = None,
         source_file: str | None = None,
         pages: list[int] | None = None,
+        rerank_pool: int | None = None,
     ) -> tuple[list, dict]:
         """
         Retrieval only — everything query() does EXCEPT generation. Returns
@@ -415,6 +438,11 @@ class RAGPipeline:
           rerank_instruction
                       ranking criterion for this call; "" switches a
                       configured one off
+          rerank_pool how many fused candidates, best first, reach the
+                      reranker, in the main pool and in every decompose
+                      branch (beats the preset's, which beats
+                      retrieval.rerank_pool; 0 = all). Never below the
+                      call's top_k. A row cut here cannot be returned
           lane_weights
                       {lane: weight}, merged lane by lane over the preset's
                       map, which is itself merged over retrieval.lane_weights
@@ -511,6 +539,11 @@ class RAGPipeline:
             overrides, preset_label = self._resolve_overrides(
                 question, preset, auto_preset=auto_preset)
         k = top_k or overrides.get("rerank_top_k") or self.rerank_top_k
+        # The rerank pool cap: per call beats preset beats config, and 0 (no cap) is a
+        # value at every level. n is the cap applied: 0 = none, else never below k.
+        pool_cap = rerank_pool if rerank_pool is not None else overrides.get("rerank_pool")
+        pool_cap = _pool_cap(self.rerank_pool if pool_cap is None else pool_cap, "rerank_pool")
+        n = max(pool_cap, k) if pool_cap else 0
         # Per-lane pool sizes: explicit per-call beats preset beats config default.
         dk = dense_top_k if dense_top_k is not None else overrides.get("dense_top_k")
         sk = sparse_top_k if sparse_top_k is not None else overrides.get("sparse_top_k")
@@ -568,12 +601,14 @@ class RAGPipeline:
         instruction = (rerank_instruction if rerank_instruction is not None
                        else overrides.get("rerank_instruction"))
         cap = self.max_per_file if max_per_file is None else int(max_per_file)
+        pool = candidates[:n] if n else candidates
         with trace.span("rerank"):
             # A cap or a branch merge needs the whole scored pool, not the top k.
-            top = self.reranker.rerank(question, candidates,
-                                       top_k=len(candidates) if (cap > 0 or subqueries) else k,
+            top = self.reranker.rerank(question, pool,
+                                       top_k=len(pool) if (cap > 0 or subqueries) else k,
                                        mode=rerank_mode, instruction=instruction)
         branch_pools = [len(candidates)]
+        scored = [len(pool)]          # what each branch sent the reranker
         if subqueries:
             # Each sub-query is its own branch: retrieved with its own text (no
             # HyDE) and reranked against itself; see decompose.py.
@@ -581,6 +616,8 @@ class RAGPipeline:
             for sq in subqueries:
                 pool = self.retriever.retrieve(sq, **lane_kw)
                 branch_pools.append(len(pool))
+                pool = pool[:n] if n else pool
+                scored.append(len(pool))
                 with trace.span("rerank"):
                     rankings.append(self.reranker.rerank(sq, pool, top_k=len(pool),
                                                          mode=rerank_mode, instruction=instruction))
@@ -638,6 +675,11 @@ class RAGPipeline:
             "decompose": {"status": "off" if not dec_on else ("split" if subqueries else "atomic"),
                           "subqueries": subqueries, "branch_pools": branch_pools},
             "candidates": len(candidates),
+            # The cap applied (0 = none), and the pairs the reranker scored per
+            # branch, the original question's first: rerank none scores nothing.
+            "rerank_pool": n,
+            "reranked": ([0] * len(scored)
+                         if (rerank_mode or self.reranker.mode).lower() == "none" else scored),
             "omnisearch": bool(
                 self.retriever.omnisearch is not None and file_filter is None   # a filter skips it
                 and (self.retriever.omnisearch.enabled if use_omni is None else use_omni)
@@ -685,6 +727,13 @@ class RAGPipeline:
                 if (rerank_mode or self.reranker.mode) == "cross_encoder"
                 else None
             ),
+            # torch | onnx. getattr, as in _lazy_handles: a stand-in reranker
+            # without the attribute echoes None.
+            "reranker_backend": (
+                getattr(self.reranker, "backend", None)
+                if (rerank_mode or self.reranker.mode) == "cross_encoder"
+                else None
+            ),
             "reranker_max_length": (
                 self.reranker.max_length
                 if (rerank_mode or self.reranker.mode) == "cross_encoder"
@@ -717,7 +766,9 @@ class RAGPipeline:
         graph=None: search() alone, in the same echo shape (the bench's graph-off row).
         graph.enabled is NOT consulted: the HTTP routes gate on it; the bench measures
         before anything is switched on. max_per_file and the relevance gate are not
-        re-applied after the union rerank; the eval runs both off.
+        re-applied after the union rerank; the eval runs both off. Nor is rerank_pool:
+        it caps search()'s reranks only, so the union rerank scores every search hit
+        and walked chunk, and info["reranked"] counts search()'s pairs alone.
         info["graph"]: added_ids = what the walk brought in (hop >= 1 and bridges);
         seed_ids = seed_from_query's hits the search lacked (depth 0: in the union
         rerank, but reached by no edge); search_metas = the search's own list before the
@@ -852,12 +903,16 @@ class RAGPipeline:
         generated_mode: str | None = None,
         source_file: str | None = None,
         pages: list[int] | None = None,
+        rerank_pool: int | None = None,
+        audit_mode: str | None = None,
     ) -> Answer:
         """
         Run the full RAG path (search + grounded generation). All knobs are
         per-call overrides that leave the warm pipeline's defaults untouched;
         see search() for their meaning. max_tokens caps the ANSWER length
         (output tokens) for this call only — None keeps generation.max_tokens.
+        audit_mode picks this answer's citation audit (citation_audit.AUDIT_MODES)
+        — None keeps generation.audit_mode.
         When the relevance gate leaves no docs the generator gets an empty list
         and returns its fixed LOW "nothing relevant" answer without calling the
         LLM; the echo's gate.abstained says why.
@@ -872,8 +927,11 @@ class RAGPipeline:
             lanes=lanes, metadata_boost=metadata_boost, scope_lanes=scope_lanes,
             gate=gate, gate_threshold=gate_threshold, gate_scorer=gate_scorer,
             max_per_file=max_per_file, decompose=decompose, generated_mode=generated_mode,
-            source_file=source_file, pages=pages,
+            source_file=source_file, pages=pages, rerank_pool=rerank_pool,
         )
-        answer = self.generator.generate(question, top, max_tokens=max_tokens)
+        # The keyword only when set: generator stand-ins written before 0.33 take none.
+        answer = self.generator.generate(
+            question, top, max_tokens=max_tokens,
+            **({} if audit_mode is None else {"audit_mode": audit_mode}))
         answer.retrieval = info
         return answer

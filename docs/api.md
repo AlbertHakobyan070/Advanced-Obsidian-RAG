@@ -81,14 +81,16 @@ Both `/search` and `/query` accept the same retrieval controls:
 |---|---|
 | `q` | The question. Required. |
 | `preset` | Apply a named bundle from `retrieval.presets`. |
+| `profile` | Apply a named **execution profile**: how much work to spend on the call. See `GET /schema` (`profiles`) for the live names and what each sets, and [Execution profiles](#execution-profiles) for the rules. |
 | `auto_preset` | `false` suppresses implicit code-intent preset selection, for a config-only baseline. An explicit `preset` still wins. |
 | `top_k` | How many reranked chunks reach the answer (1–50). |
-| `dense_top_k` / `sparse_top_k` | Candidate-pool width per lane *before* fusion (1–200). The higher-leverage knobs. |
+| `dense_top_k` / `sparse_top_k` | Candidate-pool width per lane *before* fusion (1–200). Under the `rerank_pool` cap (below) the extra candidates rank low after fusion and are cut first: send `rerank_pool: 0` with them for the reranker to see them. |
 | `hyde` / `hype` | Toggle query expansion. |
 | `omnisearch` | Add a live-vault lane (results are not stored index records). |
 | `parent_context` / `neighbor_context` | Small-to-big expansion after reranking: swap a chunk for its full section, or append a PDF hit's adjacent pages. |
 | `rerank` | Method for this call: `cross_encoder`, `http`, `lexical`, `none`, or `laya` — **experimental**: refused unless `retrieval.laya.enabled`, never swapped for another method. See [Laya reranker](#laya-reranker-experimental). |
 | `rerank_instruction` | **Ranking criterion** in plain language (max 2000 chars). See [Rerank instructions](#rerank-instructions). |
+| `rerank_pool` | How many fused candidates, best first, reach the reranker (0–500, `0` = all), in every decompose branch. Never below `top_k`. Unset follows the profile's, then the preset's, then `retrieval.rerank_pool`, whose shipped value was selected on the dev split for the in-process MiniLM cross-encoder and applies in every rerank mode. A candidate cut here cannot be returned. The echo's `rerank_pool` is the cap applied and `reranked` the pairs scored per branch. |
 | `lane_weights` | Per-lane RRF fusion weights, e.g. `{"sparse": 1.5}`. See [Lane weights](#lane-weights). |
 | `lanes` | Restrict the call to a subset of the lanes (names under [Lane weights](#lane-weights)), e.g. `["sparse"]`: a lane outside the list is not run at all. It only restricts — a conditional lane (code, scope, `omnisearch`, `hype`, and `routed` under `generated_mode: route`) still needs its own trigger. An empty list or an unknown name is an error ([below](#when-a-knob-is-wrong)); the echo's `lanes_requested` and `lanes_run` show what ran. |
 | `metadata_boost` | `true` / `false` forces the course/domain/tag metadata boost on or off for this call; unset follows `retrieval.metadata_boost`. |
@@ -103,16 +105,123 @@ Both `/search` and `/query` accept the same retrieval controls:
 
 `/query` additionally accepts `provider` and `model` (a **configured** backend
 alias — endpoints and secrets can never be supplied per request),
-`max_tokens` (64–8192), and `retrieve_only`.
+`max_tokens` (64–8192), `retrieve_only`, and `audit_mode` (`off`,
+`deterministic`, `gated` or `full`): the [citation audit](#citation-audit) for
+this answer, beating `generation.audit_mode`; ignored with `retrieve_only`.
+`/answer` and query-mode `/compare` take `audit_mode` too.
 
 !!! warning "`max_tokens` and citations"
     A very small `max_tokens` can truncate the citation footer and drop the
     answer's confidence to `UNKNOWN`. Leave a few hundred tokens of room.
 
-With `generation.verify_citations` on, `/query` and `/answer` also return the second
+With `generation.verify_citations` on (or a [citation audit](#citation-audit) mode
+that runs the LLM pass), `/query` and `/answer` also return the second
 pass's result: `verification` (`overall`: `PASS`, `FLAG` or `UNKNOWN`, plus its
 `verdicts`) and `supported` on each citation. Off (the shipped default), both are
 `null`. The verdict is reported only: it never changes the answer or its confidence.
+
+### Citation audit
+
+`generation.audit_mode` sets how much checking an answer's citations get. It is
+opt-in: the shipped config runs no audit. Free deterministic checks come first;
+the LLM pass (one more call that reads the answer against all of its sources and
+judges each citation) runs only where the mode says so. A call picks its own mode
+with the request field `audit_mode` on `/query`, `/answer` and query-mode
+`/compare`, or through a [profile](#execution-profiles) that sets it:
+
+| mode | deterministic checks | LLM pass (`_verify`) | `verification` | `audit` |
+|---|---|---|---|---|
+| off | no | no | `None` | `None` |
+| deterministic | yes | no | `None` | set, `escalated: false`, `overall: None` |
+| gated | yes | only if `flagged` and at least one in-range citation exists | set only when escalated | set |
+| full | yes | every answer with at least one in-range citation (today's rule) | as today | set, `escalated: true` when it ran |
+
+`None` is JSON `null`. "As today" is the `verification` shape described above.
+An answer with no sources returns before any of this, with `audit: null`.
+
+The mode is configured in `generation:`. `audit_mode: null` (the shipped default)
+keeps the legacy switch's meaning: `verify_citations: true` runs `full`, `false`
+runs `off`. Write `"off"` quoted: YAML reads a bare `off` as a boolean, and a
+boolean mode is a startup error, as is an unknown mode or a mode other than
+`full` next to `verify_citations: true`.
+
+The deterministic checks, each a `reasons` entry when it fires:
+
+- `out_of_range`: a marker outside `1..` the number of sources. It never becomes
+  a citation; `audit.dropped_markers` lists it.
+- `uncited`: no marker in range, and the answer contains neither of the two
+  fixed abstention sentences ("Your notes don't cover this directly." and the
+  no-sources answer).
+- `low_coverage`: a citation whose best citing sentence shares less than
+  `generation.audit.min_coverage` (ships at 0.5) of its content words with the
+  cited chunk. This is a filter for which answers get the LLM audit, not a
+  guarantee: a sentence can reuse a chunk's words and still misstate it.
+
+The `audit` object:
+
+| Key | Meaning |
+|---|---|
+| `mode` | The mode that ran: `deterministic`, `gated` or `full`. |
+| `flagged` | `true` when any deterministic check fired. |
+| `reasons` | The checks that fired, from `out_of_range`, `low_coverage`, `uncited`, in that order. |
+| `checks` | One `{"n", "coverage", "flag"}` per measured in-range citation: `coverage` is the share of the best citing sentence's content words found in source `n`, `flag` is `coverage` below `min_coverage`. |
+| `dropped_markers` | The out-of-range marker numbers. |
+| `uncited` | Whether the `uncited` check fired. |
+| `escalated` | `true` when the LLM pass ran. |
+| `overall` | After the LLM pass, computed from its verdicts, never copied from the model's own `overall`: `UNKNOWN` if the pass failed or returned no verdicts, `FLAG` if any in-range citation is judged unsupported, `PASS` if every in-range citation has a verdict and all are supported, else `UNKNOWN`. `null` when the pass did not run. |
+| `error` | Why the LLM pass failed, as `<ExceptionType>: <message>`; `null` otherwise. |
+
+`verification` and `citations[].supported` are unchanged and come from the LLM
+pass only: `verification` is exactly what the model wrote, and both stay `null`
+whenever the pass does not run. A citation's `supported` is also `null` when the
+pass gave no readable verdict for it.
+
+The LLM pass is fail-soft: a failed pass (an error from the model call, or a
+reply with no parseable JSON object) never costs the answer. `verification` is then
+`{"overall": "UNKNOWN", "verdicts": []}`, `audit.overall` is `UNKNOWN`, and
+`audit.error` says why.
+
+### Execution profiles
+
+A **profile** is a named bundle of request fields: it says how much work to spend
+on a call, where a preset says what shape the question has. `GET /schema` lists
+the live names and the fields each one sets (`profiles`); they come from the
+top-level `profiles:` block of `config.yaml`, and a config without that block gets
+the shipped ones:
+
+| Profile | For |
+|---|---|
+| `fast` | Lookups and file discovery: no reranker (`rerank: none`), no automatic preset, no HyDE, query decomposition or relevance gate, no Omnisearch or HyPE lane, and no citation audit. |
+| `balanced` | The configured defaults plus the free deterministic citation checks on `/query` and `/answer`. It also pins the rerank pool at the shipped cap, which the defaults already apply unless your config sets another. |
+| `strict` | An answer that will be quoted: the full rerank pool (`rerank_pool: 0`) and the `full` citation audit. |
+| *(none)* | The configured defaults: as shipped, a capped rerank pool and no citation audit. |
+
+- **Precedence**, per call: an explicit request field beats the profile, which
+  beats the preset, which beats the configured defaults.
+- A profile fills only the fields you omit. An explicit `null` counts as set, so
+  for that field the preset's or the configured value applies, not the profile's.
+- A profile's `gate` is not filled when the call sends a non-null
+  `gate_threshold` or `gate_scorer`: either one turns the gate on by itself, and
+  the gate's own rules decide.
+- A per-call `lane_weights` replaces a profile's `lane_weights` whole; the call's
+  map then merges lane by lane over the preset's and the configured maps, as
+  [usual](#lane-weights).
+- `fast` suits `/search` and a graph-off `/evidence_pack`. On a graph-on pack its
+  missing reranker keeps the search hits ahead of the walked chunks, which
+  `top_k` then cuts. While `evidence_pack.min_score` is set, a pack under `fast`
+  is a `400`, because that floor needs a scoring rerank mode: send an explicit
+  `rerank`, which beats the profile, or leave the profile out.
+- Profile names are letters, digits, `_`, `.` and `-`. Quote a name YAML would
+  read as a number or a boolean (`"1"`, `"on"`).
+- `/search`, `/query`, `/answer`, `/evidence_pack` and each `/compare` branch take
+  `profile`. `/answer` runs no retrieval, so only the profile's `audit_mode`
+  applies there; in a `/compare` tree a branch takes its profile's retrieval
+  fields and the tree's `audit_mode` governs generation.
+- The echo's `profile` is `{name, applied}`: the fields the profile filled. On
+  `/search`, `/query` and `/answer`, `GET /history` records the same
+  (`retrieval.profile.applied`); a `/compare` entry keeps its branches as sent.
+- An unknown name is refused as any other bad value is on that endpoint
+  ([below](#when-a-knob-is-wrong)); `/answer` answers `400`.
 
 ### When a knob is wrong
 
@@ -215,16 +324,16 @@ path and the lane's caps: `router_k`, `per_target`, `max_targets` and
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` | `{ready, state, uptime_s, version, commit, generated_mode?, route?, error?}`. `version` is the product version; `commit` the git commit the process started from (null outside a git checkout). `generated_mode`, present once `ready`, is `retrieval.generated_mode` as the pipeline resolved it. `route`, present once `ready`, is route coverage, `{generated_rows, with_pointers, sidecar}` ([Route mode](#route-mode)). `state` is `ready`, `loading`, or `failed` — see [Readiness](#readiness-and-failure). |
-| `GET /schema` | Machine-readable capability map: request fields, branch limits, the live preset registry, and the endpoint map. `provenance.generated_mode` describes each mode and carries the same `route` coverage. |
-| `GET /config` | Live retrieval defaults, the preset registry, the active reranker, and generation provenance. |
+| `GET /health` | `{ready, state, uptime_s, version, commit, warm_error, generated_mode?, route?, error?}`. `version` is the product version; `commit` the git commit the process started from (null outside a git checkout). `warm_error` is null unless `retrieval.warm_on_boot` is on and its warm-up failed ([Readiness](#readiness-and-failure)). `generated_mode`, present once `ready`, is `retrieval.generated_mode` as the pipeline resolved it. `route`, present once `ready`, is route coverage, `{generated_rows, with_pointers, sidecar}` ([Route mode](#route-mode)). `state` is `ready`, `loading`, or `failed` — see [Readiness](#readiness-and-failure). |
+| `GET /schema` | Machine-readable capability map: request fields, branch limits, the live preset registry, the [execution profiles](#execution-profiles) (`profiles`), and the endpoint map. `provenance.generated_mode` describes each mode and carries the same `route` coverage. |
+| `GET /config` | Live retrieval defaults, the preset registry, the active reranker, and generation provenance. It omits `retrieval.rerank_pool`, the reranker backend, `retrieval.warm_on_boot`, the citation audit settings and the profiles: read the profiles from `GET /schema`, the cap and backend a call applied from its echo (`rerank_pool`, `reranker_backend`), the configured cap, backend and audit settings from the console's `GET /api/settings`, and `retrieval.warm_on_boot` from `config.yaml`. |
 | `POST /config` | Change retrieval defaults on the **warm** pipeline with no restart. `persist: true` also rewrites `config.yaml` and requires operator authorization. |
 | `GET /providers` | Configured generation backends: protocol, endpoint, default model, the *name* of the environment variable holding each key, and readiness flags. Never returns a secret value. |
 | `GET /chunks/{chunk_id}` | Fetch the current evidence record behind a stable id returned by `/search`, `/query` or `/compare`. |
 | `GET /stats` | Corpus size with per-domain and per-file-type breakdown, plus `latency`: p50/p95 per endpoint, total and per stage, over the recent in-memory calls, so a caller can price a call before making it. |
 | `GET /outline` | What the vault holds, for an agent that does not know it: `groups` of the primary sources by `domain` and `course`, each with `file_type`, `chunks` and `pages`, paged over sources (`limit`, `offset`; `total` counts the matches; `domain` filters exactly, `course` as a substring), and `maps`, the generated files, whole and apart. Built when `:8051` starts. See [Start from the outline](agents.md#start-from-the-outline-when-you-do-not-know-the-vault). |
 | `GET /outline/{source}` | One file's outline: a source's `chapters` (`chapter`, `page_start`, `page_end`, `chunks`), or a map's `concepts`, each with the primary spans it cites. `404` for a file the index does not hold and for an agent-instruction file; `503` while no bm25 index is built. |
-| `GET /history` | The last `/search` and `/query` calls (newest first, in-memory): question, the knobs the caller set, the full retrieval echo, confidence, timing. |
+| `GET /history` | The last `/search`, `/query`, `/answer` and `/compare` calls (newest first, in-memory): question, the knobs the caller set, the call's `retrieval` (the full echo on `/search` and `/query`; on `/answer` the document count and any `profile`; on `/compare` its mode and branch ids), confidence, timing. |
 | `GET /omnisearch` | Raw live-vault results, bypassing the index. |
 
 ### Evidence ids
@@ -274,7 +383,9 @@ the call went:
 | `timings` | Milliseconds per stage of this call: `preset`, `scope`, `hyde`, `embed`, one `lane.<name>` per lane that ran, `fuse`, `boost`, `rerank`, `gate` (only on a call that gates), `parent`, `neighbor` and `total`. A stage that did not run is absent, not zero. On `/query` the generation stages (`generate`, `parse`, `verify`) are in `generation.timings`. |
 | `lanes_requested` | The `lanes` list the caller sent, sorted; `null` when none was sent. |
 | `lanes_run` | `{lane: candidates it returned}` for every lane that ran. A lane missing here did not run — it was not asked for, or its trigger did not fire. |
-| `cold` | `true` when this call loaded the Chroma collection, the BM25 payload, the cross-encoder or the Laya checkpoint. When a BM25 index file exists, the service loads the collection and the payload at startup, before `/health` reports `ready`; the cross-encoder and the Laya checkpoint load on the first search that uses them, so that search's `timings` are a one-off spike, not steady state. |
+| `rerank_pool` / `reranked` | The rerank pool cap this call applied (`0` = none; never below `top_k`), and the pairs the reranker scored per branch, the original question's first (`0` under `rerank: none`). `candidates` is the fused pool before the cap. |
+| `profile` | `{name, applied}` when the call named a [profile](#execution-profiles): the fields it filled. Absent otherwise. |
+| `cold` | `true` when this call loaded the Chroma collection, the BM25 payload, the cross-encoder or the Laya checkpoint. When a BM25 index file exists, the service loads the collection and the payload at startup, before `/health` reports `ready`; the cross-encoder and the Laya checkpoint load on the first search that uses them (the cross-encoder at boot instead when `retrieval.warm_on_boot` is true), so that search's `timings` are a one-off spike, not steady state. |
 | `hyde_cache` | Why the HyDE text is what it is: `off` (HyDE not used on this call), `bypass` (a code-intent signal skipped it), `hit` (draft replayed from the cache, no LLM call), `miss` (written fresh and stored), `nocache` (written fresh, no cache attached), `error` (the LLM failed, so the raw query was used). |
 | `gate` | What the relevance gate did: `{"enabled": false}` when it did not run, otherwise `{enabled, scorer, threshold, kept, dropped, abstained}`. See [Relevance gate](#relevance-gate). |
 | `route` | Under `generated_mode: route` only, and absent otherwise: what the [routed lane](#route-mode) did, summed over every retrieval of the call (a decomposed search runs one for the question plus one per sub-query). `router_hits` counts the generated hits, `routed` those the sidecar has targets for, and `unrouted` those it has none for (or every hit, with no sidecar). `targets` counts the distinct cited spans taken (at most `retrieval.route.max_targets` per retrieval), `targets_missing` the cited spans not in the store: the file is not indexed, or no primary row lies in its pages (such a span takes no `max_targets` slot), and `new` the routed chunks no other lane had found (at most `retrieval.route.max_new` per retrieval). The caps hold per retrieval, so a decomposed call can exceed them, and a span two retrievals took counts in both. Each `/compare` branch's `retrieval` carries its own. On `/evidence_pack` it is `retrieval[i].route`, beside `retrieval[i].graph_route` for the walk. |
@@ -327,9 +438,10 @@ curl -s http://127.0.0.1:8051/compare/options
 
 ```json
 {
-  "branch_limits": {"min": 2, "max": 6, "query": 3},
+  "branch_limits": {"min": 2, "search": 6, "query": 3},
   "dimensions": {
     "preset":   {"mode": "search", "branches": [{"id": "baseline", "auto_preset": false}, ...]},
+    "profile":  {"mode": "search", "branches": [{"id": "profile_fast", "profile": "fast"}, ...]},
     "reranker": {"mode": "search", "branches": [{"id": "rerank_lexical", "rerank": "lexical"}, ...]},
     "provider": {"mode": "query",  "branches": [{"id": "provider_x", "provider": "x",
                                                  "available": false,
@@ -412,8 +524,10 @@ Set defaults in `retrieval.lane_weights`, per preset inside
 `retrieval.presets.*`, or per call. All three **merge lane by lane**, so setting
 one lane leaves every other lane where it was.
 
-A weight of `0` is not an off switch: the lane still contributes candidates for
-the reranker to consider, it just stops influencing the fused order. To drop a
+A weight of `0` is not an off switch: the lane still contributes candidates to
+the pool, it just stops influencing the fused order. A candidate found only by a
+zero-weighted lane ranks last in that order, so the rerank pool cap
+(`rerank_pool`) cuts it first and it may never reach the reranker. To drop a
 lane, turn the lane off.
 
 An unknown lane name or a negative weight is an error, never a setting that
@@ -587,6 +701,8 @@ retrieval runs.
 | `q` | The question these documents should answer. |
 | `docs` | 1–100 chunk ids. An unknown id is a `400`, never a quietly smaller context: an answer grounded on fewer documents than you chose is a different answer. |
 | `provider` / `model` / `max_tokens` / `include_text` / `max_sources` | As on `/query`. |
+| `audit_mode` | The [citation audit](#citation-audit) for this answer, as on `/query`. Null = `generation.audit_mode`. |
+| `profile` | A named [execution profile](#execution-profiles). No retrieval runs here, so only its `audit_mode` applies. |
 
 Evidence ids that are not indexed records — `live:` excerpts and `parent:`
 sections — cannot ground an answer and are rejected by name.
@@ -855,6 +971,7 @@ A configured `generated_mode: route` with generated rows and no route sidecar
 fails as `RouteUnavailableError`, and its `hint` names the build
 ([Route mode](#route-mode)).
 `GET /api/service/log` on `:8052` returns the startup log.
+`warm_error` is `null` unless `retrieval.warm_on_boot` is on and its warm-up failed: it names a failed cross-encoder load or a failed first embedding call, the service stays `ready`, the warm-up stops at its first failure, and the first request that needs the model tries again. A local embedding model that cannot load still fails the boot (`state` `failed`, `error` set), as before 0.33.
 
 !!! warning "Reranker failures are retrieval failures"
     A response beginning `Reranking failed:` never reached generation. Preserve

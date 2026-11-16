@@ -183,7 +183,7 @@ configurations:
 | `ladder` (default) | One rung per added component, cumulative: BM25 alone (`R0-bm25`) and dense alone (`R1-dense`), then hybrid (`R2-hybrid`), then + scope routing and the metadata boost (`R3-routing`), + the code lanes and code preset (`R4-code`), + the cross-encoder (`R5-rerank`), + HyDE (`R6-hyde`; the shipped config leaves it off). |
 | `loo` | **Leave-one-out.** The full pipeline (`full`), then the full pipeline minus each factor in turn (`-sparse`, `-dense`, `-routing`, `-code`, `-rerank`, `-hyde`). |
 | `factorial` | **Every subset** of the factors, named `F:<factors joined by +>` (`F:none` is the empty set). A subset with neither dense nor sparse has no lane to search and scores 0 without searching. |
-| `routing` | **Routing split.** `routing` is two mechanisms, so this separates them at the R5 level (HyDE off): `F-full` (scope lanes + metadata boost), `F-noscope` (boost only), `F-noboost` (scope lanes only), `F-none` (neither). Each variant is paired against `F-full` in the report. Switched by the per-call `scope_lanes` and `metadata_boost` keys. With the reranker on, the boost cannot change a result: the cross-encoder re-scores the whole pool and discards the fused order, so `F-noboost` equals `F-full` and `F-none` equals `F-noscope`. The ladder's `R3-routing` rung, with the reranker off, is where the boost shows. |
+| `routing` | **Routing split.** `routing` is two mechanisms, so this separates them at the R5 level (HyDE off): `F-full` (scope lanes + metadata boost), `F-noscope` (boost only), `F-noboost` (scope lanes only), `F-none` (neither). Each variant is paired against `F-full` in the report. Switched by the per-call `scope_lanes` and `metadata_boost` keys. With the reranker on and the pool uncapped (`rerank_pool: 0`), the boost cannot change a result: the cross-encoder re-scores the whole pool and discards the fused order, so `F-noboost` equals `F-full` and `F-none` equals `F-noscope`. These arms follow the shipped `retrieval.rerank_pool`, and under that cap the boost decides which candidates reach the reranker, so `F-noboost` may differ from `F-full` and `F-none` from `F-noscope`. The ladder's `R3-routing` rung, with the reranker off, is where the boost shows. |
 | `hyde` | `H-off` (the R5 pipeline) and `H-on` (R5 plus HyDE), paired. |
 | `diversity` | **Per-file cap.** The shipped retrieval pipeline with HyDE switched off so no LLM is in the loop (R5, scope lanes and metadata boost off) uncapped (`D-off`), then with `max_per_file` 2 (`D-cap2`) and 3 (`D-cap3`), each paired against `D-off`. The cap targets recall@10 and complete@10; nDCG@10 and hit@1 are its guards. |
 | `decompose` | **Query decomposition** over `D-off`'s pipeline: `Q-off`, `Q-on`, and `Q-on-cap2` (decomposition plus the per-file cap at 2), each paired against `Q-off`. It needs an LLM: run it with `--llm replay:<store>` so every sub-query comes from one fixed model (see "Replay stores" below). |
@@ -211,7 +211,7 @@ ones that exist for this page's purposes:
 | Name | What it is |
 |---|---|
 | `default-k10` | The shipped pipeline as configured, scored at the eval depth. |
-| `wide-pools` | Bigger candidate pools: does that help the reranker? |
+| `wide-pools` | Bigger candidate pools: does that help the reranker? It sets no `rerank_pool`, so under the shipped cap the reranker still scores only the first `rerank_pool` fused candidates (the wider lanes change which ones); it measures a wider rerank only with `rerank_pool: 0`. |
 | `gate-rerank-score` | The [relevance gate](api.md#relevance-gate) on the reranker's own score: the cheap baseline a learned gate must beat. |
 | `gate-laya` | **Experimental.** The gate on Laya's P(relevant). Needs `retrieval.laya.enabled`, the `laya` package and a checkpoint. |
 | `laya-rerank` | **Experimental.** `rerank: laya`. Same prerequisites. |
@@ -240,6 +240,84 @@ How a run behaves:
   `ERROR: …` and exits 2. A component that is switched off is never quietly
   swapped: a run that asks for `laya-rerank` while Laya is disabled fails with the
   refusal text instead of scoring another reranker.
+
+### Latency A/B runs: interleaving and paired ratios
+
+`bench run --interleave` runs every configuration on a question before the next
+question, in a seeded random order per question, so a slow minute hits every arm
+alike and no arm always runs behind the same neighbour. Use it to compare latency;
+each configuration's rows still keep question order.
+
+Every report pairs latency per question, interleaved or not: the median over
+questions of `arm_ms / baseline_ms`, with a bootstrap interval over questions, for
+the total and the rerank stage. A per-question ratio cancels what machine load does
+to both arms, and the median keeps one stalled search from moving it. The absolute
+p50 / p95 per arm come from one cache-warm run on whatever else the machine was
+doing; never set them beside another run's numbers.
+
+### The reranker arms and the decision rule
+
+These named configurations each pair against `rr-minilm`, the shipped MiniLM
+cross-encoder in process:
+
+| Arm | What differs from `rr-minilm` |
+|---|---|
+| `rp-40`, `rp-20`, `rp-12` | The rerank pool cap: only the first N fused candidates are reranked. |
+| `p-fast` | The retrieval fields of the `fast` profile: no reranker. |
+| `ml-256` | A reranker that reads at most 256 tokens per pair. |
+| `rp20-ml256` | Both: a cap of 20 and 256 tokens per pair. |
+| `onnx-q8` | The quantized ONNX file on the `onnx` backend. |
+
+The last three use a bench-only `reranker:` key, which builds that arm its own
+reranker from `config.yaml` with the given `max_length`, `backend` or `onnx_file`,
+through the Reranker's own checks; each such reranker gets its own discarded
+warm-up.
+
+`rr-minilm` and the `rr-*-http` arms pin `rerank_pool: 0`, so they keep scoring
+every fused candidate whatever the shipped default is. The generated
+configurations (`ladder`, `loo`, `factorial` and the ablation sets) set no
+`rerank_pool`, so they follow the shipped `retrieval.rerank_pool`: compare their
+runs only across the same default.
+
+A ranking-affecting default (the pool cap, the reranker's max length) changes only
+when a pre-registered non-inferiority rule passes on the answerable dev questions,
+arm against `rr-minilm`, with the bench's paired bootstrap. All of these must hold:
+the 95% interval of the nDCG@10 difference stays above a fixed margin, and its
+point estimate above a smaller one; recall@10 barely moves and hit@5 loses no
+significant ground (McNemar); the code-intent questions (rows that ran a code
+lane) hold up; and the latency gain is material, either as the paired total ratio
+over all questions or, for a lever that leaves most questions untouched, as the
+paired total ratio over the code-intent questions together with the arm's p95. An
+arm that fails is "not shown non-inferior on dev", never "worse", and its lever
+stays opt-in. The cap arms are tested in a fixed sequence, the larger cap first,
+which keeps the error level inside that family; across families it is not
+controlled. Defaults are selected on the dev split, not confirmed on the sealed
+test split. The results, with their run id, are in the `CHANGELOG.md` entry of the
+release that changed a default (shown in the [release notes](release-notes.md)).
+
+### What an external review got right and wrong
+
+An outside review of the pipeline's latency and citation design made suggestions
+that the arms above put to the test on the dev split:
+
+- **Right:** capping the reranker pool cuts latency where the pool is large, the
+  code questions (`rp-40` passed the rule and is the shipped
+  `retrieval.rerank_pool`; the review's own small cap, `rp-12`, and `rp-20` were
+  not shown non-inferior on dev). Deterministic citation checks are nearly free
+  next to an LLM call (the `deterministic` audit mode). Named execution profiles
+  (`fast`, `balanced`, `strict`).
+- **Not borne out here:** the quantized ONNX reranker (`onnx-q8`) measured slower
+  than torch on the development machine, so the `onnx` backend stays opt-in. The
+  `fast` profile (`p-fast`) was not shown non-inferior on dev: it trades ranking
+  quality for speed, so it suits lookups and file discovery, not a default. A 256-token
+  reranker input (`ml-256`, `rp20-ml256`) lost ranking quality on dev, so
+  `retrieval.cross_encoder_max_length` keeps its shipped value. The reading that
+  the citation audit always runs is wrong: it is opt-in. And the token and context
+  savings claimed for letting an agent run a script instead of many tool calls are
+  unmeasured here; these docs claim none.
+
+The numbers, with their run id, are in that release's `CHANGELOG.md` entry
+([release notes](release-notes.md)).
 
 ### Graph question sets
 

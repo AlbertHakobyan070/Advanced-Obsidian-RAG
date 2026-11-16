@@ -14,11 +14,17 @@ getBoundingClientRect); these tests keep the three things that drift silently fr
 """
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
+from src.generation.citation_audit import AUDIT_MODES, resolve_mode
+
 ROOT = Path(__file__).resolve().parents[1]
+NODE = shutil.which("node")
 HTML = (ROOT / "webui" / "index.html").read_text(encoding="utf-8")
 SHIPPED = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8-sig"))
 
@@ -77,6 +83,8 @@ def _keys_the_page_names() -> set[str]:
             names.add(rule["pick"]["key"])
             if "req" in rule["pick"]:
                 names.add(rule["pick"]["req"])
+            if "if_null" in rule["pick"]:
+                names.add(rule["pick"]["if_null"])
     names.update(re.findall(r'data-cfg="([^"]+)"', _info()))
     return names
 
@@ -154,10 +162,16 @@ def test_the_shipped_defaults_the_table_claims_are_the_shipped_defaults():
         if not claim:
             continue
         rule = row["on"]
-        keys = [rule["flag"]] if "flag" in rule else rule["any"]
+        pick = rule.get("pick")
+        keys = [pick["key"]] if pick else [rule["flag"]] if "flag" in rule else rule["any"]
         if any(_shipped(k) is MISSING for k in keys):
             continue                    # the example carries no value; the code default applies
-        actual = any(bool(_shipped(k)) for k in keys)
+        if pick:                        # as dgState judges it: a null key defers to its if_null flag
+            value = _shipped(pick["key"])
+            actual = (bool(_shipped(pick["if_null"])) if value is None and "if_null" in pick
+                      else str(value).lower() in pick["hit"])
+        else:
+            actual = any(bool(_shipped(k)) for k in keys)
         assert actual == (claim == "on"), f"{sid} claims it ships {claim}, config.example.yaml says {actual}"
         checked += 1
     assert checked >= 4      # the optional stages are the point of the claim
@@ -264,3 +278,41 @@ def test_scope_lanes_are_drawn_as_optional():
     assert row["k"] == "optional" and row["on"] == {"flag": "retrieval.scope_lanes"}
     block = re.search(r'<g class="stg" data-stage="q-scope".*?</g>', _info(), re.S).group(0)
     assert "optional" in block and 'class="core' not in block
+
+
+def test_the_citation_check_and_rerank_stages_name_the_audit_and_pool_keys():
+    verify, rerank = _stages()["q-verify"], _stages()["q-rerank"]
+    assert verify["keys"] == ["generation.audit_mode", "generation.verify_citations"]
+    assert verify["on"] == {"pick": {"key": "generation.audit_mode",
+                                     "hit": [m for m in AUDIT_MODES if m != "off"],
+                                     "if_null": "generation.verify_citations"}}
+    # the LLM pass is ONE call over the answer and all its sources, opt-in, and every mode is named
+    assert "one call" in verify["w"] and "all its sources" in verify["w"] and "Opt-in" in verify["w"]
+    assert all(re.search(rf"\b{mode}\b", verify["w"]) for mode in AUDIT_MODES)
+    assert "retrieval.rerank_pool" in rerank["keys"] and "rerank_pool" in rerank["p"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_citation_check_is_on_whenever_the_resolved_audit_mode_is_not_off():
+    """q-verify's rule run through the page's own dgState and held to resolve_mode: an
+    audit_mode that is null, or absent from config.yaml, follows verify_citations."""
+    start = HTML.index("function dgState(id){")
+    block = HTML[start:HTML.index("function dgCardHtml(id){", start)]
+    # every pair resolve_mode accepts (verify_citations true allows only null or full)
+    cases = [(m, v) for m in (None, *AUDIT_MODES) for v in (False, True) if not v or m in (None, "full")]
+    scenario = (
+        f"const DG_STAGES={json.dumps({'q-verify': _stages()['q-verify']})},state={{}};\n{block}\n"
+        "const judge=(values,unset)=>{state.dg={values,unset:new Set(unset),exp:{}};"
+        "return dgState('q-verify').t};\n"
+        f"const out={json.dumps(cases)}.map(([m,v])=>judge("
+        "{'generation.audit_mode':m,'generation.verify_citations':v},[]));\n"
+        "out.push(judge({'generation.verify_citations':true},['generation.audit_mode']),"
+        "judge({'generation.verify_citations':false},['generation.audit_mode']),"
+        "judge({},['generation.audit_mode','generation.verify_citations']));\n"
+        "console.log(JSON.stringify(out));")
+    # On stdin, not -e: a command line is capped (32,767 characters on Windows).
+    r = subprocess.run([NODE, "-"], input=scenario, capture_output=True, text=True, encoding="utf-8",
+                       timeout=60)
+    assert r.returncode == 0, r.stderr
+    want = ["OFF" if resolve_mode(m, v) == "off" else "ON" for m, v in cases]
+    assert json.loads(r.stdout) == want + ["ON", "OFF", "UNSET"]

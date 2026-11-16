@@ -182,6 +182,38 @@ def test_graph_ablation_shapes_and_baselines(tmp_path):
         resolve("nope", p)
 
 
+def test_new_arms_pair_against_rr_minilm():
+    """decide.py reads every 0.33 arm against rr-minilm, which pins rerank_pool 0 so it stays
+    the uncapped reference whatever the shipped default."""
+    from eval.bench.configs import BASELINES
+    new = ["rp-40", "rp-20", "rp-12", "p-fast", "ml-256", "rp20-ml256"]
+    arms = dict(resolve(",".join(["rr-minilm", *new]), ROOT / "eval" / "configs.yaml"))
+    base = arms.pop("rr-minilm")
+    assert (base["rerank"], base["rerank_pool"], base["hyde"]) == ("cross_encoder", 0, False)
+    assert {n: BASELINES.get(n) for n in new} == dict.fromkeys(new, "rr-minilm")
+    for cap in (40, 20, 12):                                  # a pool arm differs in its cap alone
+        assert arms[f"rp-{cap}"] == {**base, "rerank_pool": cap}
+    assert arms["ml-256"] == {**base, "reranker": {"max_length": 256}}
+    assert arms["rp20-ml256"] == {**base, "rerank_pool": 20, "reranker": {"max_length": 256}}
+
+
+def test_rerank_pool_arms_pin_their_caps_and_default_k10_follows_the_config():
+    """The uncapped references pin rerank_pool 0, so a changed shipped default cannot move
+    them; the pool arms carry their cap; default-k10 carries none, so it measures the
+    shipped config (M2)."""
+    from eval.bench.configs import BASELINES, EVAL_DEFAULTS
+    arms = dict(resolve("default-k10,rr-minilm,rr-bge-m3-http,rr-nanojev-http,rr-kev4b-http,"
+                        "rp-40,rp-20,rp-12,ml-256,onnx-q8", ROOT / "eval" / "configs.yaml"))
+    for name in ("rr-minilm", "rr-bge-m3-http", "rr-nanojev-http", "rr-kev4b-http", "ml-256", "onnx-q8"):
+        assert arms[name]["rerank_pool"] == 0, name
+    assert [arms[f"rp-{c}"]["rerank_pool"] for c in (40, 20, 12)] == [40, 20, 12]
+    assert "rerank_pool" not in arms["default-k10"] and "rerank_pool" not in EVAL_DEFAULTS
+    for name, spec in (("ml-256", {"max_length": 256}), ("onnx-q8", {"backend": "onnx"})):
+        assert arms[name] == {**arms["rr-minilm"], "reranker": spec}, name    # the spec alone differs
+    paired = ["rp-40", "rp-20", "rp-12", "p-fast", "ml-256", "rp20-ml256", "onnx-q8"]
+    assert {n: BASELINES.get(n) for n in paired} == dict.fromkeys(paired, "rr-minilm")
+
+
 def test_generated_ablation_gains_route_and_its_two_pairings(tmp_path):
     from eval.bench.configs import BASELINES, GATE_PAIRS, graph_ablation
     arms = dict(resolve("generated", tmp_path / "x.yaml"))   # generated: the file is never read
