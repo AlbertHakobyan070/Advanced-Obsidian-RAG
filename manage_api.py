@@ -276,6 +276,10 @@ class Job:
     # The vault (parser.vault_path) active when the job was queued, so the
     # console can show each vault its own jobs. "" for a record that has none.
     vault: str = ""
+    # The id of the job this one depends on (an ingest's index_append runs
+    # `after` the ingest); "" = none. A predecessor that did not end `done`
+    # skips this job instead of running it.
+    after: str = ""
 
     def public(self) -> dict:
         d = asdict(self)
@@ -551,8 +555,10 @@ def _build_argv(kind: str, prm: dict) -> list[str]:
         # and rebuilds both indexes from chunks.jsonl ALONE, so every appended
         # lane (pdf / notebook / code / canvas / inbox files) drops out — see
         # Embedder.build_indexes. Hence the "destructive" tier in api_schema
-        # and the warning in the Ingest tab's hint.
-        return [py, "main.py", "index"]
+        # and the warning in the Ingest tab's hint. main.py refuses while a lane
+        # file holds rows unless the job's params say drop_appended_lanes.
+        argv = [py, "main.py", "index"]
+        return argv + ["--drop-appended-lanes"] if prm.get("drop_appended_lanes") else argv
     if kind == "rebuild_bm25":
         return [py, "rebuild_bm25.py"]
     if kind == "route_pointers":
@@ -852,10 +858,10 @@ def _agent_view(job: Job) -> dict:
     }
 
 
-def enqueue(kind: str, params: dict) -> Job:
+def enqueue(kind: str, params: dict, after: str = "") -> Job:
     argv = _build_argv(kind, params or {})
     job = Job(id=uuid.uuid4().hex[:10], kind=kind, argv=argv, params=params or {},
-              vault=str(CFG.get("parser.vault_path") or ""))
+              vault=str(CFG.get("parser.vault_path") or ""), after=after)
     job.log_file = str(JOBS_DIR / f"{job.id}.log")
     with _jobs_lock:
         _JOBS[job.id] = job
@@ -868,11 +874,32 @@ def enqueue(kind: str, params: dict) -> Job:
     return job
 
 
+def _skip_if_blocked(job: Job) -> bool:
+    """A chained job whose predecessor did not end `done` is marked `skipped`
+    and never run (the queue is FIFO and serial, so the predecessor has ended)."""
+    if not job.after:
+        return False
+    pred = _JOBS.get(job.after)
+    pred_status = pred.status if pred else "unknown"
+    if pred_status == "done":
+        return False
+    job.status, job.ended = "skipped", time.time()
+    try:
+        with open(job.log_file, "ab") as lf:
+            lf.write(f"[manage_api] skipped: it runs after job {job.after}, which ended "
+                     f"{pred_status}, not done\n".encode())
+    except OSError as e:
+        log.warning("could not write skip note for %s: %s", job.id, e)
+    _write_job_record(job)
+    log.info("job %s skipped (predecessor %s %s)", job.id, job.after, pred_status)
+    return True
+
+
 def _worker() -> None:
     while True:
         jid = _QUEUE.get()
         job = _JOBS.get(jid)
-        if job is None or job.status == "cancelled":
+        if job is None or job.status == "cancelled" or _skip_if_blocked(job):
             continue
         job.status, job.started = "running", time.time()
         try:
@@ -1694,10 +1721,10 @@ def jobs_retry(jid: str) -> dict:
     job = _JOBS.get(jid)
     if not job:
         return JSONResponse({"error": "no such job"}, status_code=404)
-    if job.status not in ("failed", "cancelled"):
+    if job.status not in ("failed", "cancelled", "skipped"):
         return JSONResponse({"ok": False,
                              "error": f"job is {job.status} — only failed/"
-                                      f"cancelled jobs can be retried"},
+                                      f"cancelled/skipped jobs can be retried"},
                             status_code=409)
     new = enqueue(job.kind, job.params)
     return {"ok": True, "job": new.public(), "retried_from": jid}
@@ -1879,7 +1906,7 @@ def ingest_inbox(body: InboxIngestIn) -> dict:
         j1 = enqueue("ingest_pdfs", params)   # ValueError (bad ocr_engine/chunking) -> 400
     except (ValueError, KeyError) as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
-    j2 = enqueue("index_append", {"file": out})
+    j2 = enqueue("index_append", {"file": out}, after=j1.id)
     return {"ok": True,
             "files": names,
             "moved_to": moved_to,
@@ -2184,7 +2211,7 @@ def ingest_custom(body: CustomIngestIn) -> dict:
                         "include_path": f"{scope_rel}/{name}",
                         "output": out, "chunking": g.chunking,
                         "force_domain": gdomain, "force_tags": gtags}))
-                    jobs.append(enqueue("index_append", {"file": out}))
+                    jobs.append(enqueue("index_append", {"file": out}, after=jobs[-1].id))
                 continue
             out = g.output or f"data/inbox_{ts}_g{gi}_{g.kind}_chunks.jsonl"
             if g.kind == "pdf":
@@ -2218,7 +2245,7 @@ def ingest_custom(body: CustomIngestIn) -> dict:
                 if g.exts:
                     params["exts"] = g.exts
                 jobs.append(enqueue("ingest_code", params))
-            jobs.append(enqueue("index_append", {"file": out}))
+            jobs.append(enqueue("index_append", {"file": out}, after=jobs[-1].id))
     except (ValueError, KeyError) as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
@@ -2698,10 +2725,10 @@ def canvas_reindex(body: CanvasPathIn) -> dict:
         j1 = enqueue("ingest_canvas", {"include_path": rel, "output": out})
     except ValueError as e:
         return _refuse(e)
-    j2 = enqueue("index_append", {"file": out})
+    j2 = enqueue("index_append", {"file": out}, after=j1.id)
     jobs = [j1.public(), j2.public()]
     if graph:
-        jobs.append(enqueue("graph_embed", {}).public())
+        jobs.append(enqueue("graph_embed", {}, after=j2.id).public())
     return {"ok": True, "chunks": n, "output": out, "removed": removed, "jobs": jobs,
             "note": "restart serve_api (:8051) once the "
                     + ("graph_embed" if graph else "append") + " job finishes."}
@@ -4948,7 +4975,7 @@ def ocrstudio_ingest(body: StudioIngestIn) -> dict:
         j1 = enqueue("ocrstudio_ingest", {"doc": rel, "output": out, "pages": body.pages})
     except ValueError as e:
         return _refuse(e)
-    j2 = enqueue("index_append", {"file": out})
+    j2 = enqueue("index_append", {"file": out}, after=j1.id)
     return {"ok": True, "info": info, "output": out, "replaced": replaced,
             "jobs": [j1.public(), j2.public()],
             "note": "index --append rebuilds the sparse index itself; restart serve_api "

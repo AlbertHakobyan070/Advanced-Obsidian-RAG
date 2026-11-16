@@ -475,8 +475,8 @@ def test_replace_removes_the_old_chunks_from_both_indexes_first(studio, monkeypa
     monkeypatch.setattr(m, "build_manifest", lambda force=False: {})
 
     class J:
-        def __init__(self, kind, prm):
-            self.kind, self.prm = kind, prm
+        def __init__(self, kind, prm, after=""):
+            self.kind, self.prm, self.id = kind, prm, kind
             calls.append(("job", kind, prm))
 
         def public(self):

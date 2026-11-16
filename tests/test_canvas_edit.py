@@ -300,7 +300,8 @@ def test_reindex_removes_old_rows_then_queues_a_scoped_run(vault, monkeypatch):
     monkeypatch.setattr(m, "build_manifest", lambda force=False: {})
 
     class J:
-        def __init__(self, kind, prm):
+        def __init__(self, kind, prm, after=""):
+            self.id = kind
             calls.append(("job", kind, prm))
 
         def public(self):

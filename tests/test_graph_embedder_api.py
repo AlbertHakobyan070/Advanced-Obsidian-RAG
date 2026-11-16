@@ -94,9 +94,9 @@ def vault(management_module, monkeypatch, tmp_path):
     monkeypatch.setattr(m, "build_manifest", lambda force=False: {})
 
     class Recorded:
-        def __init__(self, kind, prm):
+        def __init__(self, kind, prm, after=""):
             calls.append(("job", kind, m._build_argv(kind, prm)))
-            self.kind = kind
+            self.kind = self.id = kind
 
         def public(self):
             return {"kind": self.kind}

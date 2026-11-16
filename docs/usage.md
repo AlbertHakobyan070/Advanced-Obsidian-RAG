@@ -12,7 +12,7 @@ They share one pipeline and one config.
 ## CLI
 
 ```bash
-python main.py index                       # build indexes from data/*.jsonl
+python main.py index                       # full rebuild from chunks.jsonl ALONE; refused while a data/*_chunks.jsonl lane holds rows (they would drop out) unless --drop-appended-lanes
 python main.py index --append <file>.jsonl # add a source family (auto-rebuilds sparse)
 python main.py index --rebuild-into <name> [--embedding <provider>] [--limit N]  # re-embed the active collection's corpus into a NEW collection; --embedding = an embedding.providers name or local (default embedding.provider); resumable, never writes the active one; --limit N = a smoke build, left unservable
 python main.py stamp [--collection NAME] [--force]  # verify which embedder built a collection (re-embeds a sample), then record it; :8051 refuses a mismatch

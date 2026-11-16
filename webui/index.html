@@ -3327,7 +3327,7 @@ async function loadJobs(){
       <tr data-jid="${j.id}" class="${state.job===j.id?"sel":""}">
         <td class="mono">${j.id}</td><td class="mono">${esc(j.kind)}${jobInVault(j)?"":` <span class="pill" title="${esc(j.vault)}">${esc(vaultName(j.vault))}</span>`}</td>
         <td><span class="pill ${j.status==="running"?"run":j.status}">${j.status}</span>${
-          (j.status==="failed"||j.status==="cancelled")
+          (j.status==="failed"||j.status==="cancelled"||j.status==="skipped")
             ?` <button class="btn" data-retry="${j.id}" style="padding:1px 8px;font-size:11px" title="Re-queue with the same params — jobs are idempotent (upsert / derived rebuild), so a retry never duplicates work already committed">retry</button>`:""
         }</td>
         <td class="mono" style="color:var(--ink-faint);font-size:11px">${esc(j.argv).slice(0,60)}</td></tr>`).join("")

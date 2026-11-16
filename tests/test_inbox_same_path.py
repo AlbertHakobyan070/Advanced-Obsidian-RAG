@@ -30,8 +30,8 @@ def inbox(management_module, monkeypatch, tmp_path):
     monkeypatch.setattr(m, "CFG", Config({"pdf": {"vault_path": str(vault)},
                                           "webui": {"inbox_dir": "Inbox"}}, tmp_path))
     queued = []
-    monkeypatch.setattr(m, "enqueue", lambda kind, prm: queued.append((kind, prm))
-                        or SimpleNamespace(public=lambda: {"kind": kind}))
+    monkeypatch.setattr(m, "enqueue", lambda kind, prm, after="": queued.append((kind, prm))
+                        or SimpleNamespace(id=kind, public=lambda: {"kind": kind}))
     indexed = {}
     monkeypatch.setattr(m, "build_manifest", lambda force=False: indexed)
     return SimpleNamespace(m=m, folder=folder, queued=queued, indexed=indexed)

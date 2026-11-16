@@ -164,6 +164,16 @@ def cmd_index(args):
         sys.exit(2)
     if args.rebuild_into:
         return _cmd_rebuild_into(cfg, args)
+    if not args.append and not args.drop_appended_lanes:
+        base = cfg.path("paths.chunks_file")
+        lanes = [p.name for p in index_ops.chunk_jsonls(cfg)
+                 if p != base and p.stat().st_size > 0]
+        if lanes:
+            print(f"ERROR: a full rebuild indexes {base.name} alone, so these appended lanes "
+                  f"would drop out of both indexes: {', '.join(lanes)}. Use `index --append "
+                  f"<file>` or rebuild_bm25.py instead; pass --drop-appended-lanes only if "
+                  f"losing them is intended", file=sys.stderr)
+            sys.exit(2)
     from src.embeddings.embedder import Embedder
 
     emb = Embedder.from_config(cfg)
@@ -837,6 +847,9 @@ def build_parser() -> argparse.ArgumentParser:
     idx.add_argument("--append", default=None, metavar="JSONL",
                      help="Append chunks from this file to the existing index "
                           "(e.g. data/pdf_chunks.jsonl) instead of rebuilding")
+    idx.add_argument("--drop-appended-lanes", action="store_true",
+                     help="Allow a full rebuild while data/*_chunks.jsonl lanes hold rows; "
+                          "they drop out of both indexes (refused without this flag)")
     idx.add_argument("--rebuild-into", default=None, metavar="NAME",
                      help="Re-embed the active collection's corpus into a NEW collection NAME "
                           "(ids from the active collection, text from the chunk JSONLs). "
