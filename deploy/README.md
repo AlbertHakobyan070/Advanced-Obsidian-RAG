@@ -29,8 +29,10 @@ deploy/
     INSTALL.md, SETUP_MACOS.md, MAC_SETUP.md, FREELLMAPI.md   the guides an archive carries
     docker-compose.override.yml  re-points the build contexts for the flat archive layout
     smoke.py                   boots an archive on CPU and probes it (see "Verifying an archive")
+    docker-compose.mac.yml, mac_push.sh, mac_refresh.sh   the author's Mac demo install:
+                               EmbeddingGemma 2 on the CPU sidecar, refreshed from a `git archive`
 ../ocr-sidecar/      PaddleOCR sidecar: Dockerfile (CPU), Dockerfile.gpu, its own GPU compose
-../embed-sidecar/    EmbeddingGemma 2 sidecar: Dockerfile (GPU only)
+../embed-sidecar/    EmbeddingGemma 2 sidecar: Dockerfile (GPU, amd64), Dockerfile.cpu (CPU, amd64 + arm64)
 ```
 
 ## What is in an image, and what is not
@@ -139,7 +141,8 @@ handled by the one-shot `volume-perms` service, which runs on every `up`.
 | app (`docker/Dockerfile`) | yes | yes |
 | PaddleOCR CPU (`ocr-sidecar/Dockerfile`) | yes | yes |
 | FreeLLMAPI, llama.cpp rerank (upstream) | yes | yes |
-| PaddleOCR GPU, embedding sidecar | yes | **no** — CUDA wheels and an NVIDIA runtime only exist for amd64 |
+| PaddleOCR GPU, embedding sidecar (`Dockerfile`) | yes | **no** — CUDA wheels and an NVIDIA runtime only exist for amd64 |
+| embedding sidecar CPU (`embed-sidecar/Dockerfile.cpu`) | yes | yes |
 
 CI builds both architectures of the CPU images (`.github/workflows/docker-build.yml`);
 the arm64 build there is emulated (QEMU), and it **builds** the image — nothing in CI

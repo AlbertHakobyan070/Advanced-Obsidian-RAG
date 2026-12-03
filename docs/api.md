@@ -69,8 +69,10 @@ this page, as the authoritative list for a running install.
 |---|---|
 | `POST /search` | **Retrieval only** — chunks, labels, scores, text. No LLM, no tokens, no generation backend required. This is the primary call for agents. |
 | `POST /query` | Full RAG: retrieve, then a grounded answer with `[n]` citations and a confidence line. |
+| `POST /query/stream` | `/query` as Server-Sent Events: the sources first, then the answer text as the model writes it, then the full `/query` object. See [Streaming answers](#streaming-answers). |
 | `POST /compare` | Run one question down a bounded tree of named branches (presets, rerank methods, generation backends) and report how they differ. |
 | `GET /compare/options` | **Start here for `/compare`.** Ready-to-post branch sets per dimension, the real branch caps, and the reason any backend is unavailable. |
+| `POST /compare/stream` | `/compare` as Server-Sent Events: the branches' answers stream side by side, then the complete `/compare` response. See [Streaming comparison trees](#streaming-comparison-trees). |
 | `POST /graph/expand` | **Graph mode** — walk the hand-drawn edges of the graph lane. No LLM. **Experimental, off by default.** See [Graph mode](#graph-mode). |
 | `POST /answer` | Generate over a **caller-supplied** document set. No retrieval runs. See [Graph mode](#graph-mode). |
 | `POST /evidence_pack` | **Evidence pack**: one search per sub-question, plus an optional graph walk, merged into one evidence list with provenance, coverage and gaps. Writes no answer. See [Evidence pack](#evidence-pack). |
@@ -105,7 +107,9 @@ Both `/search` and `/query` accept the same retrieval controls:
 
 `/query` additionally accepts `provider` and `model` (a **configured** backend
 alias — endpoints and secrets can never be supplied per request),
-`max_tokens` (64–8192), `retrieve_only`, and `audit_mode` (`off`,
+`max_tokens` (64–8192: the answer's token budget; on a provider with a
+`thinking_headroom`, that headroom is added for a model that thinks, so its text
+alone can run past `max_tokens`), `retrieve_only`, and `audit_mode` (`off`,
 `deterministic`, `gated` or `full`): the [citation audit](#citation-audit) for
 this answer, beating `generation.audit_mode`; ignored with `retrieve_only`.
 `/answer` and query-mode `/compare` take `audit_mode` too.
@@ -119,6 +123,41 @@ that runs the LLM pass), `/query` and `/answer` also return the second
 pass's result: `verification` (`overall`: `PASS`, `FLAG` or `UNKNOWN`, plus its
 `verdicts`) and `supported` on each citation. Off (the shipped default), both are
 `null`. The verdict is reported only: it never changes the answer or its confidence.
+
+### Streaming answers
+
+`POST /query/stream` takes the same body as `POST /query`. It sits behind the same
+bearer token and Host/Origin checks, and applies profiles and `audit_mode` the same
+way. It answers `text/event-stream`, so a client can show the answer while the
+model writes it. Each event has an SSE `event:` name and one JSON object as its `data:`.
+
+| Event | When | `data` |
+|---|---|---|
+| `retrieval` | Once, after retrieval, before generation. | `{"sources": [...], "retrieval": {...}}`, in the shapes `/query` returns. No source is marked `cited` yet. |
+| `delta` | Zero or more times, as the model writes. | `{"text": "..."}`: the next piece of display text. The server withholds any `<think>` reasoning block (also one split across pieces, or never closed) and the `CONFIDENCE:` line, and drops no other text. Only what may still turn into one of those is held back: a partial tag, or an unfinished line that starts like the label. It is sent as soon as the next piece shows it is ordinary text. `done` stays the authority. |
+| `done` | Once, last. | The complete object `POST /query` would have returned: `answer`, `confidence`, `citations`, `sources`, `retrieval`, `generation`, `verification`, `audit`. `generation.streamed` is `true` when the text arrived as a stream and `false` when it came in one piece. Render the final answer from this event, and mark it unfinished when `generation.truncated` is `true` (it stopped at max_tokens). |
+| `error` | At most once, in place of `done`. Nothing follows it. | `{"error": "...", "status": ...}`. `error` is the message `/query` puts in its `ERROR` answer. `status` is `400` for a bad request, `409` for route mode without its sidecar, the provider's own HTTP status for a generation failure that has one (`401` bad key, `429`, ...), `500` for anything unexpected, and `null` otherwise. An error the provider reports inside a stream it already opened (Anthropic's `overloaded_error`, for one) has no HTTP status of its own: `null`, with the provider's error type in the message. A Claude stream that ends before the API finished the message, and an OpenAI-compatible endpoint that answers `stream: true` without streaming (whose error names `stream: false` as the fix), end in `error` too, never in a `done` with a cut-off or empty answer. |
+
+- With `retrieve_only: true`, the stream is `retrieval` then `done`, with no `delta`.
+- A backend that cannot stream sends its whole text as one `delta`, then `done`
+  with `generation.streamed: false`. That covers a backend with no streaming
+  client and a `providers:` entry marked `stream: false`.
+- A refusal or provider error that comes after some `delta` events still ends in
+  `error`. Drop the partial text you showed.
+- A comment line (`: ping ...`) arrives every 15 seconds, between events too, so
+  proxies keep the connection open. SSE clients ignore comments.
+- Every line ends in CRLF (`\r\n`). A hand-written `fetch()` reader must split
+  events on a blank line with either line ending, not on `"\n\n"` alone.
+- Failures before the stream opens keep their HTTP status, as on `/query`: the
+  guard's `400`/`401`/`403`, `422` for a malformed body, and `503` while the
+  pipeline is not ready.
+- `EventSource` cannot send a POST body. Read the stream with `fetch()` and its
+  body reader, or with `curl -N`:
+
+```bash
+curl -N -X POST http://127.0.0.1:8051/query/stream \
+     -H "Content-Type: application/json" -d '{"q": "What is ARIMA?"}'
+```
 
 ### Citation audit
 
@@ -356,10 +395,26 @@ Every source carries a **stable evidence id** so results can be dereferenced:
   "retrieval": {"preset": "code", "rerank_top_k": 10, "hyde_used": false,
                 "reranker_model": "<resolved-reranker>"},
   "generation": {"backend": "<provider-name>", "protocol": "<wire-protocol>",
-                 "model": "<resolved-model>", "usage": {}}
+                 "model": "<resolved-model>", "usage": {},
+                 "served_model": "<model-that-answered>", "fallback": null,
+                 "stop_reason": "end_turn", "truncated": false}
 }
 ```
 
+- On a generated answer (`/query`, `/answer`, the `done` event of `/query/stream`,
+  each query-mode `/compare` row), `generation.model` is the model asked for and
+  `served_model` the one that wrote the answer. They differ when a routing proxy
+  picks the model, or when the server-side refusal fallback answers for a Claude
+  model that declined: `fallback` is then `{"from": <asked>, "to": <served>}`,
+  else `null`. `served_model` is `null` when no model was called (the fixed answer
+  when no source reached the generator). `usage` counts every attempt of the call,
+  a declined one included.
+- `stop_reason` is why the model stopped, in Anthropic's names (`end_turn`,
+  `max_tokens`, ...; an OpenAI-compatible `length` reads `max_tokens`), or `null`
+  when the provider gave none. `truncated: true` means the answer stopped at the
+  max_tokens it was sent (`max_tokens`, plus the provider's `thinking_headroom`
+  for a model that thinks): it is cut off, so show it as unfinished. Its
+  confidence is usually `UNKNOWN`, because the `CONFIDENCE:` line was never written.
 - `lookup_available: true` → `GET /chunks/{id}` resolves it.
 - `provenance` is `authored`, `source` or `generated`, by the rule in
   [Evidence pack](#evidence-pack).
@@ -409,6 +464,13 @@ makes a backend comparison about answer behaviour rather than retrieval noise. A
 generation failure stays on its branch; a retrieval or reranker failure marks
 that branch as a retrieval error without discarding successful siblings.
 
+Retrieval runs one branch at a time, since the branches share the cross-encoder.
+In `query` mode the generation calls then run concurrently, one worker per branch,
+so a tree of three models takes about as long as its slowest model. A local server
+that answers one request at a time queues them. The rows stay in request order. Each query-mode row's `generation` carries `ms`, its own call's wall-clock
+time, beside `usage` (input and output tokens, when the backend reports them).
+`ms` is absent when the call never ran (a configuration error).
+
 ```bash
 curl -s -X POST http://127.0.0.1:8051/compare \
   -H "Content-Type: application/json" \
@@ -422,6 +484,25 @@ curl -s -X POST http://127.0.0.1:8051/compare \
     ]
   }'
 ```
+
+### Streaming comparison trees
+
+`POST /compare/stream` takes the `/compare` body and answers `text/event-stream`.
+The 400s for duplicate branch ids or too many query branches, and the 503 while the
+pipeline loads, come back before the stream opens, as plain HTTP errors.
+
+| Event | When | Data |
+|---|---|---|
+| `branch_retrieval` | Once per branch, in request order, as its retrieval finishes. Retrieval runs one branch at a time, so every branch's comes before any answer. | `{"branch": id, "sources": [...], "retrieval": {...}}`. No source is marked cited yet. |
+| `branch_delta` | Zero or more per query-mode branch, interleaved across branches: they write at the same time. | `{"branch": id, "text": "..."}`: display text, as on `/query/stream` (no `<think>` block, no `CONFIDENCE:` line). |
+| `branch_done` | Once per branch: right after its retrieval for a branch with nothing to generate (search mode, or an error), else when its answer is finished. | `{"branch": id, "row": {...}}`: that branch's `/compare` row. A branch's own failure is in its row's `error`. |
+| `done` | Once, last. | The complete `/compare` response. |
+| `error` | At most once, in place of `done`, for a failure of the whole request. | `{"error": "...", "status": ...}`: `409` when route mode has no sidecar, `500` for anything unexpected. |
+
+A client that hangs up stops each branch at its next piece of text, where it closes
+its own LLM stream. A call that sends no text runs to its end first: the audit's
+verify pass, and the single call of a backend marked `stream: false`. The stream sends a keep-alive comment every 15 s. `POST
+/compare` stays the call for one JSON answer (and the MCP tool).
 
 ### Comparison options
 
@@ -445,10 +526,27 @@ curl -s http://127.0.0.1:8051/compare/options
     "reranker": {"mode": "search", "branches": [{"id": "rerank_lexical", "rerank": "lexical"}, ...]},
     "provider": {"mode": "query",  "branches": [{"id": "provider_x", "provider": "x",
                                                  "available": false,
-                                                 "unavailable_reason": "..."}]}
+                                                 "unavailable_reason": "..."}]},
+    "model":    {"mode": "query",  "branches": [{"id": "model_claude_claude-haiku-5-5",
+                                                 "label": "Claude Haiku 5.5",
+                                                 "note": "$0.10 / $0.50 per MTok",
+                                                 "provider": "claude",
+                                                 "model": "claude-haiku-5-5",
+                                                 "available": true,
+                                                 "unavailable_reason": null}, ...],
+                                   "problems": []}
   }
 }
 ```
+
+The `model` dimension has one branch per entry of each provider's `models:` list
+(plain ids or `{id, label, note}` in `config.yaml`), in the list's order. Like the
+`provider` dimension, it includes an unavailable provider's models and marks them
+`available: false` with the same `unavailable_reason`. A model id's characters that
+a branch id cannot hold become `-`. `/compare` ignores the extra keys (`note`,
+`available`, `unavailable_reason`), so a branch can be posted as it is. `problems`
+names any `models:` item that could not be read, rather than dropping it without a
+word.
 
 Unavailable backends are **included and marked** rather than dropped, so a
 caller can explain why one is missing instead of silently omitting it. The

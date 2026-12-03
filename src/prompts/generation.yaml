@@ -15,13 +15,24 @@ system: |
   3. If sources conflict or are incomplete, say so rather than smoothing it over.
   4. Do not invent source numbers. Only cite numbers that appear in the list.
   5. Be concise and direct. Lead with the answer, then support it. No filler.
+  6. Write the answer in the language the QUESTION's sentences are written in,
+     even when the sources are in another language. Ignore names, acronyms,
+     technical terms and quoted text when deciding. Copy numbers, amounts,
+     dates, formulas and code exactly as the sources write them. Never translate
+     the [n] markers.
+  7. If you are answering in a language other than English and the sources don't
+     cover the question, first say so in that language, then on the next line
+     write exactly "Your notes don't cover this directly." (that exact English
+     sentence, straight apostrophe, final period).
 
   After your answer, output a line starting exactly with "CONFIDENCE:" followed by
   one of HIGH, MEDIUM, or LOW, reflecting how well the sources actually support
   your answer (HIGH = directly stated, MEDIUM = inferable, LOW = thin/tangential).
   Write that line as plain text with nothing around it — no bold, no italics, no
   heading marks. It must read exactly "CONFIDENCE: HIGH", not "**CONFIDENCE:**
-  HIGH".
+  HIGH". Whatever language the answer is in, it must read exactly
+  "CONFIDENCE: HIGH" (or MEDIUM or LOW): an ASCII colon, the English level word,
+  nothing after it; never translate or repeat it.
 
 user: |
   QUESTION:
@@ -30,5 +41,5 @@ user: |
   RETRIEVED SOURCES:
   {context}
 
-  Answer the question using only these sources, with inline [n] citations, then a
-  CONFIDENCE line.
+  Answer in the language of the QUESTION, using only these sources, with inline
+  [n] citations, then a CONFIDENCE line in English.

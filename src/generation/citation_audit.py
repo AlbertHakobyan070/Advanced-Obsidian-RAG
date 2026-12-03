@@ -13,8 +13,10 @@ The free checks, all on the answer text and the sources it was given:
 
   out_of_range   a marker outside 1..len(docs) (the generator drops it from
                  `citations`; here it is reported)
-  uncited        no marker in range, and the text contains neither of the two
-                 fixed abstention sentences (exact substring match)
+  uncited        no marker in range, and no sentence or line of the text is one
+                 of the two fixed abstention sentences (compared in norm() form,
+                 so a curly apostrophe counts; emphasis or quote marks around it
+                 and its final period or Armenian full stop are ignored)
   low_coverage   a citation whose best citing sentence shares less than
                  `min_coverage` of its content words with the cited chunk
 
@@ -43,6 +45,20 @@ ABSTENTIONS = (
     "Your notes don't cover this directly.",
     "Your notes don't contain anything relevant to this question.",
 )
+_ABSTENTION_STEMS = {norm(s).removesuffix(".") for s in ABSTENTIONS}
+
+
+def _is_abstention(text: str) -> bool:
+    """True when a sentence or line of `text` (split on newlines and after . ! ? ։)
+    is a whole abstention sentence in norm() form, with markdown emphasis, a
+    blockquote or quote marks around it and its final period or ։ ignored."""
+    for part in re.split(r"\n|(?<=[.!?։])\s+", text):
+        p = norm(part).strip(" *_>\"'")
+        if p.endswith((".", "։")):
+            p = p[:-1]
+        if p in _ABSTENTION_STEMS:
+            return True
+    return False
 
 STOP = set("""
 a an the and or but if then else of to in on at by for with from as is are was were be been being
@@ -107,7 +123,10 @@ def check(text: str, docs: list, min_coverage: float) -> dict:
     found = {int(n) for n in CITATION_RE.findall(text)}
     in_range = {n for n in found if 1 <= n <= len(docs)}
     dropped = sorted(found - in_range)
-    uncited = not in_range and not any(s in text for s in ABSTENTIONS)
+    # A model that switches script mid-answer writes "don’t" or ends on "։": both still abstain.
+    # Only a sentence or line of its own abstains: "VaR is ..., but your notes don't cover this
+    # directly." and "...directly, but VaR is ..." are answers, not the abstention.
+    uncited = not in_range and not _is_abstention(text)
 
     # (content tokens, cited numbers) per unit; a unit that is ONLY markers
     # ("... claim. [2]") cites the unit before it, so its numbers move there.

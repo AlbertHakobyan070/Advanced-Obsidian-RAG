@@ -258,6 +258,39 @@ def test_failed_audit_keeps_the_answer_and_reports_the_error():
         "ValueError: no parseable JSON object in the verdict reply", "UNKNOWN")
 
 
+def test_a_verdict_reply_cut_off_at_max_tokens_names_that_cause():
+    # A thinking model that spent the verdicts' budget mid-JSON: the error says which
+    # budget ran out, not only that the JSON did not parse.
+    class _CutOff(_LLM):
+        def complete(self, **kw):
+            resp = super().complete(**kw)
+            if self.calls == 2:
+                resp.stop_reason = "max_tokens"
+            return resp
+
+    cut = '{"overall": "PASS", "verdicts": [{"citation": 1, "supp'
+    ans = Generator(_CutOff(_answer(UNRELATED), cut), audit_mode="full").generate("q", DOCS)
+    assert ans.audit["overall"] == "UNKNOWN" and ans.audit["error"] == (
+        "ValueError: the verdict reply was cut off at max_tokens (500 for the verdicts): "
+        "raise providers.fake.thinking_headroom")
+    # The advice names only what the backend has: thinking_headroom on a providers:
+    # entry, effort on a Claude model.
+    for model, backend, headroom, says in (
+            ("claude-opus-5-5", "claude", 8000, "(500 for the verdicts plus 8000 of "
+             "thinking_headroom): raise providers.claude.thinking_headroom or lower the effort"),
+            ("claude-opus-5-5", "anthropic", 0, "(500 for the verdicts): lower the effort"),
+            ("gpt-4o-mini", "openai", 0, "(500 for the verdicts): only a providers: entry's "
+             "thinking_headroom adds room")):
+        llm = _CutOff(_answer(UNRELATED), cut)
+        llm.model, llm.backend, llm.thinking_headroom = model, backend, headroom
+        audit = Generator(llm, audit_mode="full").generate("q", DOCS).audit
+        assert audit["error"] == "ValueError: the verdict reply was cut off at max_tokens " + says
+    # A whole verdict is kept even when the reply ran on past it.
+    whole = Generator(_CutOff(_answer(UNRELATED), _verdicts("PASS", {1: True, 2: True})),
+                      audit_mode="full").generate("q", DOCS)
+    assert (whole.audit["error"], whole.audit["overall"]) == (None, "PASS")
+
+
 def test_think_block_does_not_break_the_verdict_parse():
     # Unstripped, the brace inside <think> would start the JSON slice.
     reply = "<think>Check {1} against its source.</think>\n" + _verdicts("PASS", {1: True, 2: True})

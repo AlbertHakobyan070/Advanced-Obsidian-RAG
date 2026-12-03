@@ -49,6 +49,7 @@ def docs(n):
     ("`CONFIDENCE:` HIGH", "HIGH"),               # code span
     ("CONFIDENCE:HIGH", "HIGH"),                  # no space at all
     ("CONFIDENCE： HIGH", "HIGH"),                # fullwidth colon
+    ("CONFIDENCE։ HIGH", "UNKNOWN"),              # Armenian full stop U+0589: UNKNOWN by design
 ])
 def test_confidence_survives_markdown_decoration(line, expected):
     body = f"ARIMA is a time-series model [1].\n\n{line}"

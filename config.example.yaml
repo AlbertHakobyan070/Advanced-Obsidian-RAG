@@ -151,6 +151,13 @@ embedding:
 # LLM client refuses to send images to any other. Absent = false. Set it only
 # after checking the endpoint's model accepts images, and not on a router
 # whose model can change per request.
+#
+# `models:` on an entry lists model ids the console's Settings tab offers for
+# generation.model: a plain id, or {id, label, note}. Any other id can still be
+# typed. Absent = no list.
+#
+# `stream: false` on an entry says its endpoint cannot stream: POST /query/stream
+# then sends the whole answer as one delta. Absent = true.
 # ---------------------------------------------------------------------------
 providers:
   freellmapi:
@@ -163,6 +170,59 @@ providers:
     # Optional for startup only: the query API starts and searches without it.
     # The proxy answers every chat call 401 "Invalid API key" until it is set.
     api_key_optional: true
+
+  # ---- first-party vendor APIs. Each needs that vendor's API key, a different
+  # product from its chat subscription. `models:` notes: list price per 1M
+  # input / output tokens on 2026-12-02 (check the vendor's pricing page). ----
+  claude:
+    label: "Claude (Anthropic API)"
+    description: "Needs an Anthropic API key (console.anthropic.com) — a Claude Pro/Max subscription is not one."
+    kind: anthropic
+    base_url: "https://api.anthropic.com"
+    model: "claude-opus-5-5"
+    api_key_env: ANTHROPIC_API_KEY
+    # Tokens added to every call's max_tokens: a Claude model's thinking counts
+    # against it, and Opus 5.5 always thinks. The answer (generation.max_tokens) and
+    # the audit / decompose / HyDE side calls keep their own budgets on top of it.
+    # Effort xhigh or max needs 64000 or more. Claude models before Opus 5 /
+    # Sonnet 5 / Haiku 5.5 never think here and get none.
+    thinking_headroom: 8000
+    models:
+      - {id: claude-haiku-5-5, label: "Claude Haiku 5.5", note: "$0.10 / $0.50 per MTok"}
+      - {id: claude-sonnet-5-5, label: "Claude Sonnet 5.5", note: "$2 / $10 per MTok"}
+      - {id: claude-opus-5-5, label: "Claude Opus 5.5", note: "$4 / $20 per MTok"}
+      - {id: claude-fable-5-2, label: "Claude Fable 5.2", note: "$8 / $40 per MTok — most capable, ~2x Opus price"}
+  # UNTESTED: OpenAI's current models are all reasoning models, and its docs say
+  # to leave `temperature` out on them and use max_completion_tokens instead of
+  # max_tokens. This client still sends temperature + max_tokens, so the endpoint
+  # may refuse it until the client learns that.
+  openai_api:
+    label: "OpenAI API"
+    description: "Needs a platform.openai.com API key — a ChatGPT Plus/Pro subscription is not one."
+    kind: openai
+    base_url: "https://api.openai.com/v1"
+    model: "gpt-6.2-sol"
+    api_key_env: OPENAI_API_KEY
+    models:
+      - {id: gpt-6.2-sol, label: "GPT-6.2 Sol", note: "$2 / $10 per MTok"}
+      - {id: gpt-6.2-astra, label: "GPT-6.2 Astra", note: "$8 / $40 per MTok"}
+      - {id: gpt-6.1-terra, label: "GPT-6.1 Terra", note: "$1 / $5 per MTok"}
+      - {id: gpt-6-luna, label: "GPT-6 Luna", note: "$0.10 / $0.50 per MTok"}
+  # Google AI Studio's OpenAI-compatible endpoint (beta on Google's side). Thinking
+  # tokens count against max_tokens, and Flash-Lite thinks least by default.
+  # Gemini 4 models ignore `temperature`.
+  gemini_api:
+    label: "Gemini API (Google AI Studio)"
+    description: "Needs a Google AI Studio API key (aistudio.google.com) — a Gemini app subscription is not one."
+    kind: openai
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+    model: "gemini-3.5-flash-lite"
+    api_key_env: GEMINI_API_KEY
+    models:
+      - {id: gemini-3.5-flash-lite, label: "Gemini 3.5 Flash-Lite", note: "$0.30 / $2.50 per MTok, free tier"}
+      - {id: gemini-4-hydrogen, label: "Gemini 4 Hydrogen", note: "$1.50 / $7.50 per MTok, free tier"}
+      - {id: gemini-4-neon, label: "Gemini 4 Neon", note: "$3 / $15 per MTok"}
+      - {id: gemini-4-carbon, label: "Gemini 4 Carbon", note: "$4 / $20 per MTok"}
 
   # ---- hosted, OpenAI-compatible ----
   openrouter:
@@ -258,8 +318,21 @@ generation:
   provider: freellmapi
   base_url: "http://localhost:3001/v1"   # legacy providers only
   model: "auto"
-  temperature: 0.1
-  max_tokens: 2500
+  temperature: 0.1          # not sent to Claude models from Opus 4.7 / Sonnet 5 / Haiku 5.5 on, on an anthropic-kind provider (they refuse sampling parameters)
+  max_tokens: 2500          # the answer's budget; the provider's thinking_headroom is added on top
+  # Claude models only (a claude-* model on an anthropic-kind provider, such as
+  # the `claude` entry): how hard the model thinks before it answers.
+  # null = the model's own default; lower = faster and cheaper. No effect on any
+  # other model, so `low` is harmless while `provider` is not a Claude entry.
+  # xhigh / max need a thinking_headroom of 64000 or more on the provider entry.
+  effort: low               # null | low | medium | high | xhigh | max
+  # Claude Opus 5.5 / Sonnet 5.5 / Fable 5.2 (and Opus 5 / Fable 5.1): when a
+  # safety classifier declines a question, the API re-runs it inside the same call
+  # on the model Anthropic recommends for that refusal category (server-side
+  # fallback, beta). Some categories have none (on Sonnet 5.5 only cyber and
+  # frontier_llm are re-run): those stay generation errors. false = every decline
+  # is a generation error. Claude Haiku has no fallback.
+  refusal_fallback: true
   verify_citations: false   # legacy switch: true means audit_mode "full" when audit_mode is null
   audit_mode: null          # null | "off" | deterministic | gated | full  (quote "off")
   audit:
@@ -994,6 +1067,13 @@ webui:
   release_check:
     skill_dirs: ["~/.claude/skills"]
     bundle_app_dir: null
+  # Links in the Info tab's footer, in this order: {label, url, group}. group is an
+  # optional heading that gathers links; url must be an absolute http(s) URL (any
+  # other entry is listed as a problem, not rendered). Read when the page loads, so
+  # an edit shows after a reload. An empty list means no footer links.
+  footer_links:
+    - {label: "GitHub repository", url: "https://github.com/AlbertHakobyan070/Advanced-Obsidian-RAG", group: "Project"}
+    - {label: "Documentation", url: "https://alberthakobyan070.github.io/Advanced-Obsidian-RAG/", group: "Project"}
   # NOTE: ingest jobs started from the console write their output JSONL next to
   # paths.chunks_file (the ACTIVE vault's data dir), not into the project's
   # ./data — otherwise switching vaults leaves new chunks in the old vault's

@@ -18,11 +18,13 @@ than pretend. Field names are checked offline against the typed models in the
 `kubernetes` client, so no cluster and no kubeconform is needed.
 """
 import importlib.util
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -139,13 +141,171 @@ def _live_config_text() -> str:
     return (ROOT / "config.yaml").read_text(encoding="utf-8")
 
 
-def _personal(tmp_path: Path, text: str) -> str:
+def _personal(tmp_path: Path, text: str, *flags: str) -> str:
     src = tmp_path / "config.yaml"
     src.write_text(text, encoding="utf-8")
     out = tmp_path / "personal.yaml"
     mod = _load(DEPLOY / "package" / "make_personal_config.py", "make_personal_config")
-    assert mod.main(["x", str(src), str(out)]) == 0
+    assert mod.main(["x", *flags, str(src), str(out)]) == 0
     return out.read_text(encoding="utf-8")
+
+
+def _with_line(key_re: str, line: str) -> str:
+    """The live config with the first line matching `key_re` replaced by `line`."""
+    live, hits = re.subn(rf"(?m)^{key_re}.*$", lambda m: line, _live_config_text(), count=1)
+    assert hits == 1
+    return live
+
+
+# The `claude` provider entry --mac-demo needs, as config.example.yaml defines it.
+_CLAUDE_ENTRY = """\
+  claude:
+    label: "Claude (Anthropic API)"
+    kind: anthropic
+    base_url: "https://api.anthropic.com"
+    model: "claude-opus-5-5"
+    api_key_env: ANTHROPIC_API_KEY
+    thinking_headroom: 8000
+    models:
+      - {id: claude-haiku-5-5, label: "Claude Haiku 5.5"}
+      - {id: claude-sonnet-5-5, label: "Claude Sonnet 5.5"}
+      - {id: claude-opus-5-5, label: "Claude Opus 5.5"}
+      - {id: claude-fable-5-2, label: "Claude Fable 5.2"}"""
+
+
+def _with_claude(text: str, *, entry: bool = True, effort: bool = True) -> str:
+    """`text` with (or without) the `claude` provider entry and the generation.effort
+    line --mac-demo needs, whatever the checkout's config.yaml holds: its own are
+    dropped first."""
+    text = re.sub(r"(?m)^  claude:.*\n(?:(?: {4}.*| *#.*| *)\n)*", "", text, count=1)
+    text = re.sub(r"(?m)^(generation:.*\n(?:(?:[ #].*)?\n)*?)  effort:.*\n", r"\1", text, count=1)
+    if entry:
+        text = re.sub(r"(?m)^providers:.*$", lambda m: m.group(0) + "\n" + _CLAUDE_ENTRY, text, count=1)
+    if effort:
+        text = re.sub(r"(?m)^generation:.*$", lambda m: m.group(0) + "\n  effort: null", text, count=1)
+    return text
+
+
+@pytest.mark.parametrize("value", ['"data/canvas_maps/staging"', "data/canvas_maps/staging",
+                                   '"<runtime-dir>/canvas_maps/staging"  # old anchor'])
+def test_the_staging_dir_lands_on_the_volume_whatever_the_pc_holds(tmp_path, value):
+    """The anchor matched one spelling of the PC's value, so the PC moving it to
+    data/canvas_maps/staging broke every Mac build."""
+    out = _personal(tmp_path, _with_line("  staging_dir:", "  staging_dir: " + value))
+    assert yaml.safe_load(out)["knowledge_map"]["staging_dir"] == "/rag_data/canvas_maps/staging"
+
+
+@pytest.mark.parametrize("hype", ["true", "false"])
+def test_mac_demo_activates_eg2_and_turns_hype_off(tmp_path, hype):
+    live = _with_line("    enabled:.*\n    collection: \"hype_questions\"",
+                      f'    enabled: {hype}\n    collection: "hype_questions"')
+    plain = yaml.safe_load(_personal(tmp_path, live))
+    demo = yaml.safe_load(_personal(tmp_path, _with_claude(live), "--mac-demo"))
+    assert (demo["embedding"]["provider"], demo["paths"]["collection_name"]) == ("eg2", "obsidian_vault_eg2_l1024")
+    assert demo["retrieval"]["hype"]["enabled"] is False
+    assert demo["retrieval"]["warm_on_boot"] is True
+    assert demo["embedding"]["providers"]["eg2"]["base_url"] == "http://embed:8104/v1"
+    # Without the flag the PC's own choice ships unchanged.
+    src = yaml.safe_load(live)
+    assert plain["embedding"]["provider"] == src["embedding"]["provider"]
+    assert plain["retrieval"]["hype"]["enabled"] == src["retrieval"]["hype"]["enabled"]
+
+
+def test_mac_demo_refuses_an_eg2_entry_its_sidecar_would_reject(tmp_path):
+    """The demo sidecar truncates at 1024 tokens, and the client refuses a sidecar whose
+    cap differs from the entry's: fail on the PC, not on every query on the Mac."""
+    live = _with_claude(_live_config_text())
+    eg2 = live.index("    eg2:\n")
+    head, tail = live[:eg2], live[eg2:]
+    tail, hits = re.subn(r"(?m)^      max_seq_length: 1024", "      max_seq_length: 512", tail, count=1)
+    assert hits == 1
+    with pytest.raises(SystemExit, match="max_seq_length"):
+        _personal(tmp_path, head + tail, "--mac-demo")
+
+
+def test_mac_demo_adds_the_mac_profiles_and_the_server_accepts_them(tmp_path):
+    """The Mac-only profiles ship with every generated config (a refresh used to drop
+    hand edits), the PC's own profiles stay as they are, and :8051's own check accepts
+    the result: a bad profile value stops it at boot."""
+    live = _with_claude(_live_config_text())
+    mod = _load(DEPLOY / "package" / "make_personal_config.py", "make_personal_config")
+    demo = yaml.safe_load(_personal(tmp_path, live, "--mac-demo"))
+    pc = yaml.safe_load(live)["profiles"]
+    assert {k: demo["profiles"][k] for k in pc} == pc
+    assert {k: demo["profiles"][k] for k in mod.MAC_DEMO_PROFILES} == mod.MAC_DEMO_PROFILES
+    assert yaml.safe_load(_personal(tmp_path, live))["profiles"] == pc          # PC builds: no Mac profiles
+    # CI's `manifests` job installs only pytest, pyyaml, kubernetes and python-dotenv;
+    # the server's own check needs the app's dependencies (the `pytest` job has them).
+    pytest.importorskip("fastapi", reason="the app's dependencies are not installed")
+    import serve_api
+    assert set(serve_api.checked_profiles(demo)) == set(pc) | set(mod.MAC_DEMO_PROFILES)
+
+
+def test_mac_demo_refuses_a_profile_the_pc_already_defines(tmp_path):
+    live = _with_line("  strict:", "  strict:   {rerank_pool: 0, audit_mode: full}\n  custom: {top_k: 3}")
+    with pytest.raises(SystemExit, match="already defines"):
+        _personal(tmp_path, _with_claude(live), "--mac-demo")
+
+
+@pytest.mark.parametrize("running, refused", [
+    ('"${RAG_HOST_HOME}/DS/DS_AUA_Toolkit"', False),          # as generated
+    ('"/Users/mac-user/DS/ds_aua_toolkit/"', False),        # as the console writes it back
+    ('"/Users/mac-user/DS/DS_AUA_Toolkit/00 – AUA_DS/Current Courses/Custom"', True),
+])
+def test_mac_demo_refuses_to_replace_another_active_vault(tmp_path, running, refused):
+    """The console keeps the active vault's settings in config.docker.yaml until a switch
+    away saves them in the registry: replacing the file while another vault is active
+    would lose them, so the push refuses and writes nothing."""
+    live = _with_claude(_live_config_text())
+    mine = re.sub(r"(?m)^  vault_path: .*$", lambda m: "  vault_path: " + running,
+                  _personal(tmp_path, live, "--mac-demo"), count=1)
+    (tmp_path / "running.yaml").write_text(mine, encoding="utf-8")
+    flags = ("--mac-demo", "--running", str(tmp_path / "running.yaml"), "--home", "/Users/mac-user")
+    (tmp_path / "personal.yaml").unlink()
+    if refused:
+        with pytest.raises(SystemExit, match="active vault"):
+            _personal(tmp_path, live, *flags)
+        assert not (tmp_path / "personal.yaml").exists()
+    else:
+        assert yaml.safe_load(_personal(tmp_path, live, *flags))["parser"]["vault_path"] == "${RAG_HOST_HOME}/DS/DS_AUA_Toolkit"
+
+
+def test_mac_demo_answers_with_claude_and_reranks_on_the_mac(tmp_path):
+    """The demo's answers come from Claude (FreeLLMAPI's rotating free models are weak on
+    Armenian), with /compare's whole model tree; rerank: http goes to the reranker the
+    Mac runs natively. A PC build keeps the PC's own generation settings."""
+    live = _with_claude(_live_config_text())
+    mod = _load(DEPLOY / "package" / "make_personal_config.py", "make_personal_config")
+    demo = yaml.safe_load(_personal(tmp_path, live, "--mac-demo"))
+    keys = ("provider", "model", "effort")
+    assert tuple(demo["generation"][k] for k in keys) == ("claude", "claude-opus-5-5", "low")
+    assert set(mod.MAC_DEMO_CLAUDE_MODELS) <= {m["id"] for m in demo["providers"]["claude"]["models"]}
+    assert demo["retrieval"]["rerank_http"]["base_url"] == "http://host.docker.internal:8105/v1"
+    pc, plain = yaml.safe_load(live), yaml.safe_load(_personal(tmp_path, live))
+    # The answer's budget stays the PC's; the entry's thinking_headroom comes on top of it.
+    assert demo["generation"]["max_tokens"] == pc["generation"]["max_tokens"]
+    assert demo["providers"]["claude"]["thinking_headroom"] == pc["providers"]["claude"]["thinking_headroom"]
+    assert {k: plain["generation"][k] for k in keys} == {k: pc["generation"][k] for k in keys}
+
+
+@pytest.mark.parametrize("entry, effort, drop, why", [
+    (False, True, None, "providers.claude.kind is None"),
+    (True, True, r" {6}- \{id: claude-haiku-5-5,.*", r"models lacks \['claude-haiku-5-5'\]"),
+    (True, True, r" {4}thinking_headroom: 8000", "thinking_headroom is None"),
+    (True, False, None, "generation has no effort line"),
+], ids=["no-entry", "no-haiku", "no-headroom", "no-effort"])
+def test_mac_demo_refuses_a_live_config_it_cannot_answer_with(tmp_path, entry, effort, drop, why):
+    """Without the claude entry every demo answer fails, without its thinking_headroom
+    Opus's thinking eats the answer's budget, and without its models /compare's tree is
+    empty: fail on the PC and write nothing. A PC build does not need the entry."""
+    live = _with_claude(_live_config_text(), entry=entry, effort=effort)
+    if drop:
+        live, hits = re.subn(rf"(?m)^{drop}\n", "", live)
+        assert hits == 1
+    with pytest.raises(SystemExit, match=why):
+        _personal(tmp_path, live, "--mac-demo")
+    assert not (tmp_path / "personal.yaml").exists()
+    _personal(tmp_path, live)
 
 
 def _with_mode_line(line: str) -> str:
@@ -284,7 +444,204 @@ def test_the_live_probe_sends_the_token_to_the_console_only_when_one_is_set(tmp_
 
 
 DOCKERFILES = [DOCKER / "Dockerfile", ROOT / "ocr-sidecar" / "Dockerfile",
-               ROOT / "ocr-sidecar" / "Dockerfile.gpu", ROOT / "embed-sidecar" / "Dockerfile"]
+               ROOT / "ocr-sidecar" / "Dockerfile.gpu", ROOT / "embed-sidecar" / "Dockerfile",
+               ROOT / "embed-sidecar" / "Dockerfile.cpu"]
+
+
+def test_the_cpu_sidecar_pins_the_stack_that_built_the_eg2_vectors():
+    """The CPU sidecar embeds queries against vectors the GPU stack wrote: a GPU bump
+    without the CPU file would move the query space away from the stored one."""
+    def pins(name):
+        text = (ROOT / "embed-sidecar" / name).read_text(encoding="utf-8")
+        return dict(re.findall(r"(?m)^([A-Za-z][\w.-]*)==([^+\s]+)", text))     # +cu126 / +cpu dropped
+    gpu, cpu = pins("requirements.txt"), pins("requirements-cpu.txt")
+    assert gpu and {k: cpu.get(k) for k in gpu} == gpu
+
+
+def test_the_mac_demo_compose_serves_eg2_where_the_demo_config_points():
+    """docker-compose.mac.yml's CPU sidecar and make_personal_config.py --mac-demo must
+    agree: the client refuses a sidecar whose cap differs from the entry's, and the
+    entry's base_url names the service and its port."""
+    mac = DEPLOY / "package" / "docker-compose.mac.yml"
+    if not mac.is_file():
+        pytest.skip("deploy/package is the author's own packaging; not in the public release")
+    tree = yaml.safe_load(mac.read_text(encoding="utf-8"))
+    want = _load(DEPLOY / "package" / "make_personal_config.py", "make_personal_config").MAC_DEMO_EXPECT
+    env = tree["services"]["embed"]["environment"]
+    assert int(env["EMBED_MAX_SEQ_LENGTH"]) == want["embedding.providers.eg2.max_seq_length"]
+    assert f"http://embed:{env['EMBED_PORT']}/v1" == want["embedding.providers.eg2.base_url"]
+    assert env["HF_HUB_OFFLINE"] == "1"                     # gated model, no token on the Mac
+    assert tree["name"] == "rag-docker-bundle"               # keeps the 0.29.1 bundle's volumes
+    assert tree["services"]["rag"]["depends_on"]["embed"]["condition"] == "service_healthy"
+    for name, svc in tree["services"].items():
+        assert "image" not in svc or _pinned(svc["image"]), name
+        assert all(str(p).startswith("127.0.0.1:") for p in svc.get("ports", [])), name
+    allow = (ROOT / "embed-sidecar" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "!requirements-cpu.txt" in allow                  # Dockerfile.cpu COPYs it
+    # The refresh retags :next to what this file runs, so the two must name the same tags.
+    script = (DEPLOY / "package" / "mac_refresh.sh").read_text(encoding="utf-8")
+    default = lambda ref: re.sub(r"\$\{[^}]*:-([^}]*)\}", r"\1", ref)       # noqa: E731
+    assert dict(re.findall(r"(?m)^(rag_img|embed_img)=(\S+)$", script)) == {
+        "rag_img": default(tree["services"]["rag"]["image"]),
+        "embed_img": default(tree["services"]["embed"]["image"])}
+
+
+def _bash():
+    """A real bash: on Windows Git for Windows' one, never WSL's System32 launcher."""
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    git = shutil.which("git")                                         # <git>/cmd or <git>/mingw64/bin
+    cands = [Path(git).resolve().parents[n] / "bin" / "bash.exe" for n in (1, 2)] if git else []
+    return next((str(c) for c in cands if c.is_file()), None)
+
+
+@pytest.mark.skipif(_bash() is None, reason="no bash")
+@pytest.mark.parametrize("case", ["ok", "build_fails", "embed_build_fails", "cut_stream", "locked", "no_good_record",
+                                  "no_containers", "up_fails", "not_warm", "query_fails", "no_sources"])
+def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case):
+    """mac_refresh.sh against stand-in docker and curl. A failed build, a cut stream or
+    another refresh's lock leaves the install as it was. The rollback point is only ever
+    a build that passed the READY gate (.last-good), taken from the images the containers
+    run, with the config and compose files they run with, so a retry after a failed
+    refresh keeps the last good one. The config a refresh replaces is kept. Every failure
+    after the swap is reported with the container logs."""
+    script = DEPLOY / "package" / "mac_refresh.sh"
+    if not script.is_file():
+        pytest.skip("deploy/package is the author's own packaging; not in the public release")
+    bin_dir, inst, log = tmp_path / "bin", tmp_path / "inst", tmp_path / "calls.log"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(
+        '#!/bin/sh\necho "docker $*" >> "$FAKE_LOG"\ncase "$*" in\n'
+        '  build*"$FAKE_BUILD_FAIL"*) [ -z "$FAKE_BUILD_FAIL" ] || exit 1 ;;\n'
+        '  "compose up"*) [ -z "$FAKE_UP_FAIL" ] || exit 1 ;;\n'
+        '  "compose ps -aq rag") [ -n "$FAKE_NO_CONTAINERS" ] || echo cid-rag ;;\n'
+        '  "compose ps -aq embed") [ -n "$FAKE_NO_CONTAINERS" ] || echo cid-embed ;;\n'
+        '  "inspect -f {{.Image}} cid-rag") echo sha256:rag-running ;;\n'
+        '  "inspect -f {{.Image}} cid-embed") echo sha256:embed-running ;;\n'
+        '  inspect*) exit 1 ;;\n'                                                 # no such container
+        '  "compose exec"*) printf %s "$FAKE_ANSWER"; exit "$FAKE_EXEC_RC" ;;\n'  # the smoke query, inside rag
+        'esac\nexit 0\n', encoding="utf-8", newline="\n")
+    (bin_dir / "curl").write_text(                       # /health
+        '#!/bin/sh\necho "curl $*" >> "$FAKE_LOG"\nprintf %s "$FAKE_HEALTH"\n', encoding="utf-8", newline="\n")
+    (bin_dir / "timeout").write_text(                    # macOS has none: the script must not need it
+        '#!/bin/sh\necho "timeout: not on macOS" >&2\nexit 127\n', encoding="utf-8", newline="\n")
+    for name in ("docker", "curl", "timeout"):
+        (bin_dir / name).chmod(0o755)
+    (inst / "app").mkdir(parents=True)
+    (inst / "app" / "OLD").write_text("old tree", encoding="utf-8")
+    (inst / "incoming").mkdir()
+    (inst / "incoming" / "config.docker.yaml").write_text("new config", encoding="utf-8")
+    running = {"config.docker.yaml": "running config", "docker-compose.yml": "running compose",
+               "docker-compose.override.yml": "running override"}
+    kept = {f"{name}.prev": text.replace("running", "last good") for name, text in running.items()}
+    for name, text in {**running, **kept}.items():
+        (inst / name).write_text(text, encoding="utf-8")
+    good = inst / ".last-good"                          # the running build passed the gate
+    if case != "no_good_record":
+        good.write_text("def5678\n", encoding="utf-8")
+    if case == "locked":                                # another refresh is running
+        (inst / "refresh.lock").mkdir()
+    shutil.copy(script, inst / "refresh_app.sh")
+    tree = {"VERSION": "9.9.9\n", "deploy/docker/Dockerfile": "", "deploy/docker/docker-compose.yml": "new compose",
+            "deploy/package/docker-compose.mac.yml": "new override", "embed-sidecar/Dockerfile.cpu": "",
+            "deploy/package/mac_rollback.md": "rollback notes\n", "deploy/package/mac_reranker.sh": "reranker\n",
+            "deploy/package/mac_refresh.sh": script.read_text(encoding="utf-8")}
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, text in tree.items():
+            data = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    ready = '{"ready":true,"state":"ready","warm_error":null}'
+    env = {**os.environ, "HOME": tmp_path.as_posix(), "FAKE_LOG": log.as_posix(),
+           "FAKE_HEALTH": '{"ready":true,"state":"ready","warm_error":"boom"}' if case == "not_warm" else ready,
+           "FAKE_BUILD_FAIL": {"build_fails": "deploy/docker/Dockerfile", "embed_build_fails": "Dockerfile.cpu"}.get(case, ""),
+           "FAKE_UP_FAIL": "1" if case == "up_fails" else "",
+           "FAKE_NO_CONTAINERS": "1" if case == "no_containers" else "",
+           "FAKE_ANSWER": '{"confidence":"RETRIEVE_ONLY","sources":[%s]}' % ("" if case == "no_sources" else '{"n":1}'),
+           "FAKE_EXEC_RC": "22" if case == "query_fails" else "0"}      # 22: curl -f on an HTTP error
+    count = str(len(tree) + (1 if case == "cut_stream" else 0))
+    # Seconds normally; the limit only catches a hang (Git Bash forks crawl on a busy PC).
+    done = subprocess.run([_bash(), "-c", 'PATH="$PWD/bin:$PATH"; export PATH; exec bash "$0" "$@"',
+                           (inst / "refresh_app.sh").as_posix(), "abc1234", count],
+                          cwd=tmp_path, input=buf.getvalue(), capture_output=True, timeout=600, env=env)
+    out = done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    tags = [c for c in calls if c.startswith("docker tag ")]
+    builds = [i for i, c in enumerate(calls) if c.startswith("docker build ")]
+    state = lambda names: {n: (inst / n).read_text(encoding="utf-8") for n in names}   # noqa: E731
+    if case == "locked":                                # not its lock to remove; no docker call at all
+        assert "another refresh is running" in out and (inst / "refresh.lock").is_dir() and not calls, out
+        assert "rmdir" in out and "pgrep" in out, out   # how to tell a stale lock, and clear it
+    else:
+        assert not (inst / "refresh.lock").exists(), out
+    if case in ("build_fails", "embed_build_fails", "cut_stream", "locked"):
+        assert done.returncode != 0, out
+        assert len(builds) == {"build_fails": 1, "embed_build_fails": 2}.get(case, 0), out
+        assert (inst / "app" / "OLD").is_file() and not tags, out          # nothing swapped, nothing retagged
+        assert state({**running, **kept}) == {**running, **kept}         # config, compose files, rollback point
+        assert (inst / "incoming" / "config.docker.yaml").is_file()
+        assert not any("compose up" in c for c in calls)
+        assert good.read_text(encoding="utf-8") == "def5678\n"          # still the running build's record
+        assert not (inst / "ROLLBACK.md").exists() and not list(inst.glob("config.docker.yaml.replaced-*"))
+        return
+    if case in ("up_fails", "not_warm", "query_fails", "no_sources"):   # reported, with the logs: never silent
+        assert done.returncode != 0, out
+        why = {"up_fails": "docker compose up exited 1", "not_warm": "the models did not warm",
+               "query_fails": "the smoke query got no answer", "no_sources": "the smoke query returned no sources"}
+        assert f"FAILED: {why[case]}" in (inst / "refresh.log").read_text(encoding="utf-8"), out
+        assert any(c.startswith("docker compose logs") for c in calls), out
+        assert not good.exists(), out               # a retry must not make this build the rollback point
+        return
+    assert done.returncode == 0, out
+    assert (inst / "app" / "VERSION").is_file() and not (inst / "app" / "OLD").exists()
+    assert [p.name for p in inst.glob("app.prev-*/OLD")] == ["OLD"]
+    assert state(running) == {"config.docker.yaml": "new config", "docker-compose.yml": "new compose",
+                              "docker-compose.override.yml": "new override"}
+    assert [p.read_text(encoding="utf-8") for p in inst.glob("config.docker.yaml.replaced-*")] == ["running config"]
+    up = next(i for i, c in enumerate(calls) if "compose up -d --force-recreate" in c)
+    assert len(builds) == 2 and max(builds) < calls.index(tags[0]) and up > calls.index(tags[-1])
+    if case == "ok":                              # what the containers ran, with the files they ran it with
+        assert state(kept) == {f"{name}.prev": text for name, text in running.items()}
+        assert tags[:2] == ["docker tag sha256:rag-running noetrix-rag:prev",
+                            "docker tag sha256:embed-running noetrix-embed:prev"]
+    else:                                         # no record it passed, or nothing running: keep the rollback point
+        assert state(kept) == kept and not any(t.endswith(":prev") for t in tags)
+    assert tags[-2:] == ["docker tag noetrix-rag:next noetrix-rag:0.34", "docker tag noetrix-embed:next noetrix-embed:cpu"]
+    assert "READY" in (inst / "refresh.log").read_text(encoding="utf-8")
+    assert good.read_text(encoding="utf-8").strip() == "abc1234"         # this build passed the gate
+    assert state(["ROLLBACK.md", "start_reranker.sh"]) == {            # they ship with their tree
+        "ROLLBACK.md": "rollback notes\n", "start_reranker.sh": "reranker\n"}
+
+
+def test_the_mac_rollback_notes_move_the_tags_the_refresh_runs():
+    """ROLLBACK.md's two ways back first check that every file and image they need is
+    there (a half-done rollback left the new images under the old config), keep the
+    config they replace, restore a config with its compose files, retag exactly the images
+    the refresh (and the compose override) run, never rebuild the current tree, and only
+    once that is up record the build they brought back as the last good one (so the next
+    refresh keeps it as the rollback point). Both say they activate the main vault."""
+    doc, script = DEPLOY / "package" / "mac_rollback.md", DEPLOY / "package" / "mac_refresh.sh"
+    if not doc.is_file():
+        pytest.skip("deploy/package is the author's own packaging; not in the public release")
+    text = doc.read_text(encoding="utf-8")
+    tags = dict(re.findall(r"(?m)^(rag_img|embed_img)=(\S+)$", script.read_text(encoding="utf-8")))
+    cmds = [ln.strip() for ln in text.splitlines() if ln.startswith("    cd ~/RAG/noetrix && ")]
+    assert len(cmds) == 2
+    files = ("config.docker.yaml", "docker-compose.yml", "docker-compose.override.yml")
+    for cmd, src in zip(cmds, ("prev", "0.33-baseline")):
+        assert cmd.split(" && ") == [
+            "cd ~/RAG/noetrix", *(f"test -f {name}.{src}" for name in files),
+            f"docker image inspect noetrix-rag:{src} noetrix-embed:{src} >/dev/null",
+            "cp config.docker.yaml config.docker.yaml.replaced-$(date +%Y%m%d-%H%M%S)",
+            *(f"cp {name}.{src} {name}" for name in files),
+            f"docker tag noetrix-rag:{src} {tags['rag_img']}", f"docker tag noetrix-embed:{src} {tags['embed_img']}",
+            "docker compose up -d --force-recreate --no-build", f"echo {src} > .last-good"]
+    sections = re.split(r"(?m)^## ", text)
+    for title in ("Undo the last refresh", "Back to the 0.33 baseline"):
+        assert "activates the main vault" in next(s for s in sections if s.startswith(title)), title
 
 
 @pytest.mark.parametrize("path", DOCKERFILES, ids=lambda p: f"{p.parent.name}/{p.name}")

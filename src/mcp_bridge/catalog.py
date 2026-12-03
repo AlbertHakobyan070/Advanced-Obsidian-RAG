@@ -22,6 +22,8 @@ NOT_EXPOSED: dict[str, str] = {
     "GET /api/ocrstudio/page.png": "returns a PNG image",
     "GET /api/ocrstudio/mask.png": "returns a PNG image",
     "GET /api/import/file": "returns the bytes of a staged file",
+    "POST /query/stream": "streams Server-Sent Events, not one JSON answer (POST /query is the tool)",
+    "POST /compare/stream": "streams Server-Sent Events, not one JSON answer (POST /compare is the tool)",
     "POST /api/ocrstudio/export": "returns a zip archive",
     "POST /api/upload": "takes a multipart file upload",
     "POST /api/ocrstudio/upload": "takes a multipart file upload",

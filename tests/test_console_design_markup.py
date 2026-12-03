@@ -199,7 +199,8 @@ def test_only_the_answer_call_sends_a_ticked_map_as_its_routed_pages():
 def test_answer_gets_a_ticked_maps_pages_deduped_and_never_its_id():
     i = HTML.index("async function runGraphAnswer(")
     scenario = _fn("graphSelectedIds") + textwrap.dedent("""
-        const state = {queryBusy: false, lastQ: null};
+        const state = {queryBusy: false, lastQ: null, qProfile: "", queryCatalog: {profiles: null}};
+        const qpEffective = (profiles, current) => current || "";   // the Query tab's Profile (none here)
         const els = {"#q-text": {value: "why?"}, "#q-maxtok": {value: ""}};
         const $ = s => els[s] || {};
         const box = (id, checked, disabled, routed) =>

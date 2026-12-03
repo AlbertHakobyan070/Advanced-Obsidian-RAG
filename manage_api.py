@@ -3184,6 +3184,78 @@ EXPERIMENTAL_FEATURES: list[dict] = [
 ]
 
 
+def _provider_models(raw) -> tuple[list[dict], list[str]]:
+    """A providers: entry's optional `models:` list (contract 2.2) as [{id, label, note}].
+
+    Each item is a model id string or a mapping {id, label?, note?}; the Settings tab offers
+    them as a dropdown. Absent = [] (no dropdown, today's behaviour). A malformed item is
+    reported in the second list, which the panel shows on that provider's row: an id YAML
+    read as a number, say, is skipped there, never silently.
+    """
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [f"models: must be a list of model ids or {{id, label, note}} entries, "
+                    f"not {type(raw).__name__}"]
+    models, problems, seen = [], [], set()
+    for i, item in enumerate(raw, 1):
+        spec = item if isinstance(item, dict) else {"id": item}
+        mid, label, note = spec.get("id"), spec.get("label"), spec.get("note")
+        if not isinstance(mid, str) or not mid.strip():
+            problems.append(f"models item {i}: expected a model id string or a mapping with "
+                            f"an id string, got {mid!r} (quote ids YAML reads as numbers)")
+            continue
+        if any(v is not None and not isinstance(v, str) for v in (label, note)):
+            problems.append(f"models item {i} ({mid.strip()}): label and note must be strings")
+            continue
+        mid = mid.strip()
+        if mid in seen:
+            problems.append(f"models item {i}: {mid} is listed twice")
+            continue
+        seen.add(mid)
+        models.append({"id": mid, "label": (label or "").strip() or None,
+                       "note": (note or "").strip() or None})
+    return models, problems
+
+
+def _footer_links(disk_cfg) -> dict:
+    """webui.footer_links (contract 2.4) for the Info tab footer: {links, problems}.
+
+    Each entry is {label, url, group?}. Only absolute http(s) URLs are returned, because the
+    page renders them as links: anything else (javascript:, a relative path) is reported in
+    `problems` instead of rendered. Absent = no footer links.
+    """
+    from urllib.parse import urlsplit
+
+    raw = disk_cfg.get("webui.footer_links")
+    if raw is None:
+        return {"links": [], "problems": []}
+    if not isinstance(raw, list):
+        return {"links": [], "problems": [
+            f"webui.footer_links must be a list of {{label, url, group}} entries, "
+            f"not {type(raw).__name__}"]}
+    links, problems = [], []
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            problems.append(f"footer link {i}: expected a mapping with label and url")
+            continue
+        label, url, group = item.get("label"), item.get("url"), item.get("group")
+        if not isinstance(label, str) or not label.strip():
+            problems.append(f"footer link {i}: label must be a non-empty string")
+            continue
+        parts = urlsplit(url.strip()) if isinstance(url, str) else None
+        if not parts or parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+            problems.append(f"footer link {i} ({label.strip()}): url must be an absolute "
+                            f"http(s) URL")
+            continue
+        if group is not None and not isinstance(group, str):
+            problems.append(f"footer link {i} ({label.strip()}): group must be a string")
+            continue
+        links.append({"label": label.strip(), "url": url.strip(),
+                      "group": (group or "").strip() or None})
+    return {"links": links, "problems": problems}
+
+
 def _provider_choices(disk_cfg) -> tuple[list[str], list[dict]]:
     """Selectable generation backends + their status, for the Settings tab.
 
@@ -3214,6 +3286,7 @@ def _provider_choices(disk_cfg) -> tuple[list[str], list[dict]]:
             or (not present and optional)
             or (present and compatible is not False)
         )
+        models, models_problems = _provider_models(spec.get("models"))
         details.append({
             "name": name,
             "label": spec.get("label") or name,
@@ -3227,6 +3300,9 @@ def _provider_choices(disk_cfg) -> tuple[list[str], list[dict]]:
             "key_compatible": compatible,
             "available": available,
             "vision": spec.get("vision") is True,
+            # Contract 2.2: the Settings model picker. [] when the entry lists none.
+            "models": models,
+            "models_problems": models_problems,
         })
     return names + list(LLMClient.RESERVED_PROVIDERS), details
 
@@ -3545,6 +3621,8 @@ def settings() -> dict:
             {**feat, "on": bool(disk_cfg.get(feat["key"]))}
             for feat in EXPERIMENTAL_FEATURES
         ],
+        # Contract 2.4: the Info tab footer, read off disk like the rest.
+        "footer": _footer_links(disk_cfg),
     }
 
 
@@ -6426,7 +6504,9 @@ def api_schema() -> dict:
                            "models, defaults) with current values, plus "
                            "`experimental`: the features that are built but "
                            "not part of the default workflow, each with its "
-                           "config flag and whether it is on"},
+                           "config flag and whether it is on; each provider's "
+                           "`models` list (the Settings model picker) and "
+                           "`footer`: the Info tab's webui.footer_links"},
             "GET /api/pipeline-state": {
                 "permission": "read",
                 "purpose": "the config.yaml values (read fresh from disk) that "

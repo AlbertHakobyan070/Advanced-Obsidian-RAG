@@ -22,11 +22,13 @@ Endpoints (agent-facing; GET /schema returns this list machine-readably):
     GET  /omnisearch   -> raw LIVE-vault results (Obsidian passthrough)
     POST /search       -> retrieval ONLY (chunks + labels + text; no LLM needed)
     POST /query        -> full RAG (retrieve + grounded, cited generation)
+    POST /query/stream -> /query as Server-Sent Events: retrieval, answer deltas, done
     POST /graph/expand -> Graph RAG: walk canvas edges, no LLM (mode c)
     POST /answer       -> generate over a CALLER-SUPPLIED doc set (modes a + b)
     POST /evidence_pack -> search (+ optional walk) per sub-question, no LLM
     POST /compare      -> bounded query tree across retrieval/provider branches
     GET  /compare/options -> ready-to-post branch sets for /compare
+    POST /compare/stream -> /compare as Server-Sent Events: branches stream side by side
     POST /config       -> live-update retrieval defaults
 
 Query (cmd.exe — escaped quotes; PowerShell needs Invoke-RestMethod instead):
@@ -48,7 +50,7 @@ Per-query knobs (all optional, never restart anything):
     {"q": "...", "model": "model-id"}     # optional model on that backend
     {"q": "...", "retrieve_only": true}  # skip generation, return the chunks
     {"q": "...", "include_text": 800}    # attach up to N chars of each source
-    {"q": "...", "max_tokens": 800}      # cap the ANSWER length (output tokens)
+    {"q": "...", "max_tokens": 800}      # the ANSWER's token budget (+ thinking_headroom)
 
 Sources carry stable evidence ids plus their indexed origin ids and lookup
 availability. Successful /query and generated /compare
@@ -67,20 +69,28 @@ import hashlib
 import json
 import math
 import os
+import queue
+import re
+import threading
 import time
 import traceback
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Iterator, Literal
+from typing import Annotated, Any, AsyncIterator, Iterator, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
+from sse_starlette import EventSourceResponse, JSONServerSentEvent
+from starlette.concurrency import run_in_threadpool
 
 from src.generation.citation_audit import AUDIT_MODES
 from src.generation.generator import Generator
+from src.generation.stream_display import DisplayText
 from src.llm.llm_client import LLMClient
 from src.pipeline import RAGPipeline
 from src.profiles import fill, load_profiles
@@ -348,9 +358,11 @@ class QueryIn(BaseModel):
     # Cap how many sources come back in the JSON. Omit to show every chunk
     # that reached the generator (i.e. it follows the effective top_k).
     max_sources: int | None = Field(default=None, ge=1)
-    # Cap the LLM's ANSWER length for this call (output tokens). Unset = the
-    # config default (generation.max_tokens, 2500). No effect on retrieval or
-    # retrieve_only calls — it only bounds generation.
+    # The LLM's ANSWER budget for this call (output tokens). Unset = the config
+    # default (generation.max_tokens, 2500). A provider's thinking_headroom is
+    # added on top for a model that thinks, so its text alone can run past this;
+    # generation.truncated means the combined budget ran out. No effect on
+    # retrieval or retrieve_only calls — it only bounds generation.
     max_tokens: int | None = Field(default=None, ge=64, le=8192)
     audit_mode: Literal["off", "deterministic", "gated", "full"] | None = Field(
         default=None, description=_AUDIT_MODE_HELP)
@@ -830,6 +842,40 @@ def _provider_catalog() -> list[dict[str, Any]]:
     return rows
 
 
+def _registry_models(name: str, raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """A providers: entry's optional `models:` list (contract 2.2: model id
+    strings or {id, label?, note?} mappings) as [{id, label, note}], plus what
+    is wrong with it: a bad item is reported, never dropped without a word."""
+    if raw is None:
+        return [], []
+    where = f"providers.{name}.models"
+    if not isinstance(raw, list):
+        return [], [f"{where} must be a list of model ids or {{id, label, note}} "
+                    f"entries, got {type(raw).__name__}"]
+    models: list[dict[str, Any]] = []
+    problems: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if isinstance(item, str):
+            item = {"id": item}
+        mid = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(mid, str) or not mid.strip():
+            problems.append(f"{where}[{i}]: expected a model id, or a mapping with a "
+                            f"non-empty id")
+            continue
+        mid = mid.strip()
+        label, note = item.get("label"), item.get("note")
+        if not all(v is None or isinstance(v, str) for v in (label, note)):
+            problems.append(f"{where}[{i}] ({mid}): label and note must be strings")
+            continue
+        if mid in seen:
+            problems.append(f"{where}[{i}]: {mid} is listed twice")
+            continue
+        seen.add(mid)
+        models.append({"id": mid, "label": (label or "").strip() or None, "note": note})
+    return models, problems
+
+
 def _generator_for(provider: str | None, model: str | None) -> Generator:
     """Resolve a configured backend for one request, cached by backend/model."""
     default = _rag().generator
@@ -876,6 +922,20 @@ def _put_confidence_note(generation: dict[str, Any], ans: Any) -> None:
     note = getattr(ans, "confidence_note", None)
     if note:
         generation["confidence_note"] = note
+
+
+def _put_served(generation: dict[str, Any], ans: Any) -> None:
+    """Who wrote a generated answer and whether it is whole. `model` stays the
+    model asked for; served_model is the one that answered (the server-side refusal
+    fallback, or a routing proxy, can change it), null when no model was called (the
+    fixed answer when no source reached the generator), with fallback {from, to}
+    when the fallback answered, else null. stop_reason is the provider's, in
+    Anthropic's names; truncated is true when the answer stopped at max_tokens: cut
+    off, not finished. getattr: the answer is duck-typed here."""
+    generation["served_model"] = getattr(ans, "served_model", None)
+    generation["fallback"] = getattr(ans, "fallback", None)
+    generation["stop_reason"] = getattr(ans, "stop_reason", None)
+    generation["truncated"] = generation["stop_reason"] == "max_tokens"
 
 
 def _comparison_summary(branches: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1095,18 +1155,7 @@ def query(body: QueryIn) -> QueryOut:
                 confidence="ERROR", citations=[], sources=[])
         if profile:
             info["profile"] = profile
-        inc = 1200 if body.include_text is None else body.include_text
-        _record_history("/query(retrieve_only)", body, info,
-                        "RETRIEVE_ONLY", len(docs), t0,
-                        timings={"retrieval": info.get("timings"),
-                                 "generation": None})
-        return QueryOut(
-            answer="",
-            confidence="RETRIEVE_ONLY",
-            citations=[],
-            sources=_sources_out(docs, [], inc, body.max_sources),
-            retrieval=info,
-        )
+        return _retrieve_only_out(body, docs, info, t0)
 
     # ---- full path: retrieve first, then grounded generation ----
     # Keeping the phases separate means a provider/key failure can still return
@@ -1191,9 +1240,32 @@ def query(body: QueryIn) -> QueryOut:
             },
         )
 
+    return _answer_out(body, generator, ans, info, t0)
+
+
+def _retrieve_only_out(body: QueryIn, docs: list, info: dict, t0: float,
+                       endpoint: str = "/query(retrieve_only)") -> QueryOut:
+    """/query's retrieve_only answer; /query/stream's done event is this same object."""
+    inc = 1200 if body.include_text is None else body.include_text
+    _record_history(endpoint, body, info,
+                    "RETRIEVE_ONLY", len(docs), t0,
+                    timings={"retrieval": info.get("timings"),
+                             "generation": None})
+    return QueryOut(
+        answer="",
+        confidence="RETRIEVE_ONLY",
+        citations=[],
+        sources=_sources_out(docs, [], inc, body.max_sources),
+        retrieval=info,
+    )
+
+
+def _answer_out(body: QueryIn, generator: Generator, ans: Any, info: dict, t0: float,
+                endpoint: str = "/query") -> QueryOut:
+    """/query's generated answer; /query/stream's done event is this same object."""
     citations = [CitationOut(n=c.number, label=c.source_label, supported=c.supported)
                  for c in ans.citations]
-    _record_history("/query", body, ans.retrieval, ans.confidence,
+    _record_history(endpoint, body, ans.retrieval, ans.confidence,
                     len(ans.sources), t0,
                     timings={"retrieval": info.get("timings"),
                              "generation": ans.timings})
@@ -1201,6 +1273,7 @@ def query(body: QueryIn) -> QueryOut:
     # are in retrieval["timings"].
     generation = _generation_out(generator, ans.usage)
     generation["timings"] = ans.timings or {}
+    _put_served(generation, ans)
     _put_confidence_note(generation, ans)
     return QueryOut(
         answer=ans.text,
@@ -1213,6 +1286,158 @@ def query(body: QueryIn) -> QueryOut:
         verification=ans.verification,
         audit=getattr(ans, "audit", None),
     )
+
+
+@app.post("/query/stream")
+def query_stream(body: QueryIn) -> EventSourceResponse:
+    """POST /query as Server-Sent Events (docs/api.md, "Streaming answers"): `retrieval`
+    once, `delta` text as the model writes it, then `done` carrying the whole object
+    POST /query returns, plus generation.streamed; or a terminal `error` in place of
+    `done`. Same body, guard, profiles and audit_mode as /query."""
+    rag = _rag()                    # not ready: the same 503 as /query, before the stream opens
+    # A comment line every 15 s keeps proxies from closing a quiet stream (retrieval,
+    # a slow first token, the audit's LLM pass).
+    return _StreamResponse(_in_threadpool(_query_events(rag, body)), ping=15)
+
+
+_END = object()
+# Yielded by an event generator that is waiting on other threads: nothing is sent,
+# but its worker thread returns, so a client's hang-up is seen within one tick.
+_IDLE = object()
+
+
+async def _in_threadpool(events: Iterator[Any]) -> AsyncIterator[Any]:
+    """starlette's iterate_in_threadpool, except that `events` is closed however the
+    iteration ends. When a client hangs up, the cancelled iteration's traceback keeps a
+    plain iterate_in_threadpool frame, and with it the upstream LLM stream, alive until
+    the cyclic garbage collector gets to it. Closing here stops the upstream once the
+    worker's current next() returns, that is at the next upstream event: the cancel
+    never abandons a worker thread, so one waiting on the provider (Claude thinking
+    before its first word, the audit's LLM pass) finishes that wait first."""
+    try:
+        while True:
+            item = await run_in_threadpool(next, events, _END)
+            if item is _END:
+                return
+            if item is not _IDLE:
+                yield item
+    finally:
+        events.close()
+
+
+class _StreamResponse(EventSourceResponse):
+    """Closes its body once the response is over: a client that hangs up while an
+    event is being sent leaves the body suspended, not cancelled."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.body_iterator.aclose()
+
+
+def _sse(event: str, data: dict) -> JSONServerSentEvent:
+    return JSONServerSentEvent(data, event=event)
+
+
+def _query_events(rag: RAGPipeline, body: QueryIn) -> Iterator[JSONServerSentEvent]:
+    """One /query/stream call. A failure that has no step of its own still ends the
+    stream with `error` (and the log), never with a stream that just stops."""
+    try:
+        yield from _query_steps(rag, body)
+    except Exception as e:                      # noqa: BLE001 — reported to the client and logged
+        log.exception("POST /query/stream failed")
+        yield _sse("error", {"error": f"{type(e).__name__}: {e}", "status": 500})
+
+
+def _provider_status(e: Exception) -> int | None:
+    """The provider's own HTTP status for a failed generation (401 bad key, 429,
+    529 ...), or None. An error the API sends inside a stream it already opened
+    (`event: error`, e.g. overloaded_error) reaches the SDK as an error carrying
+    that stream's HTTP 200: a success code is never reported as a failure's
+    status."""
+    status = getattr(e, "status_code", None)
+    return status if isinstance(status, int) and status >= 400 else None
+
+
+def _query_steps(rag: RAGPipeline, body: QueryIn) -> Iterator[JSONServerSentEvent]:
+    """/query's steps in /query's order, shaped by /query's own helpers. Where /query
+    answers confidence ERROR (or a 409), the stream ends with `error`, the same text."""
+    t0 = time.perf_counter()
+    try:
+        body, profile = _apply_profile(body)
+    except KeyError as e:
+        yield _sse("error", {"error": f"Bad request: {e.args[0]}", "status": 400})
+        return
+    try:
+        docs, info = rag.search(body.q, **_retrieval_kwargs(body))
+    except (KeyError, ValueError) as e:
+        yield _sse("error", {"error": f"Bad request: {e.args[0]}", "status": 400})
+        return
+    except RerankerExecutionError as e:
+        yield _sse("error", {"error": f"Reranking failed: {e}", "status": None})
+        return
+    except RouteUnavailableError as e:
+        yield _sse("error", {"error": str(e), "status": 409})
+        return
+    except Exception as e:
+        yield _sse("error", {"error": f"Retrieval failed ({type(e).__name__}: {e})",
+                             "status": None})
+        return
+    if profile:
+        info["profile"] = profile
+
+    if body.retrieve_only:
+        out = _retrieve_only_out(body, docs, info, t0, "/query/stream(retrieve_only)")
+        yield _sse("retrieval", out.model_dump(mode="json", include={"sources", "retrieval"}))
+        out.generation["streamed"] = False
+        yield _sse("done", out.model_dump(mode="json"))
+        return
+    # The sources as /query shows them, before any is marked cited.
+    early = QueryOut(answer="", confidence="", citations=[], retrieval=info,
+                     sources=_sources_out(docs, [], body.include_text or 0, body.max_sources))
+    yield _sse("retrieval", early.model_dump(mode="json", include={"sources", "retrieval"}))
+
+    try:
+        generator = _generator_for(body.provider, body.model)
+    except Exception as e:
+        yield _sse("error", {"error": f"Generation configuration failed: {e}", "status": None})
+        return
+    try:
+        ans = yield from _delta_events(generator.generate_stream(
+            body.q, docs, max_tokens=body.max_tokens, **_audit_kwargs(body.audit_mode)))
+        ans.retrieval = info
+    except Exception as e:
+        backend = getattr(generator.llm, "backend", generator.llm.provider)
+        yield _sse("error", {
+            "error": (f"Generation backend {backend!r} (model {generator.llm.model!r}) failed — "
+                      f"{type(e).__name__}: {e}. "
+                      "Tip: POST /search (or retrieve_only=true) still works without it."),
+            "status": _provider_status(e)})
+        return
+    out = _answer_out(body, generator, ans, info, t0, "/query/stream")
+    out.generation["streamed"] = bool(ans.streamed)
+    yield _sse("done", out.model_dump(mode="json"))
+
+
+def _delta_events(stream: Iterator[str]) -> Iterator[JSONServerSentEvent]:
+    """`stream`'s text as `delta` events of display text (contract 2.1: no reasoning
+    block, no CONFIDENCE line; src/generation/stream_display.py); returns the
+    stream's own return value (generate_stream()'s Answer). Closing this closes
+    `stream`, and so the LLM's HTTP stream under it."""
+    shown = DisplayText()
+    try:
+        while True:
+            try:
+                text = next(stream)
+            except StopIteration as stop:
+                if rest := shown.flush():
+                    yield _sse("delta", {"text": rest})
+                return stop.value
+            if text := shown.feed(text):
+                yield _sse("delta", {"text": text})
+    finally:
+        stream.close()
 
 
 @app.post("/search")
@@ -1456,6 +1681,7 @@ def answer(body: AnswerIn) -> QueryOut:
     ans.retrieval = info
     _record_history("/answer", body, info, ans.confidence, len(ans.sources), t0)
     generation = _generation_out(generator, ans.usage)
+    _put_served(generation, ans)
     _put_confidence_note(generation, ans)
     return QueryOut(
         answer=ans.text,
@@ -1594,10 +1820,27 @@ def chunk(chunk_id: str, include_text: int = 6000) -> dict:
 def compare(body: CompareIn) -> dict:
     """Run one query as a bounded tree of retrieval/provider branches.
 
-    Branches execute sequentially to protect the shared cross-encoder. Branches
-    that differ only by provider/model reuse one exact evidence set, making the
-    answer comparison about the LLM rather than retrieval noise.
+    Retrieval runs branch by branch, in request order, to protect the shared
+    cross-encoder. Branches that differ only by provider/model reuse one exact
+    evidence set, making the answer comparison about the LLM rather than
+    retrieval noise. In query mode the generation calls then run concurrently,
+    one worker per branch, and each row reports its own `generation.ms`.
     """
+    _check_compare(body)
+    rag = _rag()
+    t0 = time.perf_counter()
+    out: list[dict[str, Any]] = []
+    jobs: list[tuple[dict[str, Any], Any, list]] = []
+    for row, job in _compare_branches(rag, body):
+        out.append(row)
+        if job is not None:
+            jobs.append((row, *job))
+    _generate_rows(body, jobs)
+    return _compare_out(body, out, t0)
+
+
+def _check_compare(body: CompareIn) -> None:
+    """The /compare request checks that come before any work: a 400 each."""
     branch_ids = [branch.id for branch in body.branches]
     if len(set(branch_ids)) != len(branch_ids):
         raise HTTPException(status_code=400, detail="compare branch ids must be unique")
@@ -1608,10 +1851,17 @@ def compare(body: CompareIn) -> dict:
                    f"generated branches; use mode='search' for wider evidence "
                    f"fan-out")
 
-    rag = _rag()
-    t0 = time.perf_counter()
+
+def _compare_branches(rag: Any, body: CompareIn
+                      ) -> Iterator[tuple[dict[str, Any], tuple[Any, list] | None]]:
+    """/compare's first phase, branch by branch in request order: each row with
+    its evidence (retrieval runs here, one branch at a time, for the shared
+    cross-encoder) and, for a query-mode branch, the generator that answers it.
+    Yields (row, job): job is (generator, docs), or None when the branch has no
+    generation to run (search mode, or a retrieval or configuration error, which
+    the row already reports). A route the server cannot serve is a 409 for the
+    whole request."""
     evidence: dict[str, tuple[list, dict]] = {}
-    out: list[dict[str, Any]] = []
     for branch in body.branches:
         request = branch.model_dump(exclude_none=True)
         row: dict[str, Any] = {
@@ -1646,12 +1896,12 @@ def compare(body: CompareIn) -> dict:
         except (KeyError, ValueError) as e:
             row["error"] = f"Bad branch configuration: {e.args[0]}"
             row["retrieval_error"] = True
-            out.append(row)
+            yield row, None
             continue
         except RerankerExecutionError as e:
             row["error"] = f"Reranking failed: {e}"
             row["retrieval_error"] = True
-            out.append(row)
+            yield row, None
             continue
         except RouteUnavailableError as e:
             # Not a branch result: this server cannot route, so the whole request is a 409.
@@ -1659,70 +1909,211 @@ def compare(body: CompareIn) -> dict:
         except Exception as e:
             row["error"] = f"Retrieval failed ({type(e).__name__}: {e})"
             row["retrieval_error"] = True
-            out.append(row)
+            yield row, None
             continue
 
-        if body.mode == "query":
-            generator = None
-            try:
-                generator = _generator_for(branch.provider, branch.model)
-            except Exception as e:
-                backend = (
-                    branch.provider
-                    or getattr(
-                        rag.generator.llm,
-                        "backend",
-                        rag.generator.llm.provider,
-                    )
+        if body.mode != "query":
+            yield row, None
+            continue
+        try:
+            generator = _generator_for(branch.provider, branch.model)
+        except Exception as e:
+            backend = (
+                branch.provider
+                or getattr(
+                    rag.generator.llm,
+                    "backend",
+                    rag.generator.llm.provider,
                 )
-                row["confidence"] = "ERROR"
-                row["generation"] = {
-                    "backend": backend,
-                    "model": branch.model,
-                    "stage": "configuration",
-                    "error": f"{type(e).__name__}: {e}",
-                }
-                row["error"] = (
-                    f"Generation configuration failed "
-                    f"({type(e).__name__}: {e})")
-            else:
-                row["generation"] = _generation_out(generator)
-            if generator is not None:
-                try:
-                    answer = generator.generate(
-                        body.q, docs, max_tokens=body.max_tokens,
-                        **_audit_kwargs(body.audit_mode))
-                    row["answer"] = answer.text
-                    row["confidence"] = answer.confidence
-                    row["citations"] = [
-                        {"n": citation.number, "label": citation.source_label,
-                         "supported": citation.supported}
-                        for citation in answer.citations
-                    ]
-                    row["verification"] = answer.verification
-                    row["audit"] = getattr(answer, "audit", None)
-                    row["sources"] = [
-                        source.model_dump()
-                        for source in _sources_out(
-                            docs, answer.citations, body.include_text,
-                            body.max_sources)
-                    ]
-                    row["generation"] = _generation_out(generator, answer.usage)
-                    _put_confidence_note(row["generation"], answer)
-                except Exception as e:
-                    row["confidence"] = "ERROR"
-                    row["generation"] = {
-                        **_generation_out(generator),
-                        "stage": "request",
-                        "error": f"{type(e).__name__}: {e}",
-                    }
-                    row["error"] = (
-                        f"Generation failed ({type(e).__name__}: {e})")
-        out.append(row)
+            )
+            row["confidence"] = "ERROR"
+            row["generation"] = {
+                "backend": backend,
+                "model": branch.model,
+                "stage": "configuration",
+                "error": f"{type(e).__name__}: {e}",
+            }
+            row["error"] = (
+                f"Generation configuration failed "
+                f"({type(e).__name__}: {e})")
+            yield row, None
+            continue
+        row["generation"] = _generation_out(generator)
+        yield row, (generator, docs)
 
+
+def _generate_rows(body: CompareIn, jobs: list[tuple[dict[str, Any], Any, list]]) -> None:
+    """/compare's second phase: each (row, generator, docs) job's answer, written
+    into its row, all at once: one worker per branch (at most branch_limits.query).
+    Branches that share a generator run at the same time too: Generator and
+    LLMClient keep no per-call state, and the shared docs are only read. Each
+    worker writes only its own row, and the rows stay in request order whichever
+    answer comes back first."""
+    if len(jobs) < 2:
+        for job in jobs:
+            _generate_row(body, *job)
+        return
+    with ThreadPoolExecutor(max_workers=len(jobs),
+                            thread_name_prefix="compare-generate") as pool:
+        for future in [pool.submit(_generate_row, body, *job) for job in jobs]:
+            future.result()
+
+
+def _generate_row(body: CompareIn, row: dict[str, Any], generator: Any, docs: list,
+                  on_delta: Any = None) -> None:
+    """One query-mode branch's answer, written into its row. A failure stays on
+    the row. `generation.ms` is the call's own wall-clock time. With `on_delta`
+    (/compare/stream) the answer streams, each piece of text handed to it, and
+    the row is the one generate() would have built from the same text."""
+    t = time.perf_counter()
+    try:
+        if on_delta is None:
+            answer = generator.generate(
+                body.q, docs, max_tokens=body.max_tokens,
+                **_audit_kwargs(body.audit_mode))
+        else:
+            answer = _drain(generator.generate_stream(
+                body.q, docs, max_tokens=body.max_tokens,
+                **_audit_kwargs(body.audit_mode)), on_delta)
+        row["answer"] = answer.text
+        row["confidence"] = answer.confidence
+        row["citations"] = [
+            {"n": citation.number, "label": citation.source_label,
+             "supported": citation.supported}
+            for citation in answer.citations
+        ]
+        row["verification"] = answer.verification
+        row["audit"] = getattr(answer, "audit", None)
+        row["sources"] = [
+            source.model_dump()
+            for source in _sources_out(
+                docs, answer.citations, body.include_text,
+                body.max_sources)
+        ]
+        row["generation"] = _generation_out(generator, answer.usage)
+        _put_served(row["generation"], answer)
+        _put_confidence_note(row["generation"], answer)
+    except Exception as e:
+        row["confidence"] = "ERROR"
+        row["generation"] = {
+            **_generation_out(generator),
+            "stage": "request",
+            "error": f"{type(e).__name__}: {e}",
+        }
+        row["error"] = (
+            f"Generation failed ({type(e).__name__}: {e})")
+    row["generation"]["ms"] = int((time.perf_counter() - t) * 1000)
+
+
+def _drain(stream: Iterator[str], on_delta: Any) -> Any:
+    """Hand a generate_stream generator's text to on_delta; return its Answer. The
+    stream is closed however this ends, which closes the LLM stream under it: from
+    this thread, the one inside it."""
+    try:
+        while True:
+            on_delta(next(stream))
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        stream.close()
+
+
+class _HungUp(BaseException):
+    """The /compare/stream client hung up: a branch stops at its next delta. Not an
+    Exception, so _generate_row does not record it as the branch's failure."""
+
+
+@app.post("/compare/stream")
+def compare_stream(body: CompareIn) -> EventSourceResponse:
+    """POST /compare as Server-Sent Events (docs/api.md, "Streaming comparison
+    trees"): `branch_retrieval` per branch as its retrieval finishes, then each
+    query-mode branch's `branch_delta` text as its model writes it and its
+    `branch_done` row, then `done`, the complete /compare response. A failure of
+    the whole request ends the stream with `error` in place of `done`."""
+    _check_compare(body)            # the same 400s as /compare, before the stream opens
+    rag = _rag()                    # not ready: the same 503, before the stream opens
+    return _StreamResponse(_in_threadpool(_compare_events(rag, body)), ping=15)
+
+
+def _compare_events(rag: Any, body: CompareIn) -> Iterator[Any]:
+    """One /compare/stream call: /compare's phases, as events."""
+    t0 = time.perf_counter()
+    try:
+        out: list[dict[str, Any]] = []
+        jobs: list[tuple[dict[str, Any], Any, list]] = []
+        for row, job in _compare_branches(rag, body):
+            out.append(row)
+            yield _sse("branch_retrieval", jsonable_encoder(
+                {"branch": row["id"], "sources": row["sources"], "retrieval": row["retrieval"]}))
+            if job is None:
+                yield _sse("branch_done", jsonable_encoder({"branch": row["id"], "row": row}))
+            else:
+                jobs.append((row, *job))
+        yield from _streamed_rows(body, jobs)
+        yield _sse("done", jsonable_encoder(_compare_out(body, out, t0, "/compare/stream")))
+    except HTTPException as e:                  # the route 409, as on /compare
+        detail = e.detail.get("error", e.detail) if isinstance(e.detail, dict) else e.detail
+        yield _sse("error", {"error": str(detail), "status": e.status_code})
+    except Exception as e:                      # noqa: BLE001 — reported to the client and logged
+        log.exception("POST /compare/stream failed")
+        yield _sse("error", {"error": f"{type(e).__name__}: {e}", "status": 500})
+
+
+def _streamed_rows(body: CompareIn, jobs: list[tuple[dict[str, Any], Any, list]]
+                   ) -> Iterator[Any]:
+    """_generate_rows, streaming: one worker per branch puts its text and then its
+    finished row on a queue, which this turns into branch_delta and branch_done
+    events as they arrive. When the client hangs up, every worker stops at its
+    next delta and closes its own LLM stream. A call that yields no delta (the
+    audit's verify pass, a `stream: false` backend's one call) runs to its end first."""
+    if not jobs:
+        return
+    events: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def run(row: dict[str, Any], generator: Any, docs: list) -> None:
+        shown = DisplayText()                   # display text, as on /query/stream
+
+        def delta(text: str) -> None:
+            if stop.is_set():
+                raise _HungUp
+            if text := shown.feed(text):
+                events.put(("branch_delta", {"branch": row["id"], "text": text}))
+        try:
+            _generate_row(body, row, generator, docs, on_delta=delta)
+            if rest := shown.flush():
+                events.put(("branch_delta", {"branch": row["id"], "text": rest}))
+            events.put(("branch_done", {"branch": row["id"], "row": row}))
+        finally:
+            events.put(None)                    # this worker is finished
+
+    pool = ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="compare-stream")
+    try:
+        for job in jobs:
+            pool.submit(run, *job)
+        running = len(jobs)
+        while running:
+            try:
+                item = events.get(timeout=0.5)
+            except queue.Empty:
+                yield _IDLE
+                continue
+            if item is None:
+                running -= 1
+                continue
+            name, data = item
+            yield _sse(name, jsonable_encoder(data))
+    finally:
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _compare_out(body: CompareIn, out: list[dict[str, Any]], t0: float,
+                 endpoint: str = "/compare") -> dict[str, Any]:
+    """The /compare response for finished rows, recorded in the history."""
     summary = _comparison_summary(out)
     _record_history(
-        "/compare", body,
+        endpoint, body,
         {"mode": body.mode,
          "branches": [b["id"] for b in out],
          "successful_branches": summary["successful_branches"]},
@@ -1777,10 +2168,9 @@ def compare_options() -> dict:
             "label": spec.get("label") or spec["name"],
             "provider": spec["name"],
             "available": spec["available"],
-            "unavailable_reason": None if spec["available"] else (
-                f"{spec['api_key_env']} is not set or is the wrong credential "
-                f"type" if spec.get("api_key_env") else "not configured"),
+            "unavailable_reason": _unavailable_reason(spec),
         })
+    models, model_problems = _model_branches(cfg)
 
     return {
         "branch_limits": caps,
@@ -1813,11 +2203,65 @@ def compare_options() -> dict:
                            "so differences are about the answer, not retrieval",
                 "branches": providers,
             },
+            "model": {
+                "mode": "query",
+                "purpose": "identical evidence, different model: one branch per "
+                           "entry in each provider's `models:` list",
+                "branches": models,
+                "problems": model_problems,
+            },
         },
         "usage": "pick one dimension, take 2+ of its branches, and POST them as "
                  "`branches` to /compare with your question and that "
                  "dimension's `mode`.",
     }
+
+
+# What CompareBranchIn.id refuses; a model id's other characters become "-", so a
+# listed model always yields a branch that can be posted as it is.
+_BRANCH_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def _unavailable_reason(spec: dict[str, Any]) -> str | None:
+    """Why a catalog backend cannot answer, as /compare/options says it; None
+    when it can."""
+    if spec["available"]:
+        return None
+    return (f"{spec['api_key_env']} is not set or is the wrong credential type"
+            if spec.get("api_key_env") else "not configured")
+
+
+def _model_branches(cfg: Config) -> tuple[list[dict[str, Any]], list[str]]:
+    """The /compare/options `model` dimension (contract 2.5): one query-mode
+    branch per entry in each registry provider's `models:` list (contract 2.2),
+    marked available or not the way the `provider` dimension marks its backend,
+    plus the problems found in those lists."""
+    registry = cfg.get("providers", {}) or {}
+    branches: list[dict[str, Any]] = []
+    problems: list[str] = []
+    taken: set[str] = set()
+    for spec in _provider_catalog():
+        name = spec["name"]
+        listed, found = _registry_models(name, (registry.get(name) or {}).get("models"))
+        problems += found
+        for model in listed:
+            bid = _BRANCH_ID_UNSAFE.sub("-", f"model_{name}_{model['id']}")[:64]
+            if bid in taken:
+                problems.append(f"providers.{name}.models: {model['id']} gives the branch "
+                                f"id {bid}, which another model already has; left out")
+                continue
+            taken.add(bid)
+            branches.append({
+                "id": bid,
+                # CompareBranchIn.label holds at most 100 characters.
+                "label": (model["label"] or model["id"])[:100],
+                "note": model["note"],
+                "provider": name,
+                "model": model["id"],
+                "available": spec["available"],
+                "unavailable_reason": _unavailable_reason(spec),
+            })
+    return branches, problems
 
 
 @app.get("/history")
@@ -2005,6 +2449,8 @@ ROUTE_PERMISSIONS = {
     "POST /answer": "read",
     "POST /evidence_pack": "read",
     "POST /query": "read",
+    "POST /query/stream": "read",
+    "POST /compare/stream": "read",
     "POST /compare": "read",
     "GET /compare/options": "read",
     "GET /history": "read",
@@ -2334,7 +2780,8 @@ def schema() -> dict:
                     "retrieve_only": "bool (skip generation)",
                     "include_text": "0-6000 chars?",
                     "max_sources": "int?",
-                    "max_tokens": "64-8192? (cap answer output tokens)",
+                    "max_tokens": "64-8192? (answer output-token budget; the provider's "
+                                  "thinking_headroom is added for a thinking model)",
                     "audit_mode": f"{'|'.join(AUDIT_MODES)}? (citation audit for this "
                                   "answer; null = generation.audit_mode; ignored with "
                                   "retrieve_only)",
@@ -2349,6 +2796,42 @@ def schema() -> dict:
                             "reached the generator)",
                 "confidence_values": ["HIGH", "MEDIUM", "LOW", "UNKNOWN",
                                       "RETRIEVE_ONLY", "ERROR"],
+            },
+            "POST /query/stream": {
+                "purpose": "POST /query as Server-Sent Events (text/event-stream), for a "
+                           "client that shows the answer while it is written",
+                "body": "the same as POST /query",
+                "events": {
+                    "retrieval": "once, before generation: {sources, retrieval}, the shapes "
+                                 "/query returns (no source is marked cited yet)",
+                    "delta": "zero or more: {text}, display text as the model writes it: "
+                             "no <think> block and no CONFIDENCE line (done stays the "
+                             "authority)",
+                    "done": "once, last: the complete POST /query object; "
+                            "generation.streamed is false when the text came in one piece",
+                    "error": "terminal, in place of done: {error, status}; status is the "
+                             "HTTP-style code (400, 409, 500) or the provider's own, else null",
+                },
+                "retrieve_only": "retrieval then done, no delta",
+                "keepalive": "an SSE comment line every 15 s",
+            },
+            "POST /compare/stream": {
+                "purpose": "POST /compare as Server-Sent Events: the branches' answers "
+                           "stream side by side",
+                "body": "the same as POST /compare (the same 400s before the stream opens)",
+                "events": {
+                    "branch_retrieval": "per branch, in request order, as its retrieval "
+                                        "finishes: {branch, sources, retrieval}",
+                    "branch_delta": "zero or more per query-mode branch, interleaved across "
+                                    "branches: {branch, text}, display text as on "
+                                    "/query/stream",
+                    "branch_done": "once per branch: {branch, row}, that branch's /compare row",
+                    "done": "once, last: the complete POST /compare response",
+                    "error": "terminal, in place of done, for a failure of the whole request "
+                             "(409 route, 500): {error, status}; a branch's own failure is "
+                             "in its branch_done row",
+                },
+                "keepalive": "an SSE comment line every 15 s",
             },
             "POST /compare": {
                 "purpose": "bounded query tree across presets, retrieval "
@@ -2378,13 +2861,17 @@ def schema() -> dict:
                             "not compared",
                 "evidence_reuse": "branches differing only by provider/model "
                                   "reuse the exact same retrieved chunks",
+                "concurrency": "retrieval runs branch by branch; query-mode "
+                               "generation then runs concurrently, one worker per "
+                               "branch, and each row's generation.ms is its own "
+                               "call's time",
                 "options": "GET /compare/options returns branch sets you can "
                            "post as-is, per dimension",
             },
             "GET /compare/options": "ready-to-post /compare branches per "
-                                    "dimension (preset / profile / reranker / provider), "
-                                    "with the real branch caps and the reason "
-                                    "any backend is unavailable",
+                                    "dimension (preset / profile / reranker / provider "
+                                    "/ model), with the real branch caps and the "
+                                    "reason any backend is unavailable",
             "GET /history?limit=": "last /search, /query and /compare calls "
                                    "(newest first): caller knobs, effective "
                                    "retrieval echo, confidence and timing",
@@ -2402,7 +2889,10 @@ def schema() -> dict:
         "provenance": {
             "retrieval": "effective preset/mode/reranker model/max length and "
                          "lane/context decisions",
-            "generation": "configured backend alias, wire protocol, model and usage",
+            "generation": "configured backend alias, wire protocol, model (asked for) and "
+                          "usage; on a generated answer also served_model (who answered), "
+                          "fallback {from, to} or null, stop_reason, and truncated (true = "
+                          "cut off at max_tokens)",
             "sources": "stable evidence ids support overlap comparison; "
                        "origin_id preserves the indexed child and "
                        "lookup_available gates GET /chunks",

@@ -98,3 +98,55 @@ def test_ingest_tab_hint_warns_that_the_rebuild_drops_appended_lanes():
     hint = re.search(r'index_rebuild:"([^"]+)"', html).group(1)
     assert "DESTRUCTIVE" in hint and "appended lane" in hint
     assert "re-embeds everything" not in hint
+
+
+def test_provider_models_take_ids_or_mappings_and_report_the_rest(management_module):
+    """Contract 2.2: a providers: entry's `models:` feeds the Settings model picker."""
+    pm = management_module._provider_models
+    assert pm(None) == ([], [])                      # absent = no picker, today's behaviour
+    models, problems = pm([
+        "model-a",
+        {"id": " model-b ", "label": "Model B", "note": "sample note"},
+        {"id": "model-c", "note": ""},
+        3.5,                                         # YAML read an unquoted id as a number
+        {"label": "no id"},
+        {"id": "model-d", "note": 7},
+        "model-a",                                   # listed twice
+    ])
+    assert models == [
+        {"id": "model-a", "label": None, "note": None},
+        {"id": "model-b", "label": "Model B", "note": "sample note"},
+        {"id": "model-c", "label": None, "note": None},
+    ]
+    assert [re.match(r"models item (\d+)", p).group(1) for p in problems] == ["4", "5", "6", "7"]
+    assert "3.5" in problems[0] and "quote" in problems[0]
+    assert "twice" in problems[3]
+    _, flat = pm("model-a")
+    assert flat and "must be a list" in flat[0]
+
+
+def test_settings_providers_carry_their_models_for_the_picker(tmp_path, management_module):
+    cfg = Config({"providers": {
+        "demo": {"kind": "openai", "base_url": "http://127.0.0.1:9/v1", "model": "model-a",
+                 "models": ["model-a", {"id": "model-b", "label": "Model B", "note": "sample note"}, 2]},
+        "plain": {"kind": "openai", "base_url": "http://127.0.0.1:9/v1", "model": "p"},
+    }}, tmp_path)
+    _, details = management_module._provider_choices(cfg)
+    rows = {d["name"]: d for d in details}
+    assert rows["demo"]["models"] == [{"id": "model-a", "label": None, "note": None},
+                                      {"id": "model-b", "label": "Model B", "note": "sample note"}]
+    assert len(rows["demo"]["models_problems"]) == 1
+    assert rows["plain"]["models"] == [] and rows["plain"]["models_problems"] == []
+
+
+def test_the_shipped_providers_list_no_malformed_models(management_module):
+    rows = management_module.settings()["providers"]
+    assert rows, "GET /api/settings dropped the providers"
+    for row in rows:
+        assert isinstance(row["models"], list), row["name"]
+        assert row["models_problems"] == [], (row["name"], row["models_problems"])
+
+
+def test_the_capability_map_names_the_picker_and_footer_fields(management_module):
+    purpose = management_module.api_schema()["endpoints"]["GET /api/settings"]["purpose"]
+    assert "`models`" in purpose and "`footer`" in purpose

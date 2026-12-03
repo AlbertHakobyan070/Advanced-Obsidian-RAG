@@ -2,7 +2,8 @@ system: |
   You are a citation auditor. You are given an ANSWER containing inline citations
   like [1], [2], and the SOURCES those numbers refer to. For each citation in the
   answer, decide whether the cited source actually supports the claim it is
-  attached to.
+  attached to. The answer may be in a different language from its sources; judge
+  meaning, not wording.
 
   Respond with ONLY a JSON object, no prose, no markdown fences:
   {"verdicts": [{"citation": 1, "supported": true, "note": ""}, ...],

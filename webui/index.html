@@ -35,6 +35,8 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#1d1712; --log-bg:#100E0B; --skel-mid:#332c23;
   --td-line:rgba(58,51,42,.5); --row-sel:rgba(232,163,61,.06); --row-hover:rgba(237,230,218,.03);
   --bar-border:rgba(232,163,61,.35); --glow:rgba(232,163,61,.05);
+  /* the liquid background's three colours (the page background is --bg itself) */
+  --liq-1:#473213; --liq-2:#592723; --liq-3:#2A3743;
   --disp:"Fraunces",Georgia,serif; --body:"Inter",system-ui,sans-serif; --mono:"IBM Plex Mono",ui-monospace,monospace;
   --r-sm:4px; --r:6px; --r-lg:8px; --r-pill:999px;
   /* fixed or derived, so never in THEME_VARS: Export writes computed values, which would
@@ -50,6 +52,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#FFF8EC; --log-bg:#EFE9DB; --skel-mid:#E2D8C4;
   --td-line:rgba(90,78,60,.25); --row-sel:rgba(178,110,16,.08); --row-hover:rgba(46,38,25,.04);
   --bar-border:rgba(178,110,16,.45); --glow:rgba(178,110,16,.06);
+  --liq-1:#FFFFFF; --liq-2:#F6DCB5; --liq-3:#D4E1ED;
 }
 /* ————— Material mint (dark): deep sea-glass panels, mint ink accents —
    after the AnuPpuccin extended-dark "Material mint" flavor ————— */
@@ -60,6 +63,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#0C1411; --log-bg:#0B110E; --skel-mid:#22322A;
   --td-line:rgba(42,58,50,.5); --row-sel:rgba(99,214,164,.07); --row-hover:rgba(217,231,223,.03);
   --bar-border:rgba(99,214,164,.35); --glow:rgba(99,214,164,.05);
+  --liq-1:#1D3F31; --liq-2:#293C43; --liq-3:#2F3D25;
 }
 /* ————— Material mint (light): cool mint paper, deep-teal ink ————— */
 [data-theme="mint-light"]{
@@ -69,6 +73,99 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#F4FBF7; --log-bg:#E3F0E8; --skel-mid:#D3E5DB;
   --td-line:rgba(90,115,103,.25); --row-sel:rgba(31,138,99,.08); --row-hover:rgba(33,48,42,.04);
   --bar-border:rgba(31,138,99,.45); --glow:rgba(31,138,99,.06);
+  --liq-1:#FFFFFF; --liq-2:#E0F7ED; --liq-3:#EBF4F7;
+}
+/* ————— Sanzo Wada dark themes: "A Dictionary of Color Combinations", vol. 1 —————
+   Each [data-theme="wada-N"] is the book's combination No. N. Its colours are used verbatim for
+   the accent (and for links and status colours where they pass); the three liquid-background
+   colours (--liq-1..3) are deep tones of the same colours, darkened until even a full blend keeps
+   body text at 4.6:1. Surfaces and ink are derived from the combination, and ink, ink-dim, the
+   accent, links and status colours all reach WCAG AA 4.5:1 on --panel-2 (the lighter panel).
+   Hex values of the combinations used here (No. 141, 149, 155, 189, 192, 232, 255 and 340):
+   mattdesl/dictionary-of-colour-combinations (MIT, © 2020 Matt DesLauriers), colors.json
+   (https://github.com/mattdesl/dictionary-of-colour-combinations), the compiler's CMYK to sRGB
+   conversion of the book's swatches (Seigensha). Licence: the repository is MIT, and it states
+   no separate licence for the colour data, so only the hex values used here are transcribed
+   (colour values are facts); no dataset file is copied into this repository. */
+/* No. 141: Orange #f37420 · Yellow Green #afd472 · Dark Tyrian Blue #12354e */
+[data-theme="wada-141"]{
+  --bg:#091B28; --panel:#0B2232; --panel-2:#0D283A; --line:#273B49;
+  --ink:#ECEDDC; --ink-dim:#919C9A; --ink-faint:#5C6B6F;
+  --amber:#F37420; --amber-dim:#794624; --blue:#69A7D3; --red:#EE7B70; --green:#AFD472;
+  --btn-primary-ink:#06121A; --log-bg:#06121A; --skel-mid:#1A3242;
+  --td-line:rgba(39,59,73,0.5); --row-sel:rgba(243,116,32,0.08); --row-hover:rgba(236,237,220,0.035);
+  --bar-border:rgba(243,116,32,0.38); --glow:rgba(243,116,32,0.06);
+  --liq-1:#4F260A; --liq-2:#2B341C; --liq-3:#11334C;
+}
+/* No. 149: Olive Ocher #d6b43e · Orange #f37420 · Deep Slate Green #112f2c */
+[data-theme="wada-149"]{
+  --bg:#0A1C1B; --panel:#0D2322; --panel-2:#0F2A27; --line:#293C3A;
+  --ink:#F0EAD7; --ink-dim:#949B8F; --ink-faint:#5F6B63;
+  --amber:#D6B43E; --amber-dim:#6C652C; --blue:#69D3C9; --red:#EE7B70; --green:#9DC77F;
+  --btn-primary-ink:#061212; --log-bg:#061212; --skel-mid:#1C3330;
+  --td-line:rgba(41,60,58,0.5); --row-sel:rgba(214,180,62,0.08); --row-hover:rgba(240,234,215,0.035);
+  --bar-border:rgba(214,180,62,0.38); --glow:rgba(214,180,62,0.06);
+  --liq-1:#382F10; --liq-2:#4E250A; --liq-3:#112F2C;
+}
+/* No. 155: Jasper Red #eb5324 · Benzol Green #00978d · Deep Indigo #051230 */
+[data-theme="wada-155"]{
+  --bg:#051230; --panel:#0A1734; --panel-2:#101D39; --line:#2D3952;
+  --ink:#DBE7DF; --ink-dim:#88949B; --ink-faint:#576473;
+  --amber:#EB5324; --amber-dim:#73312A; --blue:#69A0D3; --red:#EE7B70; --green:#00978D;
+  --btn-primary-ink:#030C1F; --log-bg:#030C1F; --skel-mid:#1E2B46;
+  --td-line:rgba(45,57,82,0.5); --row-sel:rgba(235,83,36,0.08); --row-hover:rgba(219,231,223,0.035);
+  --bar-border:rgba(235,83,36,0.38); --glow:rgba(235,83,36,0.06);
+  --liq-1:#4B1B0C; --liq-2:#00302D; --liq-3:#022F37;
+}
+/* No. 189: Lemon Yellow #f8ed43 · Deep Slate Olive #253122 · Venice Green #62c6bf */
+[data-theme="wada-189"]{
+  --bg:#151B13; --panel:#1A2217; --panel-2:#1E281C; --line:#343B32;
+  --ink:#F4F0D8; --ink-dim:#989A87; --ink-faint:#666A5B;
+  --amber:#F8ED43; --amber-dim:#82802A; --blue:#62C6BF; --red:#EE7B70; --green:#9DC77F;
+  --btn-primary-ink:#0E120C; --log-bg:#0E120C; --skel-mid:#293227;
+  --td-line:rgba(52,59,50,0.5); --row-sel:rgba(248,237,67,0.08); --row-hover:rgba(244,240,216,0.035);
+  --bar-border:rgba(248,237,67,0.38); --glow:rgba(248,237,67,0.06);
+  --liq-1:#33310E; --liq-2:#1A3432; --liq-3:#253122;
+}
+/* No. 192: Cream Yellow #fdbf68 · Vandyke Brown #4b3317 · Deep Violet / Plumbeous #70727c */
+[data-theme="wada-192"]{
+  --bg:#22170B; --panel:#2A1D0D; --panel-2:#322210; --line:#433729;
+  --ink:#F4EBDB; --ink-dim:#A39786; --ink-faint:#736757;
+  --amber:#FDBF68; --amber-dim:#8B6838; --blue:#8A8B94; --red:#EE7B70; --green:#9DC77F;
+  --btn-primary-ink:#160F07; --log-bg:#160F07; --skel-mid:#3A2C1C;
+  --td-line:rgba(67,55,41,0.5); --row-sel:rgba(253,191,104,0.08); --row-hover:rgba(244,235,219,0.035);
+  --bar-border:rgba(253,191,104,0.38); --glow:rgba(253,191,104,0.06);
+  --liq-1:#3C2D19; --liq-2:#2F2F34; --liq-3:#402C14;
+}
+/* No. 232: Carmine #cc1236 · Pinkish Cinnamon #eeb480 · Deep Indigo #051230 */
+[data-theme="wada-232"]{
+  --bg:#051230; --panel:#121F3B; --panel-2:#192540; --line:#2D3952;
+  --ink:#F2EADE; --ink-dim:#99999D; --ink-faint:#636876;
+  --amber:#EEB480; --amber-dim:#756056; --blue:#69A0D3; --red:#DF6A80; --green:#9DC77F;
+  --btn-primary-ink:#030C1F; --log-bg:#030C1F; --skel-mid:#232F49;
+  --td-line:rgba(45,57,82,0.5); --row-sel:rgba(238,180,128,0.08); --row-hover:rgba(242,234,222,0.035);
+  --bar-border:rgba(238,180,128,0.38); --glow:rgba(238,180,128,0.06);
+  --liq-1:#3C2E21; --liq-2:#64091B; --liq-3:#5D1232;
+}
+/* No. 255: Raw Sienna #bb7125 · Pyrite Yellow #cab356 · Calamine BLue #78cdd0 · Black #111314 */
+[data-theme="wada-255"]{
+  --bg:#111314; --panel:#1E2021; --panel-2:#242627; --line:#37393A;
+  --ink:#E7ECE6; --ink-dim:#979B98; --ink-faint:#666968;
+  --amber:#78CDD0; --amber-dim:#426C6E; --blue:#69A0D3; --red:#EE7B70; --green:#9DC77F;
+  --btn-primary-ink:#0B0C0D; --log-bg:#0B0C0D; --skel-mid:#2E3030;
+  --td-line:rgba(55,57,58,0.5); --row-sel:rgba(120,205,208,0.08); --row-hover:rgba(231,236,230,0.035);
+  --bar-border:rgba(120,205,208,0.38); --glow:rgba(120,205,208,0.06);
+  --liq-1:#1F3536; --liq-2:#472B0E; --liq-3:#383118;
+}
+/* No. 340: Peach Red #f15a30 · Sea Green #00b49b · Neutral Gray #b6bfc1 · Black #111314 */
+[data-theme="wada-340"]{
+  --bg:#111314; --panel:#1E2021; --panel-2:#242627; --line:#37393A;
+  --ink:#EDEBE4; --ink-dim:#9B9A97; --ink-faint:#696967;
+  --amber:#00B49B; --amber-dim:#096055; --blue:#69A0D3; --red:#F15A30; --green:#9DC77F;
+  --btn-primary-ink:#0B0C0D; --log-bg:#0B0C0D; --skel-mid:#2E3030;
+  --td-line:rgba(55,57,58,0.5); --row-sel:rgba(0,180,155,0.08); --row-hover:rgba(237,235,228,0.035);
+  --bar-border:rgba(0,180,155,0.38); --glow:rgba(0,180,155,0.06);
+  --liq-1:#003830; --liq-2:#572011; --liq-3:#2F3132;
 }
 /* ————— description mode: inline explainers, toggled from the header ————— */
 .desc{display:none;border-left:3px solid var(--amber-dim);background:var(--panel-2);
@@ -443,6 +540,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .q-tool>span{font:var(--eyebrow-size) var(--mono);color:var(--ink-faint);text-transform:uppercase;letter-spacing:var(--eyebrow-track)}
 #tab-query .q-tool select{width:100%;height:37px}
 #tab-query .q-preset-tool{flex:0 0 210px}
+#tab-query .q-profile-tool{flex:0 0 190px}
 #tab-query .q-history-tool{flex:1 1 320px}
 #tab-query #q-history-clear{height:37px;display:inline-flex;align-items:center;gap:7px;padding:0 12px}
 #tab-query #q-history-clear svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -537,6 +635,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-catalog{font-size:10.5px;margin:8px 0 0;color:var(--ink-faint)}
 #tab-query .qcmp-catalog.bad{color:var(--red)}
 #tab-query .qcmp-choices{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+#tab-query .qcmp-problems{flex:1 1 100%;margin:4px 0 0;font-size:12px;color:var(--red)}
 #tab-query .qcmp-choice{display:flex;align-items:center;gap:6px;max-width:100%;padding:5px 8px;
   border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);font-size:11px;color:var(--ink-dim)}
 #tab-query .qcmp-choice:has(input:checked){border-color:var(--amber-dim);color:var(--ink)}
@@ -558,7 +657,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-prov{font:10px var(--mono);color:var(--ink-faint);margin-top:4px;word-break:break-word}
 #tab-query .qcmp-answer{margin:9px 0;padding:8px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-2)}
 #tab-query .qcmp-answer summary{cursor:pointer;font-size:11px;color:var(--ink-dim)}
-#tab-query .qcmp-answer .answer{margin-top:8px;font-size:12px;max-height:320px;overflow:auto}
+#tab-query .qcmp-answer .answer{margin-top:8px;font-size:12.5px;max-height:min(62vh,560px);overflow:auto}
 #tab-query .qcmp-source{margin-top:7px;padding-top:7px;border-top:1px solid var(--line);font-size:11px}
 #tab-query .qcmp-source:first-child{border-top:0}
 #tab-query .qcmp-source-head{display:flex;gap:6px;align-items:flex-start}
@@ -600,6 +699,34 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-pairs{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 #tab-query .qcmp-pair{padding:5px 7px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);
   font:9.5px var(--mono);color:var(--ink-dim)}
+/* the tree with generated answers (0.34): each branch's model and numbers, the at-a-glance table,
+   one shared evidence list, a spinner per branch, and live branch columns */
+#tab-query .qcmp-bhead{display:flex;align-items:flex-start;gap:8px}
+#tab-query .qcmp-btitle{flex:1;min-width:0}
+#tab-query .qcmp-btitle h4{font-size:14px;color:var(--ink)}
+#tab-query .qcmp-btitle code{display:block;margin-top:2px;font:11px var(--mono);color:var(--ink-dim);word-break:break-all}
+#tab-query .qcmp-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+#tab-query .qcmp-chip{padding:2px 8px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2);
+  font:10.5px var(--mono);color:var(--ink-dim);white-space:nowrap}
+#tab-query .qcmp-chip b{font-weight:500;color:var(--ink)}
+#tab-query .qcmp-note{margin:0 0 10px}
+#tab-query .qcmp-root .qcmp-ms{font-style:normal;text-transform:none;letter-spacing:0}
+#tab-query .qcmp-glance-wrap{overflow-x:auto;margin:0 0 14px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+#tab-query .qcmp-glance{width:100%;border-collapse:collapse;font-size:12px}
+#tab-query .qcmp-glance th,#tab-query .qcmp-glance td{padding:7px 11px;text-align:left;white-space:nowrap;
+  border-bottom:1px solid var(--td-line);color:var(--ink)}
+#tab-query .qcmp-glance thead th{font:600 var(--eyebrow-size) var(--mono);letter-spacing:var(--eyebrow-track);
+  text-transform:uppercase;color:var(--ink-faint);border-bottom-color:var(--line)}
+#tab-query .qcmp-glance tbody th{font:600 12px var(--body);text-transform:none;letter-spacing:0}
+#tab-query .qcmp-glance .n{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+#tab-query .qcmp-glance tfoot td{border-bottom:0;font-size:11px;color:var(--ink-dim);white-space:normal}
+#tab-query .qcmp-shared{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+#tab-query .qcmp-shared h5{margin:0 0 4px;font:600 var(--eyebrow-size) var(--mono);letter-spacing:var(--eyebrow-track);
+  text-transform:uppercase;color:var(--amber)}
+#tab-query .qcmp-wait{display:flex;align-items:center;gap:6px;margin-top:12px;font-size:12px;color:var(--ink-dim)}
+#tab-query .qcmp-wait .reel{margin-right:0}
+#tab-query .qcmp-live .q-meter{margin-top:8px;font-size:10.5px}
+#tab-query .qcmp-live .answer{min-height:3.2em;margin-top:10px;font-size:12.5px;max-height:min(62vh,560px);overflow:auto}
 @media(max-width:1120px){
   #tab-query .fsets{grid-template-columns:1fr 1fr}
   #tab-query .fset-context{grid-column:1/-1}
@@ -608,6 +735,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 @media(max-width:760px){
   #tab-query .qw-head{align-items:flex-start}
   #tab-query .q-preset-tool{flex:1 1 180px}
+  #tab-query .q-profile-tool{flex:1 1 160px}
   #tab-query .q-history-tool{flex:1 1 100%}
   #tab-query .q-composer{grid-template-columns:1fr}
   #tab-query .q-actions{border-left:0;border-top:1px solid var(--line);grid-template-columns:1fr 1fr;grid-template-rows:auto}
@@ -1010,10 +1138,58 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
   #tab-ocr .os-file,#tab-graph .gx-file,#tab-eval .ev-row,.thm-grp,.exp-track,.exp-track::after,
     #tab-graph .gx-caret,#tab-graph .gx-alt,#tab-graph .gx-tag,#tab-ocr .os-rm{transition:none}
 }
+/* liquid background: one fixed canvas under everything, drawn by liqFrame(). While it shows,
+   the body's own paint steps aside; html keeps var(--bg), so overscroll never flashes */
+#liquid-bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;display:block;
+  opacity:0;transition:opacity .6s ease}
+html.liquid #liquid-bg{opacity:1}
+html.liquid body{background-color:transparent;background-image:none}
+/* Settings > Appearance: the answer + background controls (browser-local) */
+.liq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 18px;margin-top:10px}
+.liq-sl{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-dim)}
+.liq-sl>span{display:flex;justify-content:space-between;gap:8px}
+.liq-sl output{font:11px var(--mono);color:var(--ink)}
+input.liq-range{-webkit-appearance:none;appearance:none;width:100%;height:18px;padding:0;margin:0;border:0;
+  background:none;cursor:pointer}
+input.liq-range::-webkit-slider-runnable-track{height:4px;border-radius:var(--r-pill);
+  background:linear-gradient(to right,var(--amber) var(--fill,50%),var(--line) 0)}
+input.liq-range::-moz-range-track{height:4px;border-radius:var(--r-pill);
+  background:linear-gradient(to right,var(--amber) var(--fill,50%),var(--line) 0)}
+input.liq-range::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;
+  background:var(--amber);border:2px solid var(--panel)}
+input.liq-range::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:var(--amber);border:2px solid var(--panel)}
+input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;border-radius:var(--r-sm)}
+#liq-note:empty{display:none}
+/* Query: the live answer. The caret blinks only while text is arriving */
+#q-out .answer.live{min-height:3.2em}
+.q-caret{display:inline-block;width:.5em;height:1.05em;margin-left:2px;vertical-align:-.17em;border-radius:1px;
+  background:var(--amber);animation:qblink 1.05s steps(1) infinite}
+@keyframes qblink{50%{opacity:0}}
+.q-meter{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:10px;font:11.5px var(--mono);color:var(--ink-dim)}
+.q-meter b{font-weight:500;color:var(--ink)}
+.q-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px;vertical-align:1px}
+.q-live-err{margin:0 0 12px;padding:10px 14px;border:1px solid var(--line);border-left:3px solid var(--red);
+  border-radius:0 var(--r) var(--r) 0;background:var(--panel-2);color:var(--ink);font-size:13px}
+.q-live-err b{color:var(--red)} .q-live-err .i{color:var(--red);margin-right:6px}
+/* Settings: a provider's model list (providers.<name>.models) */
+.pv-model-box{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.pv-model-box select{flex:1 1 230px;min-width:0;max-width:100%}
+.pv-model-box input{flex:1 1 200px;min-width:0}
+.pv-model-note{flex-basis:100%;margin:0;font-size:12px;color:var(--ink-dim)}
+.pv-model-note:empty{display:none}
+.pv-model-bad{margin:6px 0 0;font-size:12px;color:var(--red)}
+/* Info tab footer: webui.footer_links */
+.info-foot{display:flex;flex-wrap:wrap;gap:16px 44px;padding:16px 2px 6px;margin-top:2px;border-top:1px solid var(--line)}
+.info-foot ul{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px 20px}
+.info-foot a{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+.info-foot .if-bad{flex-basis:100%;margin:0;color:var(--red)}
+@media(prefers-reduced-motion:reduce){#liquid-bg{transition:none} .q-caret{animation:none}}
 /* ---- /design system ---- */
 </style>
 </head>
 <body>
+<!-- The liquid background (liqInit). Decorative: hidden from assistive tech, never takes a click. -->
+<canvas id="liquid-bg" aria-hidden="true"></canvas>
 <!-- Icon sprite (Lucide, ISC licence): <svg class="i"><use href="#i-name"/></svg>. The symbols
      carry geometry only; svg.i sets the stroke, so an icon takes the colour of its text. -->
 <svg class="sprite" aria-hidden="true" focusable="false">
@@ -1565,6 +1741,9 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
       <label class="q-tool q-preset-tool"><span>Query preset</span>
         <select id="q-preset" title="Live named bundles from :8051/schema. Automatic may self-apply a matching preset; Base config suppresses that routing."><option value="">Automatic</option><option value="__base__">Base config · no auto preset</option><option disabled>Loading live presets…</option></select>
       </label>
+      <label class="q-tool q-profile-tool"><span>Profile</span>
+        <select id="q-profile" title="A named execution profile from :8051/schema: it fills the request fields you leave unset (retrieval keys, and the citation audit when an answer is generated). Sent with Ask, Search, Compare and the graph's answer; remembered per vault in this browser."><option value="">Config default</option></select>
+      </label>
       <label class="q-tool q-history-tool"><span>Recent queries</span>
         <select id="q-history" title="Last 20 queries from this browser — picking one restores the question and its settings."><option value="">Choose from history…</option></select>
       </label>
@@ -1748,6 +1927,23 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
       <label class="chk" title="Show inline explainers under every Ingest / Query section"><input type="checkbox" id="set-descs">description mode</label>
       <button class="btn" id="token-forget" title="Remove the API token this browser kept after the server asked for it (RAG_API_TOKEN). The next refused request asks again.">forget token</button>
     </div>
+    <label class="f" style="margin-top:14px">Answers</label>
+    <div class="row" style="margin-top:6px">
+      <label class="chk" title="On: Ask streams the answer from /query/stream as it is written, then shows the final cited answer, and a comparison with generated answers streams each branch into its own column from /compare/stream. Off: Ask waits for /query and Compare for /compare."><input type="checkbox" id="set-live">Live output</label>
+      <span class="hint" style="margin:0">a query API without the stream routes answers through <span class="mono">/query</span> (typed out) and <span class="mono">/compare</span></span>
+    </div>
+    <label class="f" style="margin-top:14px">Liquid background</label>
+    <div class="row" style="margin-top:6px">
+      <label class="chk" title="Hold the background on one still frame"><input type="checkbox" id="liq-paused">pause motion</label>
+      <button class="btn" id="liq-reset" title="Back to the default speed, circulation, intensity and softness">reset background</button>
+    </div>
+    <div class="liq-grid" role="group" aria-label="Liquid background">
+      <label class="liq-sl"><span>Speed <output id="liq-speed-out" for="liq-speed"></output></span><input type="range" class="liq-range" id="liq-speed" min="0" max="100" step="1"></label>
+      <label class="liq-sl"><span>Circulation <output id="liq-circulation-out" for="liq-circulation"></output></span><input type="range" class="liq-range" id="liq-circulation" min="0" max="100" step="1"></label>
+      <label class="liq-sl"><span>Intensity <output id="liq-intensity-out" for="liq-intensity"></output></span><input type="range" class="liq-range" id="liq-intensity" min="0" max="100" step="1"></label>
+      <label class="liq-sl"><span>Softness <output id="liq-softness-out" for="liq-softness"></output></span><input type="range" class="liq-range" id="liq-softness" min="0" max="100" step="1"></label>
+    </div>
+    <p class="hint" id="liq-note" role="status" style="margin:8px 0 0"></p>
     <label class="f" style="margin-top:14px">Fonts <span class="hint" style="margin:0;display:inline;text-transform:none;letter-spacing:0">(browser-local; apply over any theme — "custom…" takes any installed font's name)</span></label>
     <div class="row" style="margin-top:6px">
       <select id="font-disp" title="Headings / display font (the wordmark, panel titles)"></select>
@@ -2340,6 +2536,8 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
     </table>
     <p class="hint" style="margin-top:12px">To see what the vault holds before searching, <code>GET /outline</code> lists the primary sources by domain and course, and <code>GET /outline/{source}</code> gives one source's chapters with page ranges. The MCP server exposes it as <code>noetrix_outline</code>. Agents that call the API follow <code>SKILL_NAVIGATOR.md</code>: it turns a question into the right calls and reads the evidence into a cited answer.</p>
   </div>
+  <!-- webui.footer_links from config.yaml (GET /api/settings "footer"), filled by renderInfoFooter() -->
+  <footer class="info-foot" id="info-foot" aria-label="Project links" hidden></footer>
 </section>
 </div>
 <div id="toast"></div>
@@ -2376,8 +2574,9 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
                        system" block at the end of the stylesheet. */
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const state={ragApi:"http://127.0.0.1:8051",jsonls:[],docsOffset:0,docsQuery:{},selDocs:new Set(),job:null,jobOffset:0,timers:{},
-  queryCatalog:{presets:[],providers:[],schemaError:"",providersError:""},
-  compareSelected:{preset:new Set(),reranker:new Set(),provider:new Set()},
+  queryCatalog:{presets:[],providers:[],profiles:null,compareOptions:null,schemaError:"",providersError:"",optionsError:""},
+  compareSelected:{preset:new Set(),reranker:new Set(),provider:new Set(),model:new Set(),profile:new Set()},
+  qProfile:"",qProfilePending:false,qpWarned:"",catalogSeq:0,catalogRetries:0,catalogRetryTimer:0,cmpAudit:"",
   queryProviderActive:null,queryBusy:false,lastGraph:null,canvasFolders:null};
 const fmt=n=>typeof n==="number"?n.toLocaleString("en-US"):n;
 const gb=b=>b>1<<30?(b/(1<<30)).toFixed(2)+" GB":(b/(1<<20)).toFixed(1)+" MB";
@@ -2623,6 +2822,7 @@ $("#nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)
   if(b.dataset.tab==="info")dgLoad();
   if(b.dataset.tab==="ocr")osOpen();
   if(b.dataset.tab==="graph")gxOpen();
+  if(b.dataset.tab==="query")maybeLoadCompareCatalog();   // the toolbar's Preset and Profile lists
 });
 /* Show a top-level tab by name; false when no such tab exists. */
 function navTo(tab){
@@ -3456,7 +3656,198 @@ function renderQueryPresetOptions(){
     `<option value="__base__">Base config · no auto preset</option>${live}${failed}`;
   if([...sel.options].some(o=>o.value===cur))sel.value=cur;
 }
+/* qp:pure-begin  (no DOM in this block: tests/test_console_profile_markup.py runs it under node) */
+/* The Query tab's Profile (0.34): a named execution profile from GET /schema `profiles` (a map of
+   name → the request fields it fills), sent as `profile` with Ask, Search, Compare and the
+   graph's /answer. The query API fills only the fields a request leaves unset, so the knobs set
+   on this tab still win. The choice is remembered per vault in this browser, under the key the
+   query history uses (the normalised vault path, so two vaults with the same folder name never
+   share it). A remembered name the server does not list (a rollback, a config without it) is not
+   sent, or every request would fail on it: the config default answers, the name stays listed as
+   "not offered" and remembered, and the page says so; it is sent again once the server lists it. */
+function qpKey(vaultKey){return vaultKey?"ledger-qprofile:"+vaultKey:null}
+/* `store` is the browser's storage (getItem / setItem / removeItem); a call may throw (storage
+   blocked or full), which the caller reports */
+function qpRecall(store,vaultKey){const k=qpKey(vaultKey);return k?(store.getItem(k)||""):""}
+function qpRemember(store,vaultKey,name){
+  const k=qpKey(vaultKey);if(!k)return false;  // the vault is not known yet
+  if(name)store.setItem(k,name);else store.removeItem(k);
+  return true;
+}
+function qpSummary(fields){
+  if(!fields||typeof fields!=="object")return "";
+  return Object.entries(fields).map(([k,v])=>`${k} ${Array.isArray(v)?v.join(" + "):v}`).join(" · ");
+}
+/* `profiles` is null until /schema answers (or when it failed), {} when it offers none; `failed`
+   is /schema's error, said in a disabled entry while no list is known */
+function qpOptions(profiles,current,failed){
+  const loaded=!!profiles&&typeof profiles==="object"&&!Array.isArray(profiles);
+  const names=loaded?Object.keys(profiles):[];
+  const opts=[{value:"",label:"Config default",title:"No profile: the query API's config decides"}]
+    .concat(names.map(n=>({value:n,label:n,title:qpSummary(profiles[n])})));
+  if(current&&!names.includes(current))opts.push(loaded
+    ?{value:current,label:`${current} · not offered by this query API`,missing:true,disabled:true,
+      title:"Remembered for this vault, but GET /schema does not list it: Config default answers until the query API offers it again"}
+    :{value:current,label:current,title:"Remembered for this vault; the profile list has not loaded"});
+  if(!loaded&&failed)opts.push({value:"__qp_unavailable__",label:"Profile list unavailable",unavailable:true,
+    disabled:true,title:`${failed}: retried while the Query tab is open`});
+  return opts;
+}
+/* the profile a request sends: the remembered one, unless the list is known and lacks it */
+function qpEffective(profiles,current){
+  const loaded=!!profiles&&typeof profiles==="object"&&!Array.isArray(profiles);
+  return current&&loaded&&!Object.prototype.hasOwnProperty.call(profiles,current)?"":(current||"");
+}
+/* A Compare tree's audit_mode. CompareIn carries one audit for every branch's answer, and a
+   branch's profile fills its retrieval only, so a generated tree sends the selected profile's
+   audit_mode as GET /schema lists it. A Profiles tree names a profile per branch, so it sends none
+   and the page says so (qpTreeAuditNote). */
+function qpTreeAudit(profiles,current,dim,mode){
+  if(mode!=="query"||dim==="profile")return "";
+  const name=qpEffective(profiles,current),fields=name&&profiles?profiles[name]:null;
+  return fields&&typeof fields==="object"&&typeof fields.audit_mode==="string"?fields.audit_mode:"";
+}
+function qpTreeAuditNote(dim,mode,audit,profile){
+  if(mode!=="query")return "";
+  if(dim==="profile")return "Profiles tree: each branch's profile sets its retrieval only. Every answer gets the query API's configured citation audit, not its profile's audit_mode.";
+  return audit?`Citation audit ${audit} for every branch's answer, from profile ${profile}.`:"";
+}
+/* A failed catalog load (often :8051 restarting) is retried while the Query tab is open: after 5 s,
+   doubling to a minute, QP_RETRY_MAX times in all; null means stop (Reload choices still works). */
+const QP_RETRY_MAX=8;
+function qpRetryDelay(attempt){return attempt<QP_RETRY_MAX?Math.min(60000,5000*2**attempt):null}
+/* the profile a response says it applied: {name, applied} (serve_api), or a bare name */
+function qpEchoName(rt){const p=rt&&rt.profile;return typeof p==="string"?p:(p&&typeof p.name==="string"?p.name:"")}
+/* qp:pure-end */
+function qpRender(){
+  const sel=$("#q-profile"),cur=state.qProfile,eff=qpEffective(state.queryCatalog.profiles,cur);
+  sel.innerHTML=qpOptions(state.queryCatalog.profiles,cur,state.queryCatalog.schemaError).map(o=>
+    `<option value="${esc(o.value)}" title="${esc(o.title)}"${o.disabled?" disabled":""}>${esc(o.label)}</option>`).join("");
+  sel.value=eff;
+  if(cur&&eff!==cur&&state.qpWarned!==`${state.vaultKey}|${cur}`){   // once per vault and name
+    state.qpWarned=`${state.vaultKey}|${cur}`;
+    toast(`Profile "${cur}", remembered for this vault, is not offered by the query API: Config default answers until it is`,1);
+  }
+}
+/* The active vault is known (loadActiveVault): its remembered profile becomes the tab's, or, when
+   one was picked before the vault was known, that pick is remembered for it. */
+function qpRestore(){
+  if(!state.vaultKey)return;
+  try{
+    if(state.qProfilePending){qpRemember(localStorage,state.vaultKey,state.qProfile);state.qProfilePending=false}
+    else state.qProfile=qpRecall(localStorage,state.vaultKey);
+  }catch(e){toast(`Profile: this browser's storage failed (${e.message}); the vault's profile is not remembered`,1)}
+  qpRender();
+}
+$("#q-profile").onchange=e=>{
+  state.qProfile=e.target.value;
+  try{if(!qpRemember(localStorage,state.vaultKey,state.qProfile))state.qProfilePending=true}  // vault not known yet
+  catch(err){toast(`Profile: this browser's storage failed (${err.message}); the choice applies but is not remembered`,1)}
+  qpRender();                            // a "not offered" entry goes once something else is picked
+};
+/* cmp:pure-begin  (no DOM in this block: tests/test_console_compare_markup.py runs it under node) */
+/* The Compare menu: the three built-in dimensions always; Profiles and Models only when this
+   query API's GET /compare/options lists them (an older one does not, and they are then not
+   offered rather than failing). */
+const CMP_DIMS=[["preset","Presets"],["profile","Profiles"],["reranker","Rerankers"],
+  ["provider","LM backends"],["model","Models"]];
+function cmpDims(options){
+  const d=(options&&options.dimensions)||{};
+  return CMP_DIMS.filter(([k])=>(k!=="profile"&&k!=="model")||!!(d[k]&&Array.isArray(d[k].branches)));
+}
+/* /compare/options branches as Compare choices. A model branch posts {provider, model} (contract
+   2.5) and stays listed when unavailable, disabled, with the server's reason; a profile branch
+   posts {profile}. The server's ids are kept: they are made to be posted as they are. */
+function cmpOptionChoices(options,dim){
+  const d=((options&&options.dimensions)||{})[dim];
+  if(!d||!Array.isArray(d.branches))return [];
+  return d.branches.filter(b=>b&&typeof b==="object").map(b=>{
+    if(dim==="profile"){
+      const name=String(b.profile||"");
+      return {key:String(b.id||name),id:String(b.id||name),label:name||String(b.label||b.id),
+        detail:"",description:d.purpose||"",patch:{profile:name}};
+    }
+    const off=b.available===false,label=String(b.label||b.model||b.id);
+    const reason=String(b.unavailable_reason||"unavailable");
+    return {key:String(b.id),id:String(b.id),label,model:b.model||null,
+      detail:off?reason:(b.note||b.model||""),
+      description:off?`${label} is unavailable: ${reason}`:[b.model,b.note].filter(Boolean).join(" · "),
+      disabled:off,patch:{provider:b.provider,model:b.model}};
+  });
+}
+/* List prices in USD per 1M input / output tokens, for a generated branch's "est." cost.
+   Source: the Claude API reference's model table (cached 2026-11-03). Haiku 5.5's rate holds for
+   prompts up to 100K tokens; a longer prompt is priced at `over` (the whole request). Update the
+   table when list prices change; a model that is not in it shows no estimate. */
+const CMP_PRICES={
+  "claude-haiku-5-5":{in:0.10,out:0.50,over:{tokens:100000,in:0.50,out:2.50}},
+  "claude-sonnet-5-5":{in:2,out:10},
+  "claude-opus-5-5":{in:4,out:20},
+  "claude-fable-5-2":{in:8,out:40},
+};
+function cmpEstCost(model,usage){
+  const p=CMP_PRICES[String(model||"").trim()],u=usage||{};
+  const tin=u.input_tokens,tout=u.output_tokens;
+  if(!p||typeof tin!=="number"||typeof tout!=="number")return null;
+  const r=p.over&&tin>p.over.tokens?p.over:p;
+  return {usd:(tin*r.in+tout*r.out)/1e6,rate:{in:r.in,out:r.out}};
+}
+function cmpUsd(x){
+  if(x>0&&x<0.0001)return "< $0.0001";
+  return "$"+(x>=1?x.toFixed(2):x>=0.01?x.toFixed(3):x.toFixed(4));
+}
+/* The ordered evidence ids every branch that retrieved shares, or null when they differ. A model
+   or backend tree retrieves once, so its branches show one evidence list instead of N copies.
+   A branch that retrieved nothing (a relevance gate that abstained, a filter that matched no
+   chunk) has different evidence, not a share of the others'. */
+function cmpSharedIds(branches){
+  const got=(branches||[]).filter(b=>b&&!b.retrieval_error);
+  if(got.length<2||got.some(b=>!Array.isArray(b.sources)||!b.sources.length))return null;
+  const ids=got.map(b=>b.sources.map(s=>String(s.id||"")));
+  return ids.every(x=>x.length===ids[0].length&&x.every((v,i)=>v===ids[0][i]))?ids[0]:null;
+}
+/* POST /compare/stream (contract 2.5): one event applied to the live columns' state. Returns the
+   branch id it changed, "done" / "error" for the terminal events, or null (a ping, an unknown
+   event or branch, an empty delta). A payload that is not JSON throws: the stream is broken.
+   The server runs every branch's retrieval, one after another, before any branch generates, so
+   generation starts at the last branch_retrieval (genT0). A branch's first token is timed from
+   there, the origin its generation.ms ("Generation") has too; t0, the Run press, stays the
+   clock's start. */
+const CMP_EVENTS=["branch_retrieval","branch_delta","branch_done","done","error"];
+function cmpLiveState(branches,t0){
+  return {t0,genT0:null,generating:false,order:branches.map(b=>b.id),final:null,failure:null,done:false,raf:0,tick:0,
+    cols:Object.fromEntries(branches.map(b=>[b.id,{id:b.id,label:b.label||b.id,model:b.model||null,
+      text:"",ttft:null,last:null,sources:null,retrieval:null,row:null,doneAt:null,painted:-1,settled:false}]))};
+}
+function cmpStreamStep(live,ev,raw,now){
+  if(!CMP_EVENTS.includes(ev))return null;
+  const p=JSON.parse(raw);
+  if(ev==="done"){live.final=p;return "done"}
+  if(ev==="error"){live.failure=p||{};return "error"}
+  const c=p&&Object.prototype.hasOwnProperty.call(live.cols,p.branch)?live.cols[p.branch]:null;
+  if(!c)return null;
+  if(ev==="branch_retrieval"){
+    c.sources=Array.isArray(p.sources)?p.sources:[];c.retrieval=p.retrieval||{};
+    if(!live.generating)live.genT0=now;
+  }else if(ev==="branch_delta"){
+    if(typeof p.text!=="string"||!p.text)return null;
+    live.generating=true;
+    if(c.ttft==null)c.ttft=now-(live.genT0??live.t0);
+    c.last=now;c.text+=p.text;
+  }else{c.row=p.row&&typeof p.row==="object"?p.row:{};c.doneAt=now}
+  return c.id;
+}
+/* a live column is "at the end" within this many pixels: following resumes from there */
+const CMP_FOLLOW_SLACK=24;
+function cmpAtEnd(scrollHeight,scrollTop,clientHeight){return scrollHeight-scrollTop-clientHeight<=CMP_FOLLOW_SLACK}
+/* what /compare/options says it left out of the Models dimension (a models: entry it could not use) */
+function cmpModelProblems(options){
+  const d=((options&&options.dimensions)||{}).model;
+  return d&&Array.isArray(d.problems)?d.problems.filter(x=>typeof x==="string"&&x):[];
+}
+/* cmp:pure-end */
 function compareCandidates(dim){
+  if(dim==="model"||dim==="profile")return cmpOptionChoices(state.queryCatalog.compareOptions,dim);
   if(dim==="preset"){
     const named=state.queryCatalog.presets.map((p,i)=>{
       const bits=Object.entries(p.settings||{}).slice(0,3).map(([k,v])=>`${k}=${v}`);
@@ -3504,7 +3895,7 @@ function compareCap(){
 }
 function renderCompareChoices(){
   const dim=$("#q-compare-dim").value,mode=$("#q-compare-mode");
-  if(dim==="provider"){mode.value="query";mode.disabled=true}else mode.disabled=false;
+  if(dim==="provider"||dim==="model"){mode.value="query";mode.disabled=true}else mode.disabled=false;
   const choices=compareCandidates(dim),selected=state.compareSelected[dim];
   const valid=new Set(choices.map(c=>c.key));
   [...selected].forEach(k=>{if(!valid.has(k))selected.delete(k)});
@@ -3516,13 +3907,18 @@ function renderCompareChoices(){
     selected.clear();keep.forEach(k=>selected.add(k));
   }
   const box=$("#q-compare-choices");
-  box.innerHTML=choices.length?choices.map((c,i)=>`
+  const problems=dim==="model"?cmpModelProblems(state.queryCatalog.compareOptions):[];
+  box.innerHTML=(choices.length?choices.map((c,i)=>`
     <label class="qcmp-choice" title="${esc(c.description||c.detail||"")}">
       <input type="checkbox" data-choice="${i}" ${selected.has(c.key)?"checked":""} ${c.disabled?"disabled":""}>
       <span>${esc(c.label)}</span>${c.detail?`<small>${esc(c.detail)}</small>`:""}
     </label>`).join(""):`<span class="empty">${
-      dim==="provider"?"No available provider choices were returned by /providers.":"No comparison choices are available."
-    }</span>`;
+      dim==="provider"?"No available provider choices were returned by /providers."
+      :dim==="model"?(problems.length?"No usable models: /compare/options left every models: entry out (why below)."
+        :"/compare/options lists no models: give a providers: entry a models: list.")
+      :dim==="profile"?"/compare/options lists no profiles."
+      :"No comparison choices are available."
+    }</span>`)+(problems.length?`<p class="qcmp-problems">Left out of Models: ${problems.map(esc).join(" · ")}</p>`:"");
   $$(`#q-compare-choices input[data-choice]`).forEach(input=>input.onchange=()=>{
     const choice=choices[+input.dataset.choice];if(!choice)return;
     if(input.checked&&selected.size>=compareCap()){
@@ -3533,13 +3929,43 @@ function renderCompareChoices(){
     input.checked?selected.add(choice.key):selected.delete(choice.key);
   });
 }
+/* GET /compare/options, for the Models and Profiles choices. null = a query API from before the
+   route (404): those choices are then not offered. Any other failure is reported like the other
+   catalogs, never treated as "no options". */
+async function fetchCompareOptions(){
+  let r;
+  try{r=await authFetch(state.ragApi+"/compare/options")}
+  catch(e){throw new Error(`/compare/options: could not reach ${state.ragApi} (${e.message})`)}
+  if(r.status===404)return null;
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(`/compare/options: ${apiDetail(j.detail||j.error)||`HTTP ${r.status}`}`);
+  if(!j.dimensions||typeof j.dimensions!=="object"||Array.isArray(j.dimensions))
+    throw new Error("/compare/options did not return a dimensions object");
+  return j;
+}
+function renderCompareDims(){
+  const sel=$("#q-compare-dim"),cur=sel.value;
+  sel.innerHTML=cmpDims(state.queryCatalog.compareOptions)
+    .map(([k,label])=>`<option value="${k}">${label}</option>`).join("");
+  sel.value=[...sel.options].some(o=>o.value===cur)?cur:"preset";
+}
 async function loadQueryCatalogs(){
-  const msg=$("#q-catalog-msg");
+  const msg=$("#q-catalog-msg"),seq=++state.catalogSeq;
   msg.classList.remove("bad");msg.textContent="Loading live presets and providers from :8051…";
-  const [schemaResult,providersResult]=await Promise.allSettled([
-    ragCall("/schema"),ragCall("/providers")
+  const [schemaResult,providersResult,optionsResult]=await Promise.allSettled([
+    ragCall("/schema"),ragCall("/providers"),fetchCompareOptions()
   ]);
+  if(seq!==state.catalogSeq)return;                 // a newer load or a refresh owns the result
+  if(optionsResult.status==="fulfilled"){
+    state.queryCatalog.compareOptions=optionsResult.value;
+    state.queryCatalog.optionsError="";
+  }else{
+    state.queryCatalog.compareOptions=null;
+    state.queryCatalog.optionsError=optionsResult.reason.message;
+  }
   if(schemaResult.status==="fulfilled"){
+    const profiles=schemaResult.value.profiles;   // absent on a query API older than profiles: none offered
+    state.queryCatalog.profiles=profiles&&typeof profiles==="object"&&!Array.isArray(profiles)?profiles:{};
     const presets=schemaResult.value.presets;
     if(!presets||typeof presets!=="object"||Array.isArray(presets)){
       state.queryCatalog.presets=[];
@@ -3550,6 +3976,7 @@ async function loadQueryCatalogs(){
     }
   }else{
     state.queryCatalog.presets=[];
+    state.queryCatalog.profiles=null;
     state.queryCatalog.schemaError=schemaResult.reason.message;
   }
   if(providersResult.status==="fulfilled"){
@@ -3567,16 +3994,24 @@ async function loadQueryCatalogs(){
     state.queryProviderActive=null;
     state.queryCatalog.providersError=providersResult.reason.message;
   }
-  renderQueryPresetOptions();renderCompareChoices();
-  const errors=[state.queryCatalog.schemaError,state.queryCatalog.providersError].filter(Boolean);
+  renderQueryPresetOptions();qpRender();renderCompareDims();renderCompareChoices();
+  const errors=[state.queryCatalog.schemaError,state.queryCatalog.providersError,
+    state.queryCatalog.optionsError].filter(Boolean);
   if(errors.length){
+    const wait=catalogRetryLater();
     msg.classList.add("bad");
-    msg.textContent=`Live choice discovery failed: ${errors.join(" · ")}. Reload choices after :8051 is ready.`;
+    msg.textContent=`Live choice discovery failed: ${errors.join(" · ")}. `+(wait!=null
+      ?`Retrying in ${Math.round(wait/1000)} s while the Query tab is open; Reload choices retries now.`
+      :"Reload choices once :8051 is ready.");
   }else{
+    state.catalogsLoaded=true;state.catalogRetries=0;clearTimeout(state.catalogRetryTimer);
     const ready=state.queryCatalog.providers.filter(p=>p.available!==undefined?p.available:
       (!p.api_key_env||p.key_optional||(p.key_present&&p.key_compatible!==false))).length;
+    const models=cmpOptionChoices(state.queryCatalog.compareOptions,"model");
     msg.classList.remove("bad");
-    msg.textContent=`Live choices loaded · ${state.queryCatalog.presets.length} preset(s) · ${ready}/${state.queryCatalog.providers.length} configured provider credential(s) compatible`;
+    msg.textContent=`Live choices loaded · ${state.queryCatalog.presets.length} preset(s) · ${Object.keys(state.queryCatalog.profiles||{}).length} profile(s) · ${ready}/${state.queryCatalog.providers.length} configured provider credential(s) compatible`+
+      (cmpDims(state.queryCatalog.compareOptions).some(([k])=>k==="model")
+        ?` · ${models.filter(m=>!m.disabled).length}/${models.length} model(s) available`:"");
   }
 }
 function setTriState(body,id,key){
@@ -3588,6 +4023,7 @@ function buildQueryBody(q,retrieveOnly){
   const preset=$("#q-preset").value;
   if(preset==="__base__")body.auto_preset=false;
   else if(preset)body.preset=preset;
+  const profile=qpEffective(state.queryCatalog.profiles,state.qProfile);if(profile)body.profile=profile;
   setTriState(body,"#q-hyde","hyde");
   setTriState(body,"#q-hype","hype");
   setTriState(body,"#q-omni","omnisearch");
@@ -3607,13 +4043,15 @@ function setQueryBusy(on,message){
   ["#q-ask","#q-search","#q-compare-run"].forEach(id=>$(id).disabled=on);
 }
 /* Render the answer body as raw text or (Preview) markdown + LaTeX. Degrades
-   to raw text if the marked/KaTeX CDNs didn't load (offline). */
-function renderAnswerBody(el,text){
+   to raw text if the marked/KaTeX CDNs didn't load (offline). `live` = text still
+   arriving: no KaTeX pass, since a half-arrived $…$ would flash as an error; the
+   final render typesets it. */
+function renderAnswerBody(el,text,live){
   const preview=(localStorage.getItem("answer-mode")||"raw")==="preview" && !!window.marked;
   el.classList.toggle("md",preview);
   if(preview){
     el.innerHTML=marked.parse(text||"");
-    if(window.renderMathInElement){try{renderMathInElement(el,{delimiters:[
+    if(!live&&window.renderMathInElement){try{renderMathInElement(el,{delimiters:[
       {left:"$$",right:"$$",display:true},{left:"\\[",right:"\\]",display:true},
       {left:"$",right:"$",display:false},{left:"\\(",right:"\\)",display:false}],
       throwOnError:false});}catch(e){}}
@@ -3668,17 +4106,27 @@ function renderResult(){
       ${s.text?`<div class="txt" data-i="${i}"></div>`:""}</div>`).join("");
   const confCls={HIGH:"done",MEDIUM:"run",LOW:"failed",UNKNOWN:"failed",ERROR:"failed",RETRIEVE_ONLY:"live"}[r.confidence]||"";
   const preview=(localStorage.getItem("answer-mode")||"raw")==="preview";
-  const bar=(r.answer||rows.length)?`<div class="row" style="gap:8px;margin-bottom:10px">
-      ${r.answer?`<button class="btn" id="q-copy" title="Copy the answer + sources as markdown">${icon("copy")}Copy</button>
+  /* r.live: an answer still arriving (livePaint fills it). r.stream: how a finished answer
+     arrived, or {mode:"error"} for a stream that failed after retrieval. */
+  const live=r.live||null,failed=r.stream&&r.stream.mode==="error"?r.stream:null;
+  const done=!!r.answer&&!live&&!failed;
+  const bar=(r.answer||live||rows.length)?`<div class="row" style="gap:8px;margin-bottom:10px">
+      ${done?`<button class="btn" id="q-copy" title="Copy the answer + sources as markdown">${icon("copy")}Copy</button>
       <button class="btn" id="q-dl" title="Download the answer + sources as a .md file">${icon("download")}.md</button>`:""}
       <span style="flex:1"></span>
       <label class="chk" title="Render the answer AND the source chunks as markdown + LaTeX + code, vs raw text"><input type="checkbox" id="q-preview" ${preview?"checked":""}>Preview (md + LaTeX)</label>
     </div>`:"";
-  $("#q-out").innerHTML=(r.answer?`<div class="panel" style="margin-bottom:12px">${bar}<div class="answer" id="q-answer"></div>
-      <div class="hint" style="margin-top:10px">confidence: <span class="pill ${confCls}">${esc(r.confidence||"?")}</span>${r.echo?` · ${esc(r.echo)}`:""}</div></div>`:bar)+
+  const conf=live?`<span class="pill run">${live.replay?"typing out":"streaming"}</span>`
+    :`<span class="pill ${confCls}">${esc(r.confidence||"?")}</span>`;
+  const failBox=failed?`<div class="q-live-err" role="alert">${icon("triangle-alert")}<b>Generation failed${
+      failed.status!=null?` · status ${esc(failed.status)}`:""}</b> · ${esc(failed.error)}${
+      r.answer?`<span class="hint" style="display:block;margin:4px 0 0">The text below is what arrived before the failure.</span>`:""}</div>`:"";
+  $("#q-out").innerHTML=failBox+(r.answer||live?`<div class="panel" style="margin-bottom:12px">${bar}<div class="answer${live?" live":""}" id="q-answer"${live?' aria-busy="true"':""}></div>
+      ${live?`<div class="q-meter" id="q-live-meter"></div>`:""}
+      <div class="hint" style="margin-top:10px">confidence: ${conf}${r.echo?` · ${esc(r.echo)}`:""}${streamLine(r.stream)}</div></div>`:bar)+
     (srcs?`<h3 style="margin:6px 0">Sources</h3>${srcs}`:`<div class="empty">No sources returned.</div>`);
-  if(r.answer){
-    renderAnswerBody($("#q-answer"),r.answer);
+  if(r.answer&&!live)renderAnswerBody($("#q-answer"),r.answer);
+  if(done){
     $("#q-copy").onclick=()=>navigator.clipboard.writeText(resultToMarkdown(r))
       .then(()=>toast("Answer + sources copied as markdown")).catch(()=>toast("Clipboard blocked",1));
     $("#q-dl").onclick=()=>{const blob=new Blob([resultToMarkdown(r)],{type:"text/markdown;charset=utf-8"});
@@ -3688,13 +4136,21 @@ function renderResult(){
   renderSourceBodies();
   const pv=$("#q-preview");
   if(pv)pv.onchange=e=>{localStorage.setItem("answer-mode",e.target.checked?"preview":"raw");
-    if(r.answer)renderAnswerBody($("#q-answer"),r.answer);
+    if(live)livePaint(live);else if(r.answer)renderAnswerBody($("#q-answer"),r.answer);
     renderSourceBodies();};
+}
+/* the finished answer's one-line account of how it arrived */
+function streamLine(s){
+  if(!s||s.mode==="error")return "";
+  if(s.mode==="replay")return ` · <span title="${esc(s.why)}">typed out from /query: ${esc(s.why)}</span> · ${liveSecs(s.total)}`;
+  if(!s.streamed)return ` · sent in one piece (this backend does not stream) · ${liveSecs(s.total)}`;
+  return ` · live · first token ${liveSecs(s.ttft)}${s.tps?` · ${s.exact?"":"≈ "}${Math.round(s.tps)} tok/s`:""} · ${liveSecs(s.total)}`;
 }
 
 function comparisonProvenance(branch){
   const req=branch.request||{},rt=branch.retrieval||{},gen=branch.generation||{};
   const requested=[];
+  if(req.profile)requested.push(`profile ${req.profile}`);
   if(req.preset)requested.push(`preset ${req.preset}`);
   else if(req.auto_preset===false)requested.push("base config · auto preset off");
   else requested.push("automatic preset");
@@ -3705,6 +4161,7 @@ function comparisonProvenance(branch){
     if(Object.prototype.hasOwnProperty.call(req,k))requested.push(`${k} ${req[k]?"on":"off"}`);
   });
   const effective=[];
+  if(qpEchoName(rt))effective.push(`profile ${qpEchoName(rt)}`);
   if(rt.preset)effective.push(`preset ${rt.preset}`);
   effective.push(`rerank ${rt.rerank_mode||req.rerank||"config default"}`);
   if(rt.reranker_model)effective.push(rt.reranker_model);
@@ -3718,15 +4175,79 @@ function comparisonProvenance(branch){
     `<div class="qcmp-prov">ran · ${effective.map(esc).join(" · ")}</div>`+
     (generation?`<div class="qcmp-prov">${esc(generation)}</div>`:"");
 }
+/* ---------- Compare: reading a generated tree (0.34) ----------
+   Per branch: the model, the server's time for its LLM call (generation.ms), the first token when
+   it streamed (measured here), tokens in / out (generation.usage) and an est. cost from
+   CMP_PRICES. A number the server did not send is shown as "—", never guessed. */
+const CMP_CONF_CLS={HIGH:"done",MEDIUM:"run",LOW:"failed",UNKNOWN:"failed",ERROR:"failed",RETRIEVE_ONLY:"live"};
+/* both count from the start of generation (after every branch's retrieval), so they compare */
+const CMP_GEN_TITLE="generation.ms: the server's time for this branch's LLM call, from the start of generation";
+const CMP_TTFT_TITLE="from the start of generation (the last branch's retrieval) to this branch's first text, measured in this browser";
+const cmpTok=n=>typeof n==="number"?n.toLocaleString("en-US"):"—";
+function cmpCostTitle(c){
+  return `est. = input tokens × $${c.rate.in.toFixed(2)} + output tokens × $${c.rate.out.toFixed(2)} per 1M (list prices in this page's table; not a bill)`;
+}
+function cmpGenChips(b,stat){
+  const g=b.generation||{},u=g.usage||{},bits=[];
+  if(typeof g.ms==="number")bits.push(`<span class="qcmp-chip" title="${CMP_GEN_TITLE}">generation <b>${esc(liveSecs(g.ms))}</b></span>`);
+  if(stat&&stat.ttft!=null)bits.push(`<span class="qcmp-chip" title="${CMP_TTFT_TITLE}">first token <b>${esc(liveSecs(stat.ttft))}</b></span>`);
+  if(typeof u.input_tokens==="number"||typeof u.output_tokens==="number")
+    bits.push(`<span class="qcmp-chip" title="generation.usage: input / output tokens">${cmpTok(u.input_tokens)} in · ${cmpTok(u.output_tokens)} out</span>`);
+  const c=cmpEstCost(g.model,u);
+  if(c)bits.push(`<span class="qcmp-chip" title="${esc(cmpCostTitle(c))}">est. <b>${esc(cmpUsd(c.usd))}</b></span>`);
+  return bits.length?`<div class="qcmp-chips">${bits.join("")}</div>`:"";
+}
+/* the tree at a glance: one row per generated branch, so the trade-off reads before the answers */
+function cmpGlance(data,branches,stats){
+  const hasTtft=branches.some(b=>stats&&stats[b.id]&&stats[b.id].ttft!=null);
+  let sum=0,priced=0;
+  const rows=branches.map(b=>{
+    const g=b.generation||{},u=g.usage||{},c=cmpEstCost(g.model,u),st=(stats||{})[b.id];
+    if(c){sum+=c.usd;priced++}
+    return `<tr><th scope="row">${esc(b.label||b.id)}</th><td class="mono">${esc(g.model||(b.request||{}).model||"—")}</td>
+      <td><span class="pill ${CMP_CONF_CLS[b.confidence]||""}">${esc(b.confidence||"?")}</span></td>
+      <td class="n">${typeof g.ms==="number"?esc(liveSecs(g.ms)):"—"}</td>
+      ${hasTtft?`<td class="n">${st&&st.ttft!=null?esc(liveSecs(st.ttft)):"—"}</td>`:""}
+      <td class="n">${cmpTok(u.input_tokens)} / ${cmpTok(u.output_tokens)}</td>
+      <td class="n">${c?`<span title="${esc(cmpCostTitle(c))}">${esc(cmpUsd(c.usd))}</span>`:"—"}</td></tr>`;
+  }).join("");
+  const foot=[typeof data.ms==="number"?`whole tree ${liveSecs(data.ms)}`:"",
+    priced?`est. ${cmpUsd(sum)} for ${priced===branches.length?"all branches":`${priced} of ${branches.length} branches`} (list prices × tokens; not a bill)`:""]
+    .filter(Boolean).join(" · ");
+  return `<div class="qcmp-glance-wrap"><table class="qcmp-glance" aria-label="Branches at a glance">
+    <thead><tr><th scope="col">Branch</th><th scope="col">Model</th><th scope="col">Confidence</th><th scope="col" class="n" title="${CMP_GEN_TITLE}">Generation</th>${
+      hasTtft?`<th scope="col" class="n" title="${CMP_TTFT_TITLE}">First token</th>`:""}<th scope="col" class="n">Tokens in / out</th><th scope="col" class="n">Est. cost</th></tr></thead>
+    <tbody>${rows}</tbody>${foot?`<tfoot><tr><td colspan="${hasTtft?7:6}">${esc(foot)}</td></tr></tfoot>`:""}</table></div>`;
+}
+/* evidence every branch shares, listed once; in a generated tree each source names the branches
+   whose answer cited it */
+function cmpSharedEvidence(ids,branches,generated){
+  const ref=branches.find(b=>!b.retrieval_error&&(b.sources||[]).length);
+  const rows=(ref.sources||[]).map((s,i)=>{
+    const id=String(s.id||"");
+    const citedBy=branches.filter(b=>(b.sources||[]).some(x=>String(x.id||"")===id&&x.cited)).map(b=>b.label||b.id);
+    return `<div class="qcmp-source">
+      <div class="qcmp-source-head"><span class="qcmp-rank">#${esc(s.n??i+1)}</span>
+        <span class="qcmp-source-label">${esc(s.label||"source")}</span></div>
+      <code class="qcmp-id" title="Stable evidence ID">${esc(id||"(no stable id returned)")}</code>
+      ${generated?`<div class="qcmp-members">${citedBy.length?`cited by ${citedBy.map(esc).join(" · ")}`:"cited by no branch"}</div>`:""}
+      ${s.text?`<details class="qcmp-evidence"><summary>Evidence excerpt</summary><div>${esc(s.text)}</div></details>`:""}
+    </div>`;
+  }).join("");
+  const ran=branches.filter(b=>!b.retrieval_error).length;  // a failed retrieval shows its error on its card
+  return `<section class="qcmp-shared" aria-label="Shared evidence"><h5>Shared evidence · the same ${ids.length} chunk(s) in ${
+    ran===branches.length?"every branch":"every branch whose retrieval ran"}</h5>${rows}</section>`;
+}
 function renderComparison(data){
   state.lastCompare=data;
-  const cmp=data.comparison||{},branches=data.branches||[];
+  const cmp=data.comparison||{},branches=data.branches||[],stats=state.cmpStats||null;
+  const generated=data.mode==="query",shared=cmpSharedIds(branches);
   const labels=Object.fromEntries(branches.map(b=>[b.id,b.label||b.id]));
   const common=new Set(cmp.common_source_ids||[]);
   const success=new Set(cmp.successful_branches||[]);
   const branchCards=branches.map((b,bi)=>{
     const unique=new Set((cmp.unique_source_ids||{})[b.id]||[]);
-    const sources=(b.sources||[]).map((s,i)=>{
+    const sources=shared?"":(b.sources||[]).map((s,i)=>{
       const id=String(s.id||"");
       const members=(cmp.membership||{})[id]||[b.id];
       const ranks=(cmp.ranks||{})[id]||{[b.id]:s.n??i+1};
@@ -3748,15 +4269,18 @@ function renderComparison(data){
         ${s.text?`<details class="qcmp-evidence"><summary>Evidence excerpt</summary><div>${esc(s.text)}</div></details>`:""}
       </div>`;
     }).join("");
-    const confCls={HIGH:"done",MEDIUM:"run",LOW:"failed",UNKNOWN:"failed",ERROR:"failed",RETRIEVE_ONLY:"live"}[b.confidence]||"";
+    const model=(b.generation||{}).model||(b.request||{}).model||"";
     return `<article class="qcmp-branch">
-      <div class="row" style="gap:6px"><h4>${esc(b.label||b.id)}</h4><span style="flex:1"></span>
-        <span class="pill ${confCls}">${esc(b.confidence||"?")}</span></div>
+      <div class="qcmp-bhead"><div class="qcmp-btitle"><h4>${esc(b.label||b.id)}</h4>${
+        generated&&model?`<code>${esc(model)}</code>`:""}</div>
+        <span class="pill ${CMP_CONF_CLS[b.confidence]||""}">${esc(b.confidence||"?")}</span></div>
+      ${generated?cmpGenChips(b,stats&&stats[b.id]):""}
       ${comparisonProvenance(b)}
       ${b.error?`<div class="hint" style="color:var(--red);margin:8px 0 0">${esc(b.error)}</div>`:""}
       ${b.answer?`<details class="qcmp-answer" open><summary>Generated answer</summary><div class="answer" id="qcmp-answer-${bi}"></div></details>`:""}
-      <div class="qcmp-prov" style="margin-top:8px">${(b.sources||[]).length} evidence chunk(s)</div>
-      <div>${sources||`<div class="empty">No evidence returned.</div>`}</div>
+      ${shared&&!b.retrieval_error?`<div class="qcmp-prov" style="margin-top:8px">evidence · the shared list below the branches</div>`
+        :`<div class="qcmp-prov" style="margin-top:8px">${(b.sources||[]).length} evidence chunk(s)</div>
+      <div>${sources||`<div class="empty">No evidence returned.</div>`}</div>`}
     </article>`;
   }).join("");
   const uniquePills=branches.filter(b=>success.has(b.id)).map(b=>
@@ -3767,10 +4291,14 @@ function renderComparison(data){
     return `<span class="qcmp-pair">${esc(labels[p.left]||p.left)} ↔ ${esc(labels[p.right]||p.right)} · overlap@${esc(p.depth)} ${esc(p.overlap)}/${esc(p.depth)} (${rate}) · Jaccard ${jac}</span>`;
   }).join("");
   $("#q-compare-out").innerHTML=`
-    <div class="qcmp-root"><b>${esc(data.mode||"compare")} tree</b><span>${esc(data.q||"")}</span></div>
+    <div class="qcmp-root"><b>${esc(data.mode||"compare")} tree${typeof data.ms==="number"?` <i class="qcmp-ms">· ${esc(liveSecs(data.ms))}</i>`:""}</b><span>${esc(data.q||"")}</span></div>
+    ${state.cmpNote?`<div class="hint qcmp-note">${esc(state.cmpNote)}</div>`:""}
+    ${state.cmpAudit?`<div class="hint qcmp-note">${esc(state.cmpAudit)}</div>`:""}
     <div class="qcmp-summary"><span class="pill done">${success.size} successful</span>
       <span class="pill">${common.size} common stable ID(s)</span>${uniquePills}</div>
+    ${generated&&branches.length?cmpGlance(data,branches,stats):""}
     <div class="qcmp-grid">${branchCards||`<div class="empty">No branches returned.</div>`}</div>
+    ${shared?cmpSharedEvidence(shared,branches,generated):""}
     ${pairs?`<div class="qcmp-pairs">${pairs}</div>`:""}
     <div class="hint" style="margin:9px 0 0">${esc(cmp.note||"Raw scores are intentionally not compared across ranking methods.")}</div>`;
   branches.forEach((b,i)=>{
@@ -3787,27 +4315,198 @@ async function runComparison(){
   if(branches.length<2)return toast("Select at least 2 available branches",1);
   if(branches.length>compareCap())return toast(`Select at most ${compareCap()} branches for this output mode`,1);
   const base=buildQueryBody(q,mode==="search");
-  const branchKeys=["top_k","dense_top_k","sparse_top_k","preset","auto_preset",
+  const branchKeys=["top_k","dense_top_k","sparse_top_k","preset","profile","auto_preset",
     "hyde","omnisearch","parent_context","neighbor_context","hype","rerank"];
   const common=Object.fromEntries(branchKeys.filter(k=>Object.prototype.hasOwnProperty.call(base,k))
     .map(k=>[k,base[k]]));
   if(dim==="preset"){delete common.preset;delete common.auto_preset}
   if(dim==="reranker")delete common.rerank;
+  if(dim==="profile")delete common.profile;         // each branch names its own
   const body={q,mode,include_text:base.include_text,
     branches:branches.map(c=>({id:c.id,label:c.label,...common,...c.patch}))};
   if(mode==="query"&&base.max_tokens)body.max_tokens=base.max_tokens;
+  const audit=qpTreeAudit(state.queryCatalog.profiles,state.qProfile,dim,mode);
+  if(audit)body.audit_mode=audit;                    // the tree's audit: every branch's answer
+  state.cmpAudit=qpTreeAuditNote(dim,mode,audit,qpEffective(state.queryCatalog.profiles,state.qProfile));
   saveQueryHistory(q);
   setQueryBusy(true,mode==="query"?"retrieving + generating branches…":"retrieving branches…");
   $("#q-out").innerHTML="";state.lastQ=null;
-  $("#q-compare-out").innerHTML=`<div class="empty">Running ${branches.length} branches sequentially…</div>`;
+  state.cmpNote="";state.cmpStats=null;
   try{
-    renderComparison(await ragCall("/compare",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(body)}));
+    if(mode==="query"&&liveOutputOn())await runCompareLive(body);
+    else{
+      cmpShowPending(body,"");
+      renderComparison(await ragCall("/compare",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(body)}));
+    }
   }catch(e){
     $("#q-compare-out").innerHTML=`<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`;
-  }finally{setQueryBusy(false)}
+  }finally{clearInterval(state.cmpClock);state.cmpLive=null;setQueryBusy(false)}
+}
+/* ---------- Compare: live branch columns (POST /compare/stream, contract 2.5) ----------
+   The branches generate at the same time, so each column types its own answer as its deltas
+   arrive; branch_done settles a column and done replaces the columns with the finished tree.
+   A query API without the route (404/405), a reply that is not an event stream, or a stream that
+   ends before done falls back to POST /compare with a spinner per branch, and the tree says so.
+   An error event is terminal: the columns keep what arrived, under an alert. */
+const REEL_SVG=`<svg class="reel" viewBox="0 0 24 24" aria-hidden="true"><circle class="b" cx="12" cy="12" r="9"/><circle class="a" cx="12" cy="12" r="6"/></svg>`;
+function cmpColumnsHtml(body,live,note){
+  const generated=body.mode==="query";
+  /* #q-compare-out is a polite live region, and the columns' clocks, meters and typing text
+     change several times a second: the grid opts out, so a screen reader hears the run start and
+     then the finished tree (which replaces the whole region), not every tick */
+  return `<div class="qcmp-root"><b>${esc(body.mode)} tree · ${live?"live":"running"}</b><span>${esc(body.q)}</span></div>
+    ${note?`<div class="hint qcmp-note">${esc(note)}</div>`:""}
+    ${state.cmpAudit?`<div class="hint qcmp-note">${esc(state.cmpAudit)}</div>`:""}
+    <div class="qcmp-grid" aria-live="off">${body.branches.map((b,i)=>`
+      <article class="qcmp-branch${live?" qcmp-live":""}" id="qcmp-col-${i}">
+        <div class="qcmp-bhead"><div class="qcmp-btitle"><h4>${esc(b.label||b.id)}</h4>${b.model?`<code>${esc(b.model)}</code>`:""}</div>
+          <span class="pill live qcmp-state">${live?"waiting":"running"}</span></div>
+        ${live?`<div class="q-meter qcmp-meter"></div><div class="answer"></div><div class="qcmp-prov qcmp-src"></div>`
+          :`<div class="qcmp-wait">${REEL_SVG}<span>${generated?"retrieving + generating…":"retrieving…"}</span><span class="mono" data-cmp-clock></span></div>`}
+      </article>`).join("")}</div>`;
+}
+function cmpShowPending(body,note){
+  $("#q-compare-out").innerHTML=cmpColumnsHtml(body,false,note);
+  const t0=performance.now();
+  clearInterval(state.cmpClock);
+  state.cmpClock=setInterval(()=>{
+    const els=$$("#q-compare-out [data-cmp-clock]");
+    if(!els.length){clearInterval(state.cmpClock);return}
+    els.forEach(el=>el.textContent=liveSecs(performance.now()-t0));
+  },250);
+}
+async function runCompareLive(body){
+  const live=cmpLiveState(body.branches,performance.now());
+  state.cmpLive=live;
+  let r;
+  try{r=await authFetch(state.ragApi+"/compare/stream",{method:"POST",
+    headers:{"Content-Type":"application/json","Accept":"text/event-stream"},body:JSON.stringify(body)})}
+  catch(e){throw new Error(`/compare/stream: could not reach ${state.ragApi} (${e.message})`)}
+  if(r.status===404||r.status===405)
+    return cmpFallback(body,live,`this query API has no /compare/stream (HTTP ${r.status})`);
+  if(!r.ok){const j=await r.json().catch(()=>({}));
+    throw new Error(`/compare/stream: ${apiDetail(j.detail||j.error)||`HTTP ${r.status}`}`)}
+  if(!/^text\/event-stream/i.test(r.headers.get("content-type")||"")||!r.body)
+    return cmpFallback(body,live,"/compare/stream did not answer with an event stream");
+  cmpLiveRender(body,live);
+  let broke=null;
+  const feed=sseParser((ev,data)=>{
+    const changed=cmpStreamStep(live,ev,data,performance.now());
+    if(changed&&changed!=="done"&&changed!=="error")cmpLiveSchedule(live);
+  });
+  const reader=r.body.getReader(),dec=new TextDecoder();
+  try{
+    while(!live.final&&!live.failure){
+      const {value,done}=await reader.read();
+      if(done)break;
+      feed(dec.decode(value,{stream:true}));
+    }
+  }catch(e){broke=e}                       // a dropped connection, or an event that is not JSON
+  cancelAnimationFrame(live.raf);
+  if(live.final){
+    live.done=true;clearInterval(live.tick);
+    state.cmpStats=Object.fromEntries(live.order.map(id=>[id,{ttft:live.cols[id].ttft}]));
+    return renderComparison(live.final);
+  }
+  if(live.failure){cmpLivePaint(live);live.done=true;clearInterval(live.tick);return cmpLiveFailed(live)}
+  return cmpFallback(body,live,broke?`the stream broke off (${broke.message})`:"the stream ended before its done event");
+}
+function cmpLiveRender(body,live){
+  $("#q-compare-out").innerHTML=cmpColumnsHtml(body,true,"");
+  cmpLivePaint(live);
+  /* the meters' clocks keep moving while no token arrives, and text the frame loop has not
+     painted (a page whose animation frames are held back) is painted here */
+  live.tick=setInterval(()=>{
+    if(live.done||state.cmpLive!==live){clearInterval(live.tick);return}
+    cmpLivePaint(live);
+  },250);
+}
+function cmpLiveSchedule(live){if(!live.raf)live.raf=requestAnimationFrame(()=>{live.raf=0;cmpLivePaint(live)})}
+function cmpLivePaint(live){
+  if(live.done||state.cmpLive!==live)return;
+  live.order.forEach((id,i)=>{
+    const c=live.cols[id],col=$("#qcmp-col-"+i);if(!col)return;
+    const ans=col.querySelector(".answer"),meter=col.querySelector(".qcmp-meter"),
+      pill=col.querySelector(".qcmp-state"),src=col.querySelector(".qcmp-src");
+    if(c.sources&&src)src.textContent=`${c.sources.length} evidence chunk(s)`;
+    if(c.row){                                       // branch_done: this column's final answer, once
+      if(c.settled)return;
+      c.settled=true;
+      pill.className=`pill qcmp-state ${CMP_CONF_CLS[c.row.confidence]||""}`;
+      pill.textContent=c.row.confidence||"done";
+      const follow=cmpAtEnd(ans.scrollHeight,ans.scrollTop,ans.clientHeight);
+      if(c.row.answer)renderAnswerBody(ans,c.row.answer);
+      else ans.innerHTML=c.row.error?`<div class="hint" style="color:var(--red);margin:0">${esc(c.row.error)}</div>`:"";
+      if(follow)ans.scrollTop=ans.scrollHeight;
+      if(meter)meter.outerHTML=cmpGenChips(c.row,{ttft:c.ttft});
+      return;
+    }
+    if(c.text.length!==c.painted){
+      /* follow the text while the viewer is at the end of the column; one who has scrolled up
+         keeps their place, and following resumes once they are back at the end. The position is
+         read here, before the text grows, not from scroll events, which arrive a frame late. The
+         jump is never smooth, so reduced motion needs nothing more. */
+      const follow=cmpAtEnd(ans.scrollHeight,ans.scrollTop,ans.clientHeight);
+      c.painted=c.text.length;
+      renderAnswerBody(ans,liveVisible(c.text),true);
+      if(c.text)liveCaret(ans);
+      if(follow)ans.scrollTop=ans.scrollHeight;
+    }
+    pill.textContent=c.ttft!=null?"streaming":(c.retrieval?"generating":"waiting");
+    if(meter)meter.innerHTML=c.retrieval      // first token from generation start; the clock from Run
+      ?liveMeterHtml({t0:live.genT0??live.t0,clock0:live.t0,ttft:c.ttft,last:c.last,text:c.text,replay:null})
+      :`<span><span class="q-live-dot"></span>retrieving</span><span>${liveSecs(performance.now()-live.t0)}</span>`;
+  });
+}
+function cmpLiveFailed(live){
+  live.order.forEach((id,i)=>{
+    const c=live.cols[id],col=$("#qcmp-col-"+i);if(!col||c.row)return;
+    const ans=col.querySelector(".answer"),meter=col.querySelector(".qcmp-meter"),pill=col.querySelector(".qcmp-state");
+    if(c.text)renderAnswerBody(ans,liveVisible(c.text),true);  // what arrived, without the caret
+    else ans.innerHTML=`<div class="empty">no text arrived before the failure</div>`;
+    pill.className="pill qcmp-state failed";pill.textContent="stopped";
+    if(meter)meter.innerHTML="";
+  });
+  const f=live.failure||{};
+  $("#q-compare-out").insertAdjacentHTML("afterbegin",`<div class="q-live-err" role="alert">${icon("triangle-alert")}<b>Comparison failed</b>${
+    f.status!=null?` · status ${esc(f.status)}`:""} · ${esc(String(f.error||"the query API reported a failure without a message"))}
+    <div class="hint" style="margin:4px 0 0">Each column shows what arrived before the failure.</div></div>`);
+}
+async function cmpFallback(body,live,why){
+  live.done=true;cancelAnimationFrame(live.raf);clearInterval(live.tick);
+  setQueryBusy(true,"generating branches (no live stream)…");
+  cmpShowPending(body,`No live stream: ${why}. Each branch appears when POST /compare answers.`);
+  const data=await ragCall("/compare",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  state.cmpNote=`Sent in one piece through POST /compare: ${why}.`;
+  renderComparison(data);
 }
 
+/* the retrieval echo under an answer: what actually ran */
+function queryEcho(rt,gen){
+  if(!rt)return "";
+  return [
+    qpEchoName(rt)?`profile ${qpEchoName(rt)}`:"",
+    rt.preset?`preset ${rt.preset}`:(rt.auto_preset===false?"base config":""),
+    `rerank ${rt.rerank_mode||"config"} · top ${rt.rerank_top_k??"—"}`,
+    rt.reranker_model?`model ${rt.reranker_model}`:"",
+    (rt.dense_top_k||rt.sparse_top_k)?`dense ${rt.dense_top_k} · sparse ${rt.sparse_top_k}`:"",
+    `hyde ${rt.hyde_used?"on":"off"}`,`hype ${rt.hype?"on":"off"}`,
+    rt.live_hits?`${rt.live_hits} live hit(s)`:"",
+    gen.backend||gen.model?`${gen.backend||gen.protocol} / ${gen.model||"default model"}`:"",
+  ].filter(Boolean).join(" · ");
+}
+/* Ask's and Search's result, however it arrived (POST /query or /search, or the done event of
+   /query/stream): the one place state.lastQ is assembled from a response. */
+function showQueryResult(q,j,stream){
+  const gen=j.generation||{};
+  state.lastQ={q,answer:j.answer,confidence:j.confidence,echo:queryEcho(j.retrieval,gen),generation:gen,
+    sources:j.sources||j.results||[],stream:stream||null};
+  renderResult();
+  // A new main-engine result is exactly what graph mode's MERGE action
+  // merges into, so refresh that button's availability and its reason.
+  if(state.lastGraph)renderGraphFork();
+}
 async function runQuery(retrieveOnly){
   if(state.queryBusy)return;
   const q=$("#q-text").value.trim();if(!q)return toast("Type a question first",1);
@@ -3818,27 +4517,193 @@ async function runQuery(retrieveOnly){
   $("#q-out").innerHTML="";state.lastQ=null;
   $("#q-compare-out").innerHTML="";state.lastCompare=null;
   try{
+    if(!retrieveOnly&&liveOutputOn()){await runQueryLive(q,body);return}
     const j=await ragCall(retrieveOnly?"/search":"/query",
       {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-    const rt=j.retrieval||{};
-    const gen=j.generation||{};
-    const echo=j.retrieval?[
-      rt.preset?`preset ${rt.preset}`:(rt.auto_preset===false?"base config":""),
-      `rerank ${rt.rerank_mode||"config"} · top ${rt.rerank_top_k??"—"}`,
-      rt.reranker_model?`model ${rt.reranker_model}`:"",
-      (rt.dense_top_k||rt.sparse_top_k)?`dense ${rt.dense_top_k} · sparse ${rt.sparse_top_k}`:"",
-      `hyde ${rt.hyde_used?"on":"off"}`,`hype ${rt.hype?"on":"off"}`,
-      rt.live_hits?`${rt.live_hits} live hit(s)`:"",
-      gen.backend||gen.model?`${gen.backend||gen.protocol} / ${gen.model||"default model"}`:"",
-    ].filter(Boolean).join(" · "):"";
-    state.lastQ={q,answer:j.answer,confidence:j.confidence,echo,generation:gen,
-      sources:j.sources||j.results||[]};
-    renderResult();
-    // A new main-engine result is exactly what graph mode's MERGE action
-    // merges into, so refresh that button's availability and its reason.
-    if(state.lastGraph)renderGraphFork();
+    showQueryResult(q,j);
   }catch(e){$("#q-out").innerHTML=`<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`}
-  finally{setQueryBusy(false)}
+  finally{state.live=null;setQueryBusy(false)}
+}
+
+/* ---------- live answers: POST /query/stream (contract 2.1) ----------
+   With Settings > Appearance > Live output on, Ask reads the event stream: `retrieval` shows
+   the sources at once, `delta` text is painted as it arrives (markdown when Preview is on, a
+   caret, time to the first token, tokens per second), and `done` carries the full /query
+   object, which replaces the painted text, citations and all. `error` is shown as the failure
+   it is. A query API without the route (404/405), a reply that is not an event stream, or a
+   stream that ends before done/error falls back to POST /query, and that answer is typed out:
+   the page says so, because a replay is not a stream. */
+/* sse:pure-begin  (no DOM in this block: tests/test_console_live_markup.py runs it under node) */
+/* Server-sent events over a fetch body (EventSource cannot send the bearer token). Feed it
+   decoded text chunks in order; it calls onEvent(name, data) per complete event. Lines may end
+   in CRLF, LF or CR, also when a CRLF is split across two chunks; ":" lines (keep-alive pings),
+   id and retry are skipped; several data lines join with "\n", as the spec says. */
+function sseParser(onEvent){
+  let buf="",ev="",data=[],cr=false;
+  const line=l=>{
+    if(l===""){if(data.length)onEvent(ev||"message",data.join("\n"));ev="";data=[];return}
+    if(l[0]===":")return;
+    const c=l.indexOf(":"),field=c<0?l:l.slice(0,c);
+    let v=c<0?"":l.slice(c+1);if(v[0]===" ")v=v.slice(1);
+    if(field==="event")ev=v;else if(field==="data")data.push(v);
+  };
+  return chunk=>{
+    if(cr&&chunk[0]==="\n")chunk=chunk.slice(1);
+    cr=chunk.endsWith("\r");
+    const parts=(buf+chunk).split(/\r\n|\r|\n/);buf=parts.pop();parts.forEach(line);
+  };
+}
+/* What the live view paints: the text so far minus what the final answer drops anyway, in case
+   the server streams it: <think> reasoning (closed or still open) and a trailing CONFIDENCE line.
+   A safety net only; done.answer is what stays on screen. */
+function liveVisible(text){
+  return String(text).replace(/<think>[\s\S]*?(<\/think>|$)/gi,"").replace(/\n[*_`#> ]*CONFIDENCE\b[^\n]*$/,"");
+}
+/* The live rate while text streams (the server's token count arrives only with the answer).
+   Four characters per token holds for English but undercounts scripts such as Armenian by half
+   or more, so text that is mostly letters of another script is measured in characters per
+   second instead of being given a token figure that reads far too low. */
+function liveRate(text,secs){
+  const t=String(text),latin=(t.match(/[A-Za-zÀ-ɏ]/g)||[]).length,letters=(t.match(/\p{L}/gu)||[]).length;
+  return letters&&latin*2<letters
+    ?{value:Math.round(t.length/secs),unit:"chars/s",approx:false,
+      title:"characters per second: this text is mostly in a script a characters-per-token estimate would undercount"}
+    :{value:Math.round(t.length/4/secs),unit:"tok/s",approx:true,
+      title:"estimated at 4 characters per token until the server reports usage"};
+}
+/* sse:pure-end */
+const liveSecs=ms=>(ms/1000).toFixed(ms<10000?2:1)+" s";
+async function runQueryLive(q,body){
+  const live={q,t0:performance.now(),ttft:null,last:null,text:"",sources:[],retrieval:null,raf:0,done:false,replay:null};
+  state.live=live;
+  let r;
+  try{r=await authFetch(state.ragApi+"/query/stream",{method:"POST",
+    headers:{"Content-Type":"application/json","Accept":"text/event-stream"},body:JSON.stringify(body)})}
+  catch(e){throw new Error(`/query/stream: could not reach ${state.ragApi} (${e.message})`)}
+  if(r.status===404||r.status===405)
+    return liveFallback(q,body,live,`this query API has no /query/stream (HTTP ${r.status})`);
+  if(!r.ok){const j=await r.json().catch(()=>({}));
+    throw new Error(`/query/stream: ${apiDetail(j.detail||j.error)||`HTTP ${r.status}`}`)}
+  if(!/^text\/event-stream/i.test(r.headers.get("content-type")||"")||!r.body)
+    return liveFallback(q,body,live,"/query/stream did not answer with an event stream");
+  let final=null,failure=null,broke=null;
+  const feed=sseParser((ev,data)=>{
+    if(ev!=="retrieval"&&ev!=="delta"&&ev!=="done"&&ev!=="error")return;   // pings, later additions
+    const p=JSON.parse(data);
+    if(ev==="retrieval"){live.sources=p.sources||[];live.retrieval=p.retrieval||{};
+      setQueryBusy(true,"generating…");liveRender(live)}
+    else if(ev==="delta"){
+      if(typeof p.text!=="string"||!p.text)return;
+      const now=performance.now();
+      if(live.ttft==null){live.ttft=now-live.t0;if(!live.retrieval)liveRender(live)}
+      live.last=now;live.text+=p.text;liveSchedule(live);
+    }
+    else if(ev==="done")final=p;
+    else failure=p;
+  });
+  const reader=r.body.getReader(),dec=new TextDecoder();
+  try{
+    while(!final&&!failure){
+      const {value,done}=await reader.read();
+      if(done)break;
+      feed(dec.decode(value,{stream:true}));
+    }
+  }catch(e){broke=e}                       // a dropped connection, or an event that is not JSON
+  live.done=true;cancelAnimationFrame(live.raf);
+  if(final)return showQueryResult(q,final,liveStats(live,final));
+  if(failure)return liveFailed(live,failure);
+  return liveFallback(q,body,live,broke?`the stream broke off (${broke.message})`:"the stream ended before its done event");
+}
+/* the Answer pane in its live state; deltas then only repaint the answer and the meter */
+function liveRender(live){
+  if(state.live!==live)return;
+  state.lastQ={q:live.q,answer:live.text,confidence:null,echo:queryEcho(live.retrieval,{}),
+    generation:{},sources:live.sources,live};
+  renderResult();
+  livePaint(live);
+  /* The meter's clock keeps moving while no token arrives (a slow first token looks alive, not
+     stuck), and text the frame loop has not painted yet is painted here: a page whose animation
+     frames are held back (an occluded or background pane) still shows the answer growing. */
+  if(!live.tick)live.tick=setInterval(()=>{
+    if(live.done||state.live!==live){clearInterval(live.tick);return}
+    if(live.text.length!==live.painted){livePaint(live);return}
+    const m=$("#q-live-meter");if(m)m.innerHTML=liveMeterHtml(live);
+  },250);
+}
+function liveSchedule(live){if(!live.raf)live.raf=requestAnimationFrame(()=>{live.raf=0;livePaint(live)})}
+function livePaint(live){
+  if(live.done||state.live!==live)return;
+  const el=$("#q-answer");if(!el)return;
+  state.lastQ.answer=live.text;live.painted=live.text.length;
+  renderAnswerBody(el,liveVisible(live.text),true);
+  liveCaret(el);
+  const m=$("#q-live-meter");if(m)m.innerHTML=liveMeterHtml(live);
+}
+/* the caret goes at the end of the deepest last element, so it sits inside the paragraph,
+   list item or code block that is growing, not on a line of its own after it */
+function liveCaret(el){
+  const last=x=>{let k=x.lastChild;while(k&&k.nodeType===3&&!k.textContent.trim())k=k.previousSibling;return k};
+  let n=el,c;
+  while((c=last(n))&&c.nodeType===1&&!/^(br|hr|img|svg|input)$/i.test(c.tagName))n=c;
+  const s=document.createElement("span");s.className="q-caret";s.setAttribute("aria-hidden","true");n.append(s);
+}
+/* t0 is where the first token is timed from; clock0, when given (a compare column), where the
+   running clock starts */
+function liveMeterHtml(live){
+  const now=performance.now(),c0=live.clock0??live.t0;
+  if(live.replay)return `<span><span class="q-live-dot"></span>typing out the /query answer</span><span>${esc(live.replay)}</span>`;
+  if(live.ttft==null)return `<span><span class="q-live-dot"></span>waiting for the first token</span><span>${liveSecs(now-c0)}</span>`;
+  const gen=((live.last??now)-live.t0-live.ttft)/1000,r=gen>=.4?liveRate(live.text,gen):null;
+  return `<span><span class="q-live-dot"></span>live</span><span>first token <b>${liveSecs(live.ttft)}</b></span>`+
+    (r?`<span title="${esc(r.title)}">${r.approx?"≈ ":""}<b>${r.value}</b> ${r.unit}</span>`:"")+
+    `<span>${liveSecs(now-c0)}</span>`;
+}
+/* the summary kept under a streamed answer: measured here, tokens from the server when it reports usage */
+function liveStats(live,j){
+  const g=j.generation||{},u=g.usage||{},exact=typeof u.output_tokens==="number";
+  const gen=live.ttft!=null&&live.last!=null?(live.last-live.t0-live.ttft)/1000:0;
+  const tokens=exact?u.output_tokens:live.text.length/4;
+  return {mode:"live",streamed:g.streamed!==false,ttft:live.ttft??0,total:performance.now()-live.t0,
+    tps:gen>.05&&tokens?tokens/gen:null,exact};
+}
+/* an error event after retrieval: keep the sources and whatever text arrived, and say what failed */
+function liveFailed(live,p){
+  state.lastQ={q:live.q,answer:liveVisible(live.text),confidence:"ERROR",echo:queryEcho(live.retrieval,{}),
+    generation:{},sources:live.sources,
+    stream:{mode:"error",error:String((p&&p.error)||"the query API reported a failure without a message"),
+      status:p&&p.status!=null?p.status:null}};
+  renderResult();
+  if(state.lastGraph)renderGraphFork();
+}
+async function liveFallback(q,body,live,why){
+  setQueryBusy(true,"generating (no live stream)…");
+  const j=await ragCall("/query",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const stats={mode:"replay",why,total:performance.now()-live.t0};
+  if(j.answer&&j.confidence!=="ERROR")await typeOut(q,j,why);
+  showQueryResult(q,j,stats);
+}
+/* The typewriter for a /query answer: at most a few seconds whatever the length, and skipped
+   when the system asks for reduced motion or the tab is hidden. A timer ends it too: a page
+   whose animation frames stop while it still counts as visible (an occluded or background
+   pane) must still reach the final answer. */
+function typeOut(q,j,why){
+  if(REDUCE_MOTION.matches||document.hidden)return Promise.resolve();
+  const text=String(j.answer),total=Math.min(3200,Math.max(700,text.length*8));
+  const live={q,t0:performance.now(),ttft:null,last:null,text:"",sources:j.sources||[],retrieval:j.retrieval||null,
+    raf:0,done:false,replay:why};
+  state.live=live;liveRender(live);
+  return new Promise(resolve=>{
+    const finish=()=>{live.done=true;clearTimeout(guard);resolve()};
+    const guard=setTimeout(finish,total+600);
+    const step=now=>{
+      if(live.done)return;
+      if(state.live!==live)return finish();
+      const k=Math.min(1,(now-live.t0)/total);
+      live.text=text.slice(0,Math.ceil(text.length*k));livePaint(live);
+      if(k<1&&!document.hidden)requestAnimationFrame(step);else finish();
+    };
+    requestAnimationFrame(step);
+  });
 }
 /* ================= Graph RAG · canvas traversal =================
    A separate mode. It calls /graph/expand (no LLM at all), draws the walk,
@@ -4025,6 +4890,8 @@ async function runGraphAnswer(merge){
   if(docs.length>100)return toast(`Too many documents (${docs.length}); the cap is 100 — untick some`,1);
   const body={q,docs,include_text:900};
   const mt=$("#q-maxtok").value;if(mt)body.max_tokens=+mt;
+  const profile=qpEffective(state.queryCatalog.profiles,state.qProfile);
+  if(profile)body.profile=profile;                   // no retrieval here: it sets the audit
   setGraphBusy(true,merge?"answering over merged documents…":"answering from the graph alone…");
   $("#qg-answer").innerHTML=`<div class="empty">Generating over ${docs.length} document(s)…</div>`;
   try{
@@ -4053,17 +4920,40 @@ $("#q-search").onclick=()=>runQuery(true);
 $("#q-compare-run").onclick=runComparison;
 $("#q-catalog-retry").onclick=loadQueryCatalogs;
 
-/* The comparison catalog is fetched the first time the Compare mode is shown.
+/* The query catalogs (presets, profiles, providers, compare options) are fetched once, the first
+   time the Query tab is shown in any mode, not only Compare: the toolbar's Preset and Profile
+   selects need them, and a remembered profile the server no longer lists has to be known before
+   Ask sends it. Other tabs never call :8051 for them.
 
    The load is deliberately NOT triggered at page load: boot resolves
    state.ragApi from /api/settings first, and firing the catalog before that
    would query whatever the default happened to be. Boot calls
    maybeLoadCompareCatalog() once it knows the real address. */
 function maybeLoadCompareCatalog(){
-  if(state.qsub!=="compare"||state.catalogsLoaded)return;
+  if(state.catalogsLoaded||!state.booted||!$("#tab-query").classList.contains("on"))return;
   state.catalogsLoaded=true;
   loadQueryCatalogs();
 }
+/* A failed load is not a loaded one: showing the Query tab again retries at once, and a timer
+   retries while it stays open (qpRetryDelay). Returns the wait, or null once the retries are spent. */
+function catalogRetryLater(){
+  state.catalogsLoaded=false;
+  clearTimeout(state.catalogRetryTimer);
+  const wait=qpRetryDelay(state.catalogRetries++);
+  if(wait!=null)state.catalogRetryTimer=setTimeout(maybeLoadCompareCatalog,wait);
+  return wait;
+}
+/* The query API may now serve another config (a vault switch, a :8051 restart): load the lists
+   again, now if the Query tab is open, else the next time it is shown. A load still in flight
+   started before, so its answer is dropped (catalogSeq). */
+function refreshQueryCatalogs(){
+  clearTimeout(state.catalogRetryTimer);state.catalogRetries=0;state.catalogSeq++;
+  state.catalogsLoaded=false;
+  maybeLoadCompareCatalog();
+}
+/* :8051 answered ready after a restart: the active vault may have changed (a switch made in another
+   tab or on the command line), and so may the lists */
+function afterRagRestart(){loadActiveVault();refreshQueryCatalogs()}
 /* ---------- query modes: Answer / Compare / Graph sub-tabs ----------
    The pick is remembered per browser ("ledger-query-sub"). A remembered mode
    whose tab is hidden (Graph, while its experimental gate is off) shows Answer
@@ -4106,6 +4996,14 @@ $("#q-text").addEventListener("keydown",e=>{
 const BUILTIN_THEMES=[
   {id:"dark",label:"Ledger dark",mode:"dark",sw:["#161310","#E8A33D"]},
   {id:"mint-dark",label:"Material mint dark",mode:"dark",sw:["#0F1613","#63D6A4"]},
+  {id:"wada-141",label:"Wada 141 · Tyrian blue",short:"Wada 141",mode:"dark",sw:["#091B28","#F37420"]},
+  {id:"wada-149",label:"Wada 149 · Slate green",short:"Wada 149",mode:"dark",sw:["#0A1C1B","#D6B43E"]},
+  {id:"wada-155",label:"Wada 155 · Deep indigo",short:"Wada 155",mode:"dark",sw:["#051230","#EB5324"]},
+  {id:"wada-189",label:"Wada 189 · Slate olive",short:"Wada 189",mode:"dark",sw:["#151B13","#F8ED43"]},
+  {id:"wada-192",label:"Wada 192 · Vandyke brown",short:"Wada 192",mode:"dark",sw:["#22170B","#FDBF68"]},
+  {id:"wada-232",label:"Wada 232 · Indigo and carmine",short:"Wada 232",mode:"dark",sw:["#051230","#EEB480"]},
+  {id:"wada-255",label:"Wada 255 · Black and calamine",short:"Wada 255",mode:"dark",sw:["#111314","#78CDD0"]},
+  {id:"wada-340",label:"Wada 340 · Black and sea green",short:"Wada 340",mode:"dark",sw:["#111314","#00B49B"]},
   {id:"light",label:"Ledger light",mode:"light",sw:["#F2ECDF","#B26E10"]},
   {id:"mint-light",label:"Material mint light",mode:"light",sw:["#EAF4EE","#1F8A63"]},
 ];
@@ -4113,7 +5011,7 @@ const BUILTIN_THEMES=[
    stay out, or an export would freeze a colour-mix into a literal. */
 const THEME_VARS=["bg","panel","panel-2","line","ink","ink-dim","ink-faint",
   "amber","amber-dim","blue","red","green","btn-primary-ink","log-bg",
-  "skel-mid","td-line","row-sel","row-hover","bar-border","glow",
+  "skel-mid","td-line","row-sel","row-hover","bar-border","glow","liq-1","liq-2","liq-3",
   "disp","body","mono","r-sm","r","r-lg","r-pill"];
 const themeBtn=$("#theme-toggle");
 /* the theme the user picked. Not always data-theme: the designer previews under a stand-in id */
@@ -4355,7 +5253,7 @@ function applyTheme(t){
   document.documentElement.dataset.theme=t;
   localStorage.setItem("ledger-theme",t);
   const cur=L.find(x=>x.id===t);
-  themeBtn.innerHTML=icon(cur.mode==="dark"?"moon":"sun")+esc(cur.label);
+  themeBtn.innerHTML=icon(cur.mode==="dark"?"moon":"sun")+esc(cur.short||cur.label);   // short: a header that does not wrap
   const nxt=L[(L.findIndex(x=>x.id===t)+1)%L.length];
   themeBtn.title="Theme: click to switch to "+nxt.label;
   renderThemeShelves();
@@ -4482,6 +5380,7 @@ function thmPreview(){
   const msg=$("#thm-preview");
   if(!msg.firstChild)msg.innerHTML=`<b>Previewing the editor.</b> Nothing is saved until <b>Save as preset</b>, and picking any theme ends the preview. <button type="button" class="btn mini" id="thm-preview-stop">stop preview</button>`;
   thmSyncVars();
+  liqTheme();          // edits after the first only rewrite the style element, which no attribute observer sees
 }
 /* the theme in use as box text, in Export's layout, with the shelf select set to its shelf */
 function thmSeed(text){
@@ -4504,6 +5403,171 @@ $("#thm-preview").addEventListener("click",e=>{if(e.target.closest("#thm-preview
 thmRenderVars();
 injectCustomThemes();
 applyTheme(document.documentElement.dataset.theme||"dark");
+
+/* ---------- liquid background ----------
+   One fixed canvas (#liquid-bg) under every panel: a domain-warped noise field in the theme's
+   own colours, --bg plus --liq-1..3. WebGL draws it at a fraction of the viewport (the browser's
+   upscale is the softness), about 30 frames a second. It stops while the tab is hidden, holds
+   one still frame when paused or when the system asks for reduced motion, and caps its own
+   strength so body text on the bare page (--ink, --ink-dim) keeps 4.5:1, or what the theme
+   itself manages when that is less. Panels stay solid. Without WebGL the static glow stays and
+   Settings > Appearance says why. The controls are browser-local ("ledger-liquid"). */
+const REDUCE_MOTION=matchMedia("(prefers-reduced-motion: reduce)");
+const LIQ_KEY="ledger-liquid";
+const LIQ_DEFAULTS={speed:30,circulation:55,intensity:70,softness:50,paused:false};
+const liq={cv:null,gl:null,u:null,raf:0,last:0,t:0,cur:null,tgt:null,cap:1,set:null,lost:false,err:""};
+const LIQ_VS="attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
+const LIQ_FS=`#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec2 R;uniform float T,W,K;uniform vec3 B,C1,C2,C3;
+float h(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.-2.*f);
+  return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.,1.)),u.x),u.y);}
+float fbm(vec2 p){float s=0.,a=.5;mat2 m=mat2(1.6,1.2,-1.2,1.6);
+  for(int i=0;i<5;i++){s+=a*n(p);p=m*p;a*=.5;}return s;}
+void main(){
+  vec2 p=(gl_FragCoord.xy-.5*R)/R.y*1.7;
+  vec2 q=vec2(fbm(p+vec2(0.,.12*T)),fbm(p+vec2(5.2,1.3)-.10*T));
+  vec2 s=vec2(fbm(p+W*q+vec2(1.7,9.2)+.08*T),fbm(p+W*q+vec2(8.3,2.8)-.06*T));
+  float f=fbm(p+W*s);
+  vec3 c=mix(C1,C2,smoothstep(.25,.75,f));
+  c=mix(c,C3,smoothstep(.35,.95,length(q)*.85));
+  c=mix(B,c,K*smoothstep(.2,.9,f*.7+s.x*.45));
+  c+=(h(gl_FragCoord.xy+fract(T*7.))-.5)/255.;
+  gl_FragColor=vec4(c,1.);
+}`;
+function liqLoad(){try{return {...LIQ_DEFAULTS,...JSON.parse(localStorage.getItem(LIQ_KEY)||"{}")}}catch(e){return {...LIQ_DEFAULTS}}}
+function liqSave(){localStorage.setItem(LIQ_KEY,JSON.stringify(liq.set))}
+const liqLin=v=>{v/=255;return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4)};
+const liqLum=c=>.2126*liqLin(c[0])+.7152*liqLin(c[1])+.0722*liqLin(c[2]);
+const liqContrast=(x,y)=>{const a=liqLum(x),b=liqLum(y);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+const liqMix=(x,y,k)=>x.map((v,i)=>v+(y[i]-v)*k);
+function liqColours(){
+  return {bg:osRgb("--bg"),a:osRgb("--liq-1"),b:osRgb("--liq-2"),c:osRgb("--liq-3"),
+    inks:[osRgb("--ink"),osRgb("--ink-dim")]};
+}
+/* The strongest blend at which neither ink drops below its bar. The shader shows every blend
+   from 0 up to the strength, so the walk stops at the FIRST failing step. */
+function liqCap(c){
+  let cap=1;
+  for(const ink of c.inks){
+    const need=Math.min(4.5,liqContrast(ink,c.bg));
+    for(const col of [c.a,c.b,c.c]){
+      for(let i=1;i<=100&&i/100<=cap;i++){
+        if(liqContrast(ink,liqMix(c.bg,col,i/100))<need-1e-6){cap=(i-1)/100;break}
+      }
+    }
+  }
+  return cap;
+}
+function liqInitGl(cv){
+  const gl=cv.getContext("webgl",{alpha:false,antialias:false,depth:false,stencil:false,powerPreference:"low-power"});
+  if(!gl)throw new Error("this browser gives the page no WebGL context");
+  const sh=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error("shader: "+gl.getShaderInfoLog(s));return s};
+  const pr=gl.createProgram();
+  gl.attachShader(pr,sh(gl.VERTEX_SHADER,LIQ_VS));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,LIQ_FS));
+  gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw new Error("shader: "+gl.getProgramInfoLog(pr));
+  gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const at=gl.getAttribLocation(pr,"p");gl.enableVertexAttribArray(at);gl.vertexAttribPointer(at,2,gl.FLOAT,false,0,0);
+  const u={};["R","T","W","K","B","C1","C2","C3"].forEach(k=>u[k]=gl.getUniformLocation(pr,k));
+  return {gl,u};
+}
+function liqStrength(){return Math.min(liq.set.intensity/100,liq.cap)}
+function liqSize(){
+  const scale=1/(3+9*liq.set.softness/100);               // 1/3 … 1/12 of the CSS size
+  const w=Math.max(16,Math.round(innerWidth*scale)),h=Math.max(16,Math.round(innerHeight*scale));
+  if(liq.cv.width!==w||liq.cv.height!==h){liq.cv.width=w;liq.cv.height=h}
+}
+function liqDraw(){
+  const {gl,u,cur}=liq,v=a=>a.map(x=>x/255);
+  gl.viewport(0,0,liq.cv.width,liq.cv.height);
+  gl.uniform2f(u.R,liq.cv.width,liq.cv.height);gl.uniform1f(u.T,liq.t);
+  gl.uniform1f(u.W,.6+3.4*liq.set.circulation/100);gl.uniform1f(u.K,liqStrength());
+  gl.uniform3fv(u.B,v(cur.bg));gl.uniform3fv(u.C1,v(cur.a));gl.uniform3fv(u.C2,v(cur.b));gl.uniform3fv(u.C3,v(cur.c));
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+/* a theme switch eases the colours over about half a second instead of snapping */
+function liqEase(dt){
+  if(liq.cur===liq.tgt)return;
+  const a=1-Math.exp(-dt*7),s=k=>liqMix(liq.cur[k],liq.tgt[k],a);
+  const next={bg:s("bg"),a:s("a"),b:s("b"),c:s("c")};
+  liq.cur=["bg","a","b","c"].every(k=>next[k].every((x,i)=>Math.abs(x-liq.tgt[k][i])<.6))?liq.tgt:next;
+}
+function liqFrame(now){
+  liq.raf=requestAnimationFrame(liqFrame);
+  if(liq.last&&now-liq.last<31)return;                     // ~30 fps is plenty for a slow drift
+  const dt=liq.last?Math.min(.1,(now-liq.last)/1000):0;liq.last=now;
+  liq.t+=dt*(.04+1.6*Math.pow(liq.set.speed/100,1.5));
+  liqEase(dt);liqSize();liqDraw();
+}
+function liqSync(){
+  const k=liq.gl&&!liq.lost?liqStrength():0;
+  document.documentElement.classList.toggle("liquid",k>0);
+  const run=k>0&&!liq.set.paused&&!REDUCE_MOTION.matches&&!document.hidden;
+  if(run&&!liq.raf){liq.last=0;liq.raf=requestAnimationFrame(liqFrame)}
+  if(!run&&liq.raf){cancelAnimationFrame(liq.raf);liq.raf=0}
+  if(!run&&k>0&&!document.hidden){liq.cur=liq.tgt;liqSize();liqDraw()}  // one still frame
+  liqNote();
+}
+function liqTheme(){
+  if(!liq.set)return;                                       // before liqInit
+  if(liq.gl){
+    const c=liqColours();
+    liq.tgt={bg:c.bg,a:c.a,b:c.b,c:c.c};liq.cap=liqCap(c);
+    if(!liq.cur)liq.cur=liq.tgt;
+  }
+  liqSync();                                                // without a context: back to the static paint
+}
+function liqNote(){
+  const el=$("#liq-note");if(!el)return;
+  const k=liq.set.intensity/100;
+  el.textContent=!liq.gl?`Not available in this browser (${liq.err}): the static background stays.`
+    :liq.lost?"The graphics context was lost; the background returns when the browser restores it."
+    :k<=0?"Intensity 0: the plain theme background."
+    :[REDUCE_MOTION.matches?"Still: this system asks for reduced motion.":liq.set.paused?"Paused on one frame.":"",
+      liq.cap<k?`In this theme intensity stops at ${Math.round(liq.cap*100)}: any stronger and text on the page would fall below 4.5:1 contrast.`:""]
+      .filter(Boolean).join(" ");
+}
+function liqControls(){
+  ["speed","circulation","intensity","softness"].forEach(k=>{
+    const el=$("#liq-"+k),out=$("#liq-"+k+"-out"),fill=()=>el.style.setProperty("--fill",el.value+"%");
+    el.value=liq.set[k];out.value=liq.set[k];fill();
+    el.oninput=()=>{liq.set[k]=+el.value;out.value=el.value;fill();liqSave();liqSync()};
+  });
+  const pz=$("#liq-paused");pz.checked=!!liq.set.paused;
+  pz.onchange=()=>{liq.set.paused=pz.checked;liqSave();liqSync()};
+}
+$("#liq-reset").onclick=()=>{liq.set={...LIQ_DEFAULTS};liqSave();liqControls();liqSync()};
+function liqInit(){
+  liq.set=liqLoad();liq.cv=$("#liquid-bg");liqControls();
+  try{const g=liqInitGl(liq.cv);liq.gl=g.gl;liq.u=g.u}
+  catch(e){liq.err=e.message;console.warn("liquid background off: "+e.message);liqNote();return}
+  liq.cv.addEventListener("webglcontextlost",e=>{e.preventDefault();liq.lost=true;liqSync()});
+  liq.cv.addEventListener("webglcontextrestored",()=>{
+    try{const g=liqInitGl(liq.cv);liq.gl=g.gl;liq.u=g.u;liq.lost=false}
+    catch(e){liq.err=e.message;liq.gl=null;console.warn("liquid background off: "+e.message)}
+    liqTheme()});
+  REDUCE_MOTION.addEventListener("change",liqSync);
+  document.addEventListener("visibilitychange",liqSync);
+  addEventListener("resize",()=>{if(!liq.raf&&!liq.lost&&liqStrength()>0&&!document.hidden){liqSize();liqDraw()}});
+  /* theme switches (and the designer's first preview) change data-theme; a font pick changes the style attribute */
+  new MutationObserver(liqTheme).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme","style"]});
+  liqTheme();
+}
+liqInit();
+
+/* ---------- Live output (Settings > Appearance), browser-local ---------- */
+const LIVE_KEY="ledger-live-output";
+function liveOutputOn(){return localStorage.getItem(LIVE_KEY)!=="0"}   // default on
+$("#set-live").checked=liveOutputOn();
+$("#set-live").onchange=e=>localStorage.setItem(LIVE_KEY,e.target.checked?"1":"0");
 
 /* ---------- fonts: per-role overrides riding on top of any theme ----------
    Stored in localStorage "ledger-fonts" as {disp|body|mono: full CSS stack};
@@ -4585,6 +5649,7 @@ async function loadSettings(){
   try{
     const s=await api("/api/settings");
     $("#set-cfgpath").textContent=s.config_path||"config.yaml";
+    renderInfoFooter(s.footer);
     const ed=s.editable||{};
     state.settingsOrig={};
     /* Experimental flags are editable settings (same writer, same validator)
@@ -4949,6 +6014,18 @@ function markSelections(){
                  :' <span class="pill done" style="margin-left:6px">active</span>')
       :"";
   });
+  /* each model picker shows the live generation.model on its provider's row (an id outside the
+     list as "custom"), and nothing on the other rows; one the user is working in is left alone */
+  const genModel=liveVal("generation.model");
+  $$("#set-providers .pv-model").forEach(sel=>{
+    const inp=sel.closest(".pv-model-box").querySelector(".pv-model-custom");
+    if(document.activeElement===sel||document.activeElement===inp)return;
+    const mine=sel.dataset.name===cur&&!!genModel;
+    const listed=mine&&[...sel.options].some(o=>o.value===genModel&&o.value!==PV_CUSTOM);
+    sel.value=mine?(listed?genModel:PV_CUSTOM):"";
+    inp.hidden=!(mine&&!listed);if(!inp.hidden)inp.value=genModel;
+    pvModelNote(sel);
+  });
 }
 
 /* Wire the buttons + keep the highlight honest when a field is edited by hand. */
@@ -4999,6 +6076,16 @@ function wireSettingsInteractions(s){
     if(p&&p.model)setField("generation.model",p.model);
     if(p&&p.base_url)setField("generation.base_url",p.base_url);
     toast("Filled in below — press Save changes to apply",0);
+  });
+  $$(".pv-model").forEach(sel=>sel.onchange=()=>{
+    const inp=sel.closest(".pv-model-box").querySelector(".pv-model-custom");
+    inp.hidden=sel.value!==PV_CUSTOM;
+    pvModelNote(sel);
+    if(sel.value===PV_CUSTOM){inp.focus();return}
+    if(sel.value)pvChooseModel(s,sel.dataset.name,sel.value);
+  });
+  $$(".pv-model-custom").forEach(inp=>inp.onchange=()=>{
+    const v=inp.value.trim();if(v)pvChooseModel(s,inp.dataset.name,v);
   });
   $$(".pv-key-save").forEach(b=>b.onclick=async()=>{
     const inp=document.getElementById("key-"+b.dataset.env);
@@ -5190,9 +6277,45 @@ function renderHubCreds(hub){
    it is set in the server's environment — never the key itself. An unset key is
    the usual reason a freshly-switched provider 500s, and it is invisible
    otherwise. */
+/* A provider entry's models: list (contract 2.2) as a dropdown on its row, each option with its
+   note (a price, say), plus a free-text id. Choosing stages generation.model exactly as Use
+   stages a provider: Save changes writes it through the config writer. The select carries no
+   data-key on purpose: the relocated generation.model field is the one Save reads. */
+const PV_CUSTOM="__custom__";
+function pvModelsHtml(p){
+  const models=Array.isArray(p.models)?p.models:[],bad=Array.isArray(p.models_problems)?p.models_problems:[];
+  const name=p.label||p.name;
+  const picker=models.length?`<div class="pv-model-box">
+      <select class="pv-model" data-name="${esc(p.name)}" aria-label="${esc("Model for "+name)}" title="Pick a model this backend serves: it fills the generation fields below (review, then Save changes)">
+        <option value="">choose a model…</option>
+        ${models.map(m=>`<option value="${esc(m.id)}">${esc(m.label||m.id)}${m.note?` · ${esc(m.note)}`:""}</option>`).join("")}
+        <option value="${PV_CUSTOM}">custom model id…</option>
+      </select>
+      <input class="pv-model-custom" data-name="${esc(p.name)}" aria-label="${esc("Custom model id for "+name)}" placeholder="a model id this backend serves" spellcheck="false" autocomplete="off" hidden>
+      <p class="pv-model-note"></p>
+    </div>`:"";
+  return picker+(bad.length?`<p class="pv-model-bad">${bad.map(esc).join(" · ")}</p>`:"");
+}
+function pvModelNote(sel){
+  const m=((state.pvModels||{})[sel.dataset.name]||[]).find(x=>x.id===sel.value);
+  sel.closest(".pv-model-box").querySelector(".pv-model-note").textContent=
+    m?[m.label&&m.label!==m.id?m.id:"",m.note||""].filter(Boolean).join(" · "):"";
+}
+/* A model id only means something to the backend that serves it, so choosing one of provider
+   X's models points generation at X too (the Use button's rule). */
+function pvChooseModel(s,name,id){
+  const p=(s.providers||[]).find(x=>x.name===name);
+  if(liveVal("generation.provider")!==name){
+    setField("generation.provider",name);
+    if(p&&p.base_url)setField("generation.base_url",p.base_url);
+  }
+  setField("generation.model",id);
+  toast(`${id} — press Save changes to apply`,0);
+}
 function renderProviders(s){
   const box=$("#set-providers");if(!box)return;
   const list=s.providers||[];
+  state.pvModels=Object.fromEntries(list.map(p=>[p.name,Array.isArray(p.models)?p.models:[]]));
   if(!list.length){box.innerHTML="";return}
   const rows=list.map(p=>{
     const keyed=!!p.api_key_env;
@@ -5219,6 +6342,7 @@ function renderProviders(s){
         ${p.label&&p.label!==p.name?`<code style="margin-left:5px">${esc(p.name)}</code>`:""}<span class="pv-state"></span>
         ${p.description?`<div class="hint" style="margin:3px 0 0">${esc(p.description)}</div>`:""}
         <div class="pth">${esc(p.base_url||"(sdk default)")} · ${esc(p.model||"—")} · ${esc(p.kind)}</div>
+        ${pvModelsHtml(p)}
         ${keyBox}
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
@@ -5264,6 +6388,7 @@ async function switchVault(path){
     const r=await api("/api/vaults/switch",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({path})});
     toast(r.note||"Switched — restart :8051 + :8052");loadVaults();loadSettings();
+    loadActiveVault();refreshQueryCatalogs();   // the per-vault memory follows now, the lists with :8051
   }catch(e){toast(e.message,1)}
 }
 $("#vault-add").onclick=async()=>{
@@ -5304,6 +6429,23 @@ $("#set-save").onclick=async()=>{
     toast(r.note||"saved",0);loadSettings();
   }catch(e){toast(e.message,1)}
 };
+
+/* ---------- info: footer links (webui.footer_links, contract 2.4) ----------
+   GET /api/settings carries {links, problems}. The server already refused any url that is not
+   absolute http(s), and this checks again before it builds a link; refused entries are listed
+   rather than dropped in silence. No links and no problems = no footer. */
+function renderInfoFooter(f,err){
+  const el=$("#info-foot");if(!el)return;
+  if(err){el.hidden=false;el.innerHTML=`<p class="hint if-bad">The footer links could not be read: ${esc(err)}</p>`;return}
+  const links=((f&&f.links)||[]).filter(l=>/^https?:\/\//i.test(String(l.url||"")));
+  const problems=(f&&f.problems)||[];
+  const groups=[];
+  links.forEach(l=>{const g=l.group||"";let x=groups.find(y=>y.g===g);if(!x)groups.push(x={g,items:[]});x.items.push(l)});
+  el.hidden=!links.length&&!problems.length;
+  el.innerHTML=groups.map(x=>`<div>${x.g?`<span class="kicker">${esc(x.g)}</span>`:""}<ul>${x.items.map(l=>
+      `<li><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}${icon("arrow-up-right")}</a></li>`).join("")}</ul></div>`).join("")+
+    (problems.length?`<p class="hint if-bad">webui.footer_links: ${problems.map(esc).join(" · ")}</p>`:"");
+}
 
 /* ---------- info: query vs ingestion diagram toggle ---------- */
 $$(".dgbtn").forEach(b=>b.onclick=()=>{
@@ -5469,7 +6611,7 @@ async function loadActiveVault(){
     chip.textContent="vault ?";chip.title="Could not read the active vault: "+e.message;
     toast("active vault: "+e.message+" — query history is unavailable until it loads",1);
   }
-  qhMigrate();qhRender();
+  qhMigrate();qhRender();qpRestore();
 }
 
 /* ---------- query history (browser-local, last 20, one list per vault) ----------
@@ -5576,7 +6718,7 @@ $("#rag-restart").onclick=async()=>{
       let h=null;
       try{h=await authFetch(state.ragApi+"/health").then(x=>x.json())}catch(e){}
       if(h&&h.ready){clearInterval(poll);reset();
-        $("#dot-rag").className="dot ok";toast(`query API ready ✓ (${secs()}s)`);return}
+        $("#dot-rag").className="dot ok";toast(`query API ready ✓ (${secs()}s)`);afterRagRestart();return}
       if(h&&h.state==="failed"){clearInterval(poll);reset();
         showRagFailure(":8051 started but could not build its pipeline",
                        h.error||"",await ragLogTail(60));
@@ -7241,10 +8383,10 @@ window.addEventListener("hashchange",()=>navTo(location.hash.slice(1)));
      below because the Query tab is the default tab: the gate has to settle
      before the user can look at it. */
   try{const s=await api("/api/settings");state.ragApi=s.rag_api;state.jsonls=s.jsonl_files;state.vaultPath=s.vault_path;
-      applyExperimentalGates(s.experimental)}catch(e){}
+      applyExperimentalGates(s.experimental);renderInfoFooter(s.footer)}catch(e){renderInfoFooter(null,e.message)}
   loadReleases().catch(e=>{const c=$("#ver-chip");c.textContent="v?";c.classList.add("warn");
     c.title="release check failed: "+e.message});
-  /* The comparison catalog is only fetched when its panel is actually open —
+  /* The query catalogs are only fetched when the Query tab is actually open —
      booting straight into two :8051 calls made a stopped query API look like a
      broken console on every page load. */
   state.booted=true;

@@ -92,8 +92,10 @@ goes only through `noetrix_remove`. The full list of ops is one call away:
 `noetrix_read` with `op: "GET /api/schema"`, and `GET /schema` for `:8051`.
 
 Not exposed: the console page `GET /`, the binary routes (`/api/ocrstudio/page.png`,
-`/api/ocrstudio/mask.png`, `/api/import/file`, `POST /api/ocrstudio/export`) and the
-multipart uploads `POST /api/upload` and `POST /api/ocrstudio/upload`. Use the
+`/api/ocrstudio/mask.png`, `/api/import/file`, `POST /api/ocrstudio/export`), the
+multipart uploads `POST /api/upload` and `POST /api/ocrstudio/upload`, and the
+Server-Sent Events streams `POST /query/stream` and `POST /compare/stream`
+(`noetrix_query` and `noetrix_compare` give the same answers in one piece). Use the
 console or plain HTTP for those.
 
 ### Tiers, annotations and prompts
@@ -271,7 +273,7 @@ The `mcp:` block of `config.yaml`:
 |---|---|
 | `port` | The HTTP port (`--http` only). |
 | `startup_retry_s` | How long the first `tools/list` waits for both services: one that refuses connections, or `:8051`'s `/schema` answering `503` while the pipeline loads. Each request is capped by what is left of the wait. |
-| `timeouts_s` | The server's own HTTP timeout per call to the services: `default`, `query`, `compare`, and `job_log_margin`, added to a job-log call's `wait`. With `gated` or `full` [citation audits](api.md#citation-audit) (or profile `strict`), set `query`, and any SDK `timeout`, above retrieval + generation + about three times `generation.audit.timeout_s` (the client's retries), and `compare` above that once per generated branch (a query-mode `/compare` runs its branches one after another, up to `branch_limits.query`), or the bridge gives up before the answers the fail-soft audit keeps. |
+| `timeouts_s` | The server's own HTTP timeout per call to the services: `default`, `query`, `compare`, and `job_log_margin`, added to a job-log call's `wait`. With `gated` or `full` [citation audits](api.md#citation-audit) (or profile `strict`), set `query`, and any SDK `timeout`, above retrieval + generation + about three times `generation.audit.timeout_s` (the client's retries), and `compare` above the retrieval of every branch plus one generation with its audit (a query-mode `/compare` retrieves one branch at a time, then generates all of them at once, up to `branch_limits.query`), or the bridge gives up before the answers the fail-soft audit keeps. |
 | `search_defaults` | `include_text` and `max_sources` for `noetrix_search`, filled in only when the agent left them unset. |
 
 The service URLs come from the existing keys (`webui.rag_api`, `webui.port`);

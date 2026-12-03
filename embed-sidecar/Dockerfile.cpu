@@ -1,0 +1,50 @@
+# EmbeddingGemma 2 sidecar -- CPU build, linux/arm64 (Apple Silicon) and amd64.
+#
+# The same server.py as Dockerfile (the GPU, amd64-only image) on a CPU torch, for
+# a host with no NVIDIA card: the Mac demo embeds its QUERIES here
+# (deploy/package/docker-compose.mac.yml). A query is a few dozen tokens; building
+# a collection on a CPU is hours and is not what this image is for.
+#
+#   docker build -f Dockerfile.cpu -t noetrix-embed:cpu embed-sidecar/
+#   docker run --rm -p 127.0.0.1:8104:8104 -e EMBED_MAX_SEQ_LENGTH=1024 \
+#       -e HF_HUB_OFFLINE=1 -v /path/to/hf:/hf_cache:ro noetrix-embed:cpu
+#
+# The weights are not in the image: mount an HF cache holding
+# hub/models--google--embeddinggemma-2 at /hf_cache (the model is gated; with
+# HF_HUB_OFFLINE=1 nothing is downloaded), or a writable volume plus HF_TOKEN.
+
+# The multi-arch index the app image pins too, so it resolves per platform.
+FROM python:3.11.17-slim-bookworm@sha256:0a310eeecf4e1f5a0743f9a6520c90c88d089c903ca5fd283f501e3a805f5f89
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+WORKDIR /srv
+
+COPY requirements-cpu.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
+
+COPY server.py /srv/server.py
+
+RUN groupadd --gid ${APP_GID} embed \
+ && useradd --uid ${APP_UID} --gid ${APP_GID} --home-dir /tmp \
+            --no-create-home --shell /usr/sbin/nologin embed \
+ && mkdir -p /hf_cache && chown ${APP_UID}:${APP_GID} /hf_cache
+
+# CPU on purpose: server.py refuses to fall back from cuda by itself. HOME is /tmp,
+# not the cache, so a read-only cache mount leaves the process a writable home.
+ENV HF_HOME=/hf_cache \
+    HOME=/tmp \
+    EMBED_DEVICE=cpu \
+    EMBED_HOST=0.0.0.0 \
+    EMBED_PORT=8104 \
+    PYTHONUNBUFFERED=1
+
+USER ${APP_UID}:${APP_GID}
+
+EXPOSE 8104
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=5 \
+  CMD ["python", "-c", "import os, urllib.request as u; u.urlopen('http://127.0.0.1:%s/health' % os.environ.get('EMBED_PORT', '8104'), timeout=4)"]
+
+CMD ["python", "/srv/server.py"]

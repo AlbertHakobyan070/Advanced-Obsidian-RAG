@@ -15,6 +15,7 @@ Usage:
 """
 from __future__ import annotations
 
+import collections.abc as cabc
 import json
 import re
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from src.generation.citation_audit import check, resolve_mode
-from src.llm.llm_client import LLMClient
+from src.llm.llm_client import LLMClient, _headroom_for, _is_claude
 from src.prompts.loader import load_prompt
 from src.retrieval.retriever import RetrievedDoc
 from src.utils.citations import CITATION_RE, CONFIDENCE_RE
@@ -42,6 +43,9 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 # provenance.generated_only_confidence compares levels by this order; UNKNOWN
 # ranks lowest, so a cap never touches it.
 _RANK = {"UNKNOWN": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
+# The audit's verdicts budget. A thinking model's thinking comes on top of it, as
+# its provider's thinking_headroom (LLMClient.complete).
+_VERIFY_MAX_TOKENS = 500
 
 
 def _strip_reasoning(text: str) -> str:
@@ -89,6 +93,16 @@ class Answer:
     # The citation audit (generation.audit_mode); None when the mode is off.
     # `verification` and each citation's `supported` stay the LLM pass's own.
     audit: dict[str, Any] | None = None
+    # generate_stream() only: True when the text arrived as a stream, False when it
+    # came in one piece. None from generate().
+    streamed: bool | None = None
+    # The model that wrote the answer (a refusal fallback or a routing proxy can make
+    # it another than the one asked for), and the LLMResponse's `fallback` {from, to}.
+    served_model: str | None = None
+    fallback: dict[str, str] | None = None
+    # Why the model stopped (LLMResponse.stop_reason). "max_tokens" = the text is
+    # cut off: an unfinished answer, which callers must not present as a whole one.
+    stop_reason: str | None = None
 
 
 def _overall(citations: list[Citation], error: str | None) -> str:
@@ -221,32 +235,77 @@ class Generator:
         resolved against `docs`, then the citation audit: `audit_mode` for
         this call, else the configured mode (citation_audit.py). A failing
         generation call raises; only the audit's LLM pass is fail-soft, and
-        its failure is reported in `audit["error"]`."""
+        its failure is reported in `audit["error"]`. An answer the model
+        stopped at max_tokens comes back with stop_reason "max_tokens": cut
+        off, for the caller to mark as such."""
         # The per-call mode beats the configured one; a bad one raises before any LLM call.
         mode = self.audit_mode if audit_mode is None else resolve_mode(audit_mode, False)
         if not docs:
-            return Answer(
-                text="Your notes don't contain anything relevant to this question.",
-                confidence="LOW",
-                citations=[],
-                sources=[],
-                timings={},
-            )
+            return self._nothing_relevant()
 
         tr = StageTrace()
-        cap = self.generated_only_cap
+        prompt, generated = self._prompt(query, docs)
+        with tr.span("generate"):
+            # max_tokens None = the client's configured default (generation.max_tokens).
+            resp = self.llm.complete(**prompt, max_tokens=max_tokens)
+        return self._answer(resp, docs, generated, mode, tr)
+
+    def generate_stream(
+        self, query: str, docs: list[RetrievedDoc],
+        max_tokens: int | None = None, audit_mode: str | None = None,
+    ) -> cabc.Generator[str, None, Answer]:
+        """generate() with the answer text yielded as it arrives (POST /query/stream).
+        It RETURNS the Answer generate() builds from that same text: same parsing,
+        citations, confidence and audit (`ans = yield from gen.generate_stream(...)`),
+        with `streamed` set. A client without stream(), or one whose provider is
+        marked `stream: false`, answers through complete(): its whole text is
+        yielded once and `streamed` is False. No docs: nothing is yielded."""
+        mode = self.audit_mode if audit_mode is None else resolve_mode(audit_mode, False)
+        if not docs:
+            answer = self._nothing_relevant()
+            answer.streamed = False
+            return answer
+
+        tr = StageTrace()
+        prompt, generated = self._prompt(query, docs)
+        streams = bool(callable(getattr(self.llm, "stream", None))
+                       and getattr(self.llm, "streams", True))
+        with tr.span("generate"):
+            if streams:
+                resp = yield from self.llm.stream(**prompt, max_tokens=max_tokens)
+            else:
+                resp = self.llm.complete(**prompt, max_tokens=max_tokens)
+                yield resp.text
+        answer = self._answer(resp, docs, generated, mode, tr)
+        answer.streamed = streams
+        return answer
+
+    @staticmethod
+    def _nothing_relevant() -> Answer:
+        """The fixed answer when no source reached the generator; no LLM call."""
+        return Answer(
+            text="Your notes don't contain anything relevant to this question.",
+            confidence="LOW",
+            citations=[],
+            sources=[],
+            timings={},
+        )
+
+    def _prompt(self, query: str, docs: list[RetrievedDoc]) -> tuple[dict[str, str], frozenset]:
+        """The generation prompt over `docs`, and the ids of the generated ones among them."""
         generated: frozenset = frozenset()
-        if self.label_generated or cap:
+        if self.label_generated or self.generated_only_cap:
             generated = frozenset(d.id for d in docs
                                   if provenance_of(d.metadata, self.provenance) == "generated")
         context = self._format_context(docs, generated if self.label_generated else frozenset())
-        with tr.span("generate"):
-            resp = self.llm.complete(
-                system=self._gen_prompt["system"],
-                user=self._gen_prompt["user"].format(query=query, context=context),
-                # None = the client's configured default (generation.max_tokens).
-                max_tokens=max_tokens,
-            )
+        return {"system": self._gen_prompt["system"],
+                "user": self._gen_prompt["user"].format(query=query, context=context)}, generated
+
+    def _answer(self, resp: Any, docs: list[RetrievedDoc], generated: frozenset, mode: str,
+                tr: StageTrace) -> Answer:
+        """The Answer for one completion: the single post-processing path of
+        generate() and generate_stream()."""
+        cap = self.generated_only_cap
         with tr.span("parse"):
             raw = resp.text
             raw = _strip_reasoning(raw)
@@ -265,7 +324,13 @@ class Generator:
             sources=docs,
             usage=resp.usage,
             audit=audit,
+            # getattr: a stand-in client's reply may carry none of these.
+            served_model=getattr(resp, "model", None),
+            fallback=getattr(resp, "fallback", None),
+            stop_reason=getattr(resp, "stop_reason", None),
         )
+        if answer.stop_reason == "max_tokens":
+            log.warning("the answer stopped at max_tokens: it is cut off")
         # The model's own level is about its sources' support, not their origin:
         # an answer resting only on LLM-written summaries is capped, and says so.
         if (cap and citations and all(c.chunk_id in generated for c in citations)
@@ -330,11 +395,13 @@ class Generator:
                 system=self._verify_prompt["system"],
                 user=self._verify_prompt["user"].format(answer=answer_text, context=context),
                 temperature=0.0,
-                max_tokens=500,
+                max_tokens=_VERIFY_MAX_TOKENS,
                 timeout=self.audit_timeout_s,       # per attempt: the SDK still retries
             )
             # Stripped first: a <think> block's own braces would start the JSON slice.
             data = self._parse_json(_strip_reasoning(resp.text))
+            if not data and getattr(resp, "stop_reason", None) == "max_tokens":
+                raise ValueError(f"the verdict reply was cut off at max_tokens {self._verdict_room()}")
             if not data:
                 raise ValueError("no parseable JSON object in the verdict reply")
 
@@ -355,6 +422,23 @@ class Generator:
             log.warning("citation verification failed: %s", e)
             audit["error"] = f"{type(e).__name__}: {e}"
             return {"overall": "UNKNOWN", "verdicts": []}
+
+    def _verdict_room(self) -> str:
+        """The budget a verdict reply ran out of, and the settings that give it more:
+        thinking_headroom exists only on a providers: entry, effort is Claude's."""
+        llm = self.llm
+        model = str(getattr(llm, "model", ""))
+        backend = getattr(llm, "backend", None)
+        extra = _headroom_for(model, getattr(llm, "thinking_headroom", 0) or 0)
+        room = f"{_VERIFY_MAX_TOKENS} for the verdicts" + (
+            f" plus {extra} of thinking_headroom" if extra else "")
+        knobs = []
+        if backend and backend not in LLMClient.RESERVED_PROVIDERS:
+            knobs.append(f"raise providers.{backend}.thinking_headroom")
+        if _is_claude(model):
+            knobs.append("lower the effort")
+        return f"({room}): " + (" or ".join(knobs) if knobs else
+                                "only a providers: entry's thinking_headroom adds room")
 
     @staticmethod
     def _parse_json(text: str) -> dict | None:

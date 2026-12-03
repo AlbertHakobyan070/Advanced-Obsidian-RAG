@@ -101,6 +101,17 @@ name `embed` (and `embed-l512` for the 512-token entry), which is what
 `config.example.yaml`'s container rewrite points `eg2` / `eg2_l512` at. See
 `deploy/README.md`.
 
+`Dockerfile.cpu` (with `requirements-cpu.txt`: the same pins on CPU torch wheels)
+is the same server for a host with no NVIDIA card, amd64 or arm64. It is meant for
+**query** embedding: the Mac demo install serves the `eg2` collection with it
+(`deploy/package/docker-compose.mac.yml`). The weights are mounted, never baked in.
+
+```bash
+docker build -f Dockerfile.cpu -t noetrix-embed:cpu embed-sidecar/
+docker run --rm -p 127.0.0.1:8104:8104 -e EMBED_MAX_SEQ_LENGTH=1024 \
+    -e HF_HUB_OFFLINE=1 -v /path/to/hf:/hf_cache:ro noetrix-embed:cpu
+```
+
 ## Building a collection with it
 
 The sidecar only embeds. Collections are built by the project, into a NEW

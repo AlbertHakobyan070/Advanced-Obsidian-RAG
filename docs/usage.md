@@ -162,7 +162,7 @@ actually ran, confidence and timing — so an agent tuning hyperparameters can s
 it already tried instead of re-deriving it.
 
 `GET /compare/options` returns ready-to-post `/compare` branches for each
-dimension (presets, profiles, rerank methods, generation backends) together with the live
+dimension (presets, profiles, rerank methods, generation backends, models) together with the live
 branch caps — so building a comparison never means joining `/schema` and
 `/providers` by hand.
 
@@ -191,6 +191,12 @@ Branches that differ only by provider/model reuse one exact evidence set. This m
 generation-backend comparison about answer behavior instead of retrieval noise. A
 generation failure stays on that branch; a retrieval/reranker failure marks the branch
 as a retrieval error without discarding successful siblings.
+
+Retrieval runs one branch at a time, because the branches share the cross-encoder. In
+`query` mode the generation calls then run at the same time, one per branch, so a
+Haiku / Sonnet / Opus tree takes about as long as its slowest model rather than the
+sum of all three. A local server that answers one request at a time queues them.
+Each row's `generation.ms` is its own call's time, beside its `generation.usage`.
 
 `fetch-web --format pdf` prints the fully rendered page through headless Chromium
 (LaTeX, tables and highlighted code exactly as the site shows them) instead of
@@ -272,6 +278,73 @@ file node for it alone, and the LLM client refuses images for any other entry
 rather than letting an endpoint drop them without a word. Set it only after
 checking that the endpoint's model accepts images, and not on a router whose
 model can change from one request to the next.
+
+An entry's `models:` list (plain ids, or `{id, label, note}`) is what the console's
+Settings tab offers for `generation.model`; any other id can still be typed. It is
+also `GET /compare/options`' `model` dimension: one query-mode branch per listed
+model, with its `note`, marked unavailable while its provider's key is missing. A
+model comparison therefore needs no hand-built branches. The list lives in the registry entry, never in code: a live `config.yaml`
+written before 0.34 has no `claude` entry, so copy the entry from
+`config.example.yaml` to get the Claude models listed. An
+entry marked `stream: false` says its endpoint cannot stream: `POST /query/stream`
+then sends the whole answer as one `delta`. The OpenAI-compatible client asks for
+`stream_options.include_usage`, so token usage reaches the final event. An endpoint
+that refuses that field needs `stream: false`.
+
+The `openai_api` and `gemini_api` entries have not been tried against their
+endpoints yet. The comments above them in `config.example.yaml` say what may need
+to change.
+
+### Claude (Anthropic API)
+
+1. **Key.** Put an Anthropic API key in `ANTHROPIC_API_KEY`, either through the
+   console's Settings tab (which writes it to the gitignored `.env`) or by hand in
+   `.env`. Restart the query service. The key comes from console.anthropic.com; a
+   Claude Pro/Max subscription is not one.
+2. **Provider and model.** Set `generation.provider: claude` and
+   `generation.model` to one of the `claude` entry's `models:`, for example
+   `claude-opus-5-5`. A `config.yaml` written before 0.34 has no `claude` entry:
+   copy it from `config.example.yaml` into `providers:` first. Without it the
+   query service does not start (`generation.provider = 'claude' is not in the
+   providers: registry`).
+3. **Effort (optional).** `generation.effort: low | medium | high | xhigh | max`
+   trades depth for speed and cost. `null` keeps the model's own default.
+   `config.example.yaml` ships `low`, which has no effect on non-Claude models.
+   `xhigh` and `max` think far longer: give them a `thinking_headroom` of at least
+   64000 on the `claude` entry, or answers come back cut off.
+
+Claude models from Opus 4.7, Sonnet 5 and Haiku 5.5 on take no sampling
+parameters, so `generation.temperature` is not sent to them on an
+`anthropic`-kind provider (such as the `claude` entry). Older Claude models still
+get it, as does every other backend, including a Claude model reached through an
+OpenAI-compatible proxy. Effort goes only to a model that takes that level
+(Claude Haiku 4.5 and Sonnet 4.5 have none, nor does Opus 4.5, whose effort needed
+a beta header this client does not send; Opus 4.6 and Sonnet 4.6 have no `xhigh`);
+otherwise the call runs without it and the log says so.
+
+A Claude model's thinking counts against the `max_tokens` a call sends. The
+`claude` entry's `thinking_headroom` (8000 in `config.example.yaml`) is added to
+each call's own budget: `generation.max_tokens` for the answer, and the fixed
+caps of the short side calls (the citation audit's verify pass 500 tokens, query
+decomposition 300, HyDE 200). Claude models before Opus 5, Sonnet 5 and Haiku 5.5
+think only when a request asks, which this client never does, so they get no
+headroom. A call above about 21,333 tokens in all goes to the API as a stream,
+which the SDK requires, unless it has its own timeout (the audit's): that one
+stays a plain request, so the timeout still bounds it. An answer that still runs
+out comes back marked `generation.truncated: true`. One that ran out before
+writing any text is a generation error that says so.
+
+Claude Opus 5.5, Sonnet 5.5 and Fable 5.2 (and Opus 5 and Fable 5.1) can
+recover from some safety refusals. When a classifier declines a question, the
+API re-runs it on the model Anthropic recommends for that category (a
+server-side fallback, on by default; `generation.refusal_fallback: false` turns
+it off). Not every category has a fallback model, and which do depends on the
+model: on Sonnet 5.5 only `cyber` and `frontier_llm` declines are re-run, and
+Opus 5.5 and Fable 5.2 never re-run a `reasoning_extraction` decline. Claude
+Haiku has no fallback at all. A refusal that is not recovered is a generation
+error, never an empty answer. When the fallback answers, `generation.served_model`
+names the model that wrote the answer and `generation.fallback` is
+`{"from", "to"}`; `generation.model` stays the model asked for.
 
 ## The Corpus Ledger console (`:8052`)
 

@@ -1,0 +1,16 @@
+# CPU build of the measured stack (requirements.txt is the CUDA one), for
+# Dockerfile.cpu: linux/arm64 (Apple Silicon) and amd64. The CPU index is required:
+# torch 2.14.1 from plain PyPI pulls CUDA 13 + triton even on aarch64.
+# The second block pins what decides tokenization and loading to the versions the
+# GPU venv that built the stored vectors ran (<gpu-venv>).
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+torch==2.14.1+cpu
+torchvision==0.29.1+cpu
+sentence-transformers==6.1.0
+transformers==5.19.0
+
+tokenizers==0.23.3
+huggingface-hub==1.33.0
+safetensors==0.8.0
+numpy==2.4.6

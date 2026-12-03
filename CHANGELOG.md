@@ -15,6 +15,260 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.34.0] - 2026-12-03
+
+### Added
+- Claude on current models. `config.example.yaml` ships a `claude` provider entry (`kind: anthropic`,
+  `model: claude-opus-5-5`, `api_key_env: ANTHROPIC_API_KEY`, `thinking_headroom: 8000`) whose
+  `models:` list holds Claude Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.2, while
+  `generation.provider` still ships as `freellmapi`, so a fresh install needs no Anthropic key. To
+  answer with Claude, put the key in `ANTHROPIC_API_KEY` (the console's Settings tab writes it to
+  `.env`), set `generation.provider: claude` and a `generation.model` from that list, and restart
+  `:8051`. A `config.yaml` written before 0.34 has no `claude` entry: copy it from
+  `config.example.yaml` into `providers:` first, or the query service fails at startup because
+  `generation.provider = 'claude'` is not in the `providers:` registry. The pinned `anthropic` 0.87.0
+  needs no upgrade.
+  - `generation.effort` (`null`, `low`, `medium`, `high`, `xhigh` or `max`; ships as `low`; absent or
+    `null` leaves the model's own default) goes out as `output_config.effort`, and only to a Claude
+    model on an `anthropic`-kind provider that takes that level (Claude Haiku 4.5 and Sonnet 4.5, for
+    example, take none, and Opus 4.6 and Sonnet 4.6 no `xhigh`). Otherwise the call runs without it and
+    the log says so, so `low` changes nothing for other models.
+  - `generation.refusal_fallback` (ships as `true`; absent means `true`): on an `anthropic`-kind
+    provider, for `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-fable-5-2`, `claude-opus-5` and
+    `claude-fable-5-1`, a question a safety classifier declines is re-run inside the same call on the
+    model Anthropic recommends for that refusal category (the beta `server-side-fallback-2026-07-01`,
+    with `fallbacks: "default"`). Not every category has a fallback model, and Claude Haiku has none;
+    `false` turns it off. A decline that no fallback answers is a generation error naming the model
+    and, when the API gives it, the refusal category, never an empty answer.
+  - Either key with a value outside its allowed values fails the query service's startup, naming the
+    key.
+  - A `providers:` entry's `thinking_headroom` (a whole number of tokens, 0 or more; absent or `null`
+    means 0) is added on top of each call's own `max_tokens`, since a Claude model's thinking counts
+    against it: the answer's `generation.max_tokens` (or the request's `max_tokens`), and the fixed
+    budgets of the audit's verify pass (500), query decomposition (300) and HyDE (200). A Claude model
+    before Opus 5, Sonnet 5 and Haiku 5.5, which never thinks here, gets none. Effort `xhigh` or `max`
+    needs a headroom of 64000 or more. On an `anthropic`-kind provider, a reply that spends the whole
+    budget before writing any text is a generation error that names the budget; an answer cut off
+    after some text comes back with `generation.truncated: true`.
+  - The reserved legacy provider `anthropic` (`generation.provider: anthropic`, which an unset
+    `generation.provider` also means) follows the same request rules: no sampling parameter on
+    current Claude models, and `generation.effort` and the refusal fallback on the models that take
+    them. Its default model, `claude-sonnet-4-20250514`, takes neither, so set `generation.model`;
+    and it gets no thinking headroom, which only a `providers:` entry carries. Use the `claude` entry.
+  - `openai_api` (the OpenAI API) and `gemini_api` (Google AI Studio's OpenAI-compatible endpoint)
+    entries, each with a `models:` list. Neither has been tried against its endpoint, and the comment
+    on `openai_api` says the endpoint may refuse it: OpenAI's docs say to leave `temperature` out on
+    its current models and to use `max_completion_tokens` instead of `max_tokens`, and this client
+    still sends both.
+- `POST /query/stream`: `/query` as Server-Sent Events, with `/query`'s body, bearer-token and
+  Host/Origin guard, profiles and `audit_mode`. Events: `retrieval` once (`{sources, retrieval}`, no
+  source marked cited yet), `delta` (`{text}`) as the model writes, then `done`, the complete object
+  `/query` returns plus `generation.streamed` (`false` when the text came in one piece); or a terminal
+  `error` (`{error, status}`) in place of `done`. A `delta` is display text: the server withholds
+  `<think>` blocks and the `CONFIDENCE:` line, and holds back only what may still become one of them;
+  `done` stays the authority on the answer. `status` is 400 for a bad request, 409 for route mode
+  without its sidecar, the provider's own HTTP status when a failed generation has one, 500 for
+  anything unexpected, and `null` otherwise, an error the provider sends inside a stream it already
+  opened included. A failure after some `delta` events still ends in `error`, never in `done`: the
+  text already shown is not an answer. With `retrieve_only: true` the stream is `retrieval`, then
+  `done`. A comment line every 15 s keeps proxies from closing a quiet stream, and failures before
+  the stream opens keep their HTTP status, as on `/query` (503 while the pipeline is not ready). The
+  route has the `read` tier, `GET /schema` describes it, and MCP does not expose it (`noetrix_query`
+  gives the same answer in one piece). A client that hangs up closes the upstream LLM stream at the
+  next piece of answer text, not at once: a worker waiting on the provider (Claude thinking before
+  its first word, the audit's LLM pass) finishes that wait first. Once the stream opens, every line
+  ends in CRLF, so a hand-written `fetch()` reader must split events on a blank line with either
+  line ending, not on `\n\n` alone. `GET /history` records a call that reaches `done` as
+  `/query/stream` (`/query/stream(retrieve_only)` without generation); one that ends in `error` is
+  not recorded.
+  - A `providers:` entry marked `stream: false` (absent means `true`) answers through one plain call,
+    sent as one `delta`. The OpenAI-compatible client asks for `stream_options.include_usage`, so an
+    endpoint that refuses that field needs `stream: false`; one that answers a stream request without
+    streaming ends in `error`, naming that fix. A Claude stream that ends before the message is
+    finished also ends in `error`, never in a `done` with a cut-off answer.
+  - `requirements.txt` pins `sse-starlette==3.5.0`, which `serve_api.py` imports at startup: install
+    it before restarting `:8051`.
+- `POST /compare/stream`: `/compare` as Server-Sent Events. Events: `branch_retrieval`
+  (`{branch, sources, retrieval}`) per branch, in request order, as its retrieval finishes;
+  `branch_delta` (`{branch, text}`, display text as on `/query/stream`), interleaved across the
+  query-mode branches as they write; `branch_done` (`{branch, row}`, that branch's `/compare` row) per
+  branch; then `done`, the complete `/compare` response. `error` takes the place of `done` only for a
+  failure of the whole request (409 for route mode without its sidecar, 500 for anything unexpected);
+  a branch's own failure is in its row. The 400s for duplicate branch ids or too many query branches,
+  and the 503 while the pipeline loads, come back before the stream opens. A client that hangs up
+  stops each branch at its next piece of text, where it closes its own LLM stream; a call that sends
+  no text (the audit's verify pass, the one call of a `stream: false` backend) runs to its end first.
+  `read` tier, a comment line every 15 s, CRLF line endings as on `/query/stream`, not exposed over
+  MCP. `GET /history` records a call that reaches `done` as `/compare/stream`.
+- `GET /compare/options` has a `model` dimension (query mode): one branch per entry of each
+  provider's `models:` list, in list order, as `{id: "model_<provider>_<model>", label, note,
+  provider, model, available, unavailable_reason}`, ready to post. A provider without its key has its
+  models listed with `available: false` and the `provider` dimension's reason. Characters a branch id
+  cannot hold become `-`, ids are cut to 64 characters and labels to 100, and `problems` names each
+  `models:` item that could not be read, and each model whose branch id another already took, instead
+  of dropping it without a word. A `models:` item is a plain id or `{id, label, note}`. The lists come
+  only from the registry: a `config.yaml` without the `claude` entry lists no Claude models.
+- On every generated answer (`/query`, `/answer`, the `done` event of `/query/stream` and each
+  query-mode `/compare` row), `generation` adds `served_model` (the model that wrote the answer, while
+  `model` stays the model asked for; `null` when no model was called, as for the fixed answer when no
+  source reaches the generator), `fallback` (`{from, to}` when the refusal fallback answered, else
+  `null`), `stop_reason` (the provider's reason, where an OpenAI-compatible `length` reads
+  `max_tokens` and `stop` reads `end_turn` and any other finish reason passes through as sent; `null`
+  when the provider gave none) and `truncated` (`true` when the answer stopped at `max_tokens`: it is
+  cut off). `generation.usage` counts every attempt of the call, a declined one before a fallback
+  included. Each query-mode `/compare` row's `generation` also carries `ms`, that call's own
+  wall-clock time (absent when the call never ran).
+- `embed-sidecar/Dockerfile.cpu`, with `requirements-cpu.txt`: the EmbeddingGemma 2 sidecar's
+  `server.py` on CPU torch wheels, to embed queries on a host with no NVIDIA card. It has been built
+  and run on arm64 (Apple silicon); the amd64 build is untested, and CI does not build this image.
+  Its tokenizer and loading pins (`tokenizers`, `huggingface-hub`, `safetensors`, `numpy`) are those
+  of the GPU environment that built the stored vectors, the weights are mounted, never baked in, and
+  the image runs as a non-root user.
+- Live answers in the console's Query tab. With Settings › Appearance › **Live output** on (the
+  default, kept in this browser), **Ask** reads `POST /query/stream`: the sources show first, then the
+  text grows with a caret while a meter shows the time to the first token, an estimated rate (tokens
+  per second, or characters per second when the text is mostly in another script, such as Armenian)
+  and the elapsed time (with **Preview (md + LaTeX)** ticked the text renders as markdown, and LaTeX
+  is typeset once the answer is final). The cited answer from `done` then replaces it, with a summary
+  line. An `error` event shows an alert with its message, and its status when the event carries one,
+  and keeps the text that arrived. A query API without the route (404 or 405), a reply that is not an
+  event stream, or a stream that ends or breaks before `done` falls back to `POST /query`, whose
+  answer is typed out (not under reduced motion or in a hidden tab) and labelled as a replay, with the
+  reason. **Search only** does not stream (it still posts `/search`), and with Live output off **Ask**
+  waits for `/query` as before. **Copy** and **.md** appear once an answer has finished arriving,
+  not while it streams or types out, nor after an `error` event; **Search only** results never offer
+  them.
+- The console's **Compare** menu adds **Models** and **Profiles** from `GET /compare/options`, offered
+  only when the query API lists them: a 404 from an older one hides them, and any other failure shows
+  in the catalog line. A model branch posts `{provider, model}` and always generates answers; an
+  unavailable model stays listed, disabled, with its reason beside its name, an available one shows
+  its `note` there (its model id when it has no note), and the items `/compare/options` reports under
+  `problems` are listed. A tree with generated answers opens with a table of its branches (model,
+  confidence, **Generation**, the LLM call's own time from `generation.ms`, the first token when it
+  streamed, timed like Generation from the end of the last branch's retrieval, tokens in / out from
+  `generation.usage`, and an **est.** cost), sets the answers side by side under each branch's model
+  id, lists the evidence once when every branch retrieved the same chunks (each source naming the
+  branches whose answer cited it), and shows "—" in the table for any number the server did not
+  send. The table's footer adds the whole tree's time, retrieval included, and the estimate summed
+  over the branches it can price (saying how many when only some can be); each answer's card repeats
+  the figures it has as chips, leaving out any it lacks. The estimate
+  is tokens × list prices from a table in the page covering Claude Haiku 5.5 (with its own rate for
+  prompts over 100K tokens), Sonnet 5.5, Opus 5.5 and Fable 5.2; a model not in it gets no estimate,
+  and the page labels the figure "list prices × tokens; not a bill". With Live output on, a generated
+  tree streams `POST /compare/stream`, each branch typing into its own column at the same time; a
+  column keeps following its text unless the reader has scrolled up in it. Without the route, or when
+  the stream ends before `done`, it falls back to `POST /compare` with a spinner per branch and says
+  why; an `error` event keeps what arrived under an alert.
+- A **Profile** select on the console's Query tab, beside Query preset: **Config default**, then the
+  profiles `GET /schema` lists, each option's tooltip showing the fields it fills. The profile and
+  preset lists load the first time the Query tab is shown, in any mode; a failed load is retried
+  while the tab is open (after 5 s, doubling to a minute, eight times in all), and the lists reload
+  after a vault switch and when a `:8051` restart reports ready. While no list is known the select
+  says "Profile list unavailable". The choice goes out as `profile` with Ask, Search only, Compare (in
+  every branch's shared fields; a Profiles tree sends each branch its own) and the graph's `/answer`,
+  and is remembered per vault in this browser: a vault switch, or a finished `:8051` restart, re-reads
+  the active vault and brings back its profile. Since a branch's profile fills only its retrieval, a
+  generated Compare tree also sends the selected profile's `audit_mode` (as `GET /schema` lists it)
+  as the tree's `audit_mode`, and says so above the columns; a Profiles tree sends none and says that
+  every answer gets the configured audit. A remembered profile the query API no longer lists is not
+  sent: the config default answers, the name stays remembered and shown, disabled, as "not offered by
+  this query API", and the page says so once. The echo under a result, and each compare branch's
+  request and ran lines, name the profile.
+- A model picker in the console's Settings tab, on each provider row whose entry has a `models:`
+  list: each model with its note, plus **custom model id…**. A pick stages `generation.model`, and
+  `generation.provider` (with `generation.base_url`) when the model belongs to another backend, for
+  **Save changes**. `GET /api/settings` gives each provider's `models` and `models_problems`; a
+  malformed item, such as an unquoted id YAML reads as a number, is left out of the picker and listed
+  on its row, never dropped without a word.
+- A liquid background behind the console: a WebGL noise field in the theme's own colours, drawn at a
+  third to a twelfth of the window's size at about 30 frames a second. It stops while the tab is
+  hidden, holds one still frame when paused or when the system asks for reduced motion, keeps panels
+  solid, and caps its strength so body text keeps 4.5:1 contrast (or what the theme itself reaches,
+  when that is less). Without WebGL the static background stays and the Appearance card says why.
+  Settings › Appearance › Liquid background has **pause motion**, **reset background** and sliders
+  for Speed, Circulation, Intensity and Softness (30, 55, 70 and 50 by default), kept in this
+  browser; Intensity 0 gives the plain theme background. It is on by default where the browser
+  offers WebGL.
+- Eight dark console themes after Sanzo Wada's *A Dictionary of Color Combinations*, vol. 1, each
+  named for its combination: Wada 141 · Tyrian blue, Wada 149 · Slate green, Wada 155 · Deep indigo,
+  Wada 189 · Slate olive, Wada 192 · Vandyke brown, Wada 232 · Indigo and carmine, Wada 255 · Black
+  and calamine, and Wada 340 · Black and sea green. Each uses its combination's colours, whose hex
+  values come from mattdesl/dictionary-of-colour-combinations (MIT, © 2020 Matt DesLauriers):
+  verbatim for the accent and, where they pass contrast, for links and status colours, while
+  surfaces, ink and the liquid-background colours are derived from them. The source is credited in a
+  comment beside the theme CSS. Every built-in theme now has three liquid-background colours
+  (`--liq-1` to `--liq-3`), which the custom-theme editor and Export carry.
+- Footer links on the console's Info tab, from `webui.footer_links` (`{label, url, group}` entries in
+  order, gathered under their `group`), opened in a new tab with `rel="noopener noreferrer"`. Only
+  absolute http(s) URLs become links: `GET /api/settings` (new `footer: {links, problems}`) refuses
+  any other entry, the page checks again, and refused entries are listed rather than dropped.
+  `config.example.yaml` ships the public GitHub repository and documentation links.
+
+### Changed
+- The generation prompt (`src/prompts/generation.yaml`) asks for the answer in the language of the
+  question (rule 6), even when the sources are in another language: names, acronyms, technical terms
+  and quoted text do not decide it, and numbers, amounts, dates, formulas and code are copied as the
+  sources write them. The `[n]` markers and the `CONFIDENCE:` line keep their fixed English form
+  (`CONFIDENCE: HIGH`, `MEDIUM` or `LOW`, with an ASCII colon), so parsing and the citation audit read
+  them as before; a translated level word, or the Armenian full stop (U+0589) in place of the colon,
+  reads `UNKNOWN` and the line stays in the answer text. When a non-English answer's sources do not
+  cover the question, rule 7 asks for a line in the question's language, then exactly "Your notes
+  don't cover this directly." on the next line. The fixed answer when no source reaches the generator
+  stays English, since no model is called. The citation verifier's prompt says an answer may be in a
+  different language from its sources and to judge meaning, not wording. Prompts are read once per
+  process: restart `:8051` for the new wording.
+- The citation audit's `uncited` check (every `audit_mode` but `off`; the shipped default,
+  `audit_mode: null` with `verify_citations: false`, runs none, while the shipped `balanced` and
+  `strict` profiles, or a request's own `audit_mode`, run it): an answer with no in-range citation
+  counts as an abstention only when a sentence or line of its own is one of the two fixed abstention
+  sentences, compared after normalisation. Markdown emphasis, a blockquote marker or quote marks
+  around it still count, as in 0.33, and a curly apostrophe, a different letter case, an Armenian
+  full stop or no closing period at all now count too. The exact sentence inside a longer sentence,
+  which 0.33 accepted, is now flagged `uncited`. The coverage check is unchanged and keeps only ASCII
+  letters and digits, so it cannot measure a citing sentence in Armenian script (one that holds Latin
+  terms or digits is scored on those alone, so its pass or flag is noise): use `audit_mode: full` for
+  such answers.
+- `/compare` in query mode: retrieval still runs one branch at a time (the branches share the
+  cross-encoder), but the generation calls then run at the same time, one worker per branch (at most
+  three query-mode branches), also on one shared backend; 0.33 ran the branches one after another.
+  The rows keep request order, and a tree of models (one shared retrieval) takes about as long as its
+  slowest model rather than the sum; a local server that answers one request at a time queues the
+  calls. With `gated` or `full` audits (or profile `strict`), the timeout guidance for
+  `mcp.timeouts_s.compare` (`docs/mcp.md`, `docs/operations.md`, `SKILL_RAGOPS.md`) is now the
+  retrieval of every branch plus one generation with its audit, no longer one generation per branch.
+- `python main.py index`, the full rebuild that indexes `chunks.jsonl` alone, exits 2 while any
+  `*_chunks.jsonl` lane file beside it (PDFs, notebooks, code, canvases, inbox, OCR Studio) is not
+  empty, and names those files, instead of rebuilding without them, which dropped their rows from
+  both indexes. Use `index --append <file>` or `rebuild_bm25.py`, or pass `--drop-appended-lanes`
+  when the loss is intended. An `index_rebuild` job sent to `POST /api/jobs` takes it as
+  `params: {drop_appended_lanes: true}`; the console's job form has no control for it, so a full
+  rebuild queued there fails while any lane file holds rows. An empty lane file does not block, and
+  `--append` and `--rebuild-into` are unaffected.
+- Console job chains: a job that one of these routes queues to run after another (the
+  `index_append` behind `POST /api/ingest_inbox`, behind each `POST /api/ingest_custom` group's ingest
+  (each file's, in an md group) and behind `POST /api/ocrstudio/ingest`, and the `index_append` and
+  `graph_embed` behind `POST /api/canvas/reindex`) runs only when the job before it ended `done`.
+  Otherwise it is marked `skipped`, also in its on-disk job record, and its log says why: the
+  predecessor's id and how that job ended. The job as `GET /api/jobs` and `GET /api/jobs/{jid}` return
+  it now carries `after`, the predecessor's id; the on-disk record keeps neither `after` nor the
+  reason, so a job restored after a console restart shows no `after`. The Jobs tab's **retry** button
+  and `POST /api/jobs/{jid}/retry` accept a skipped job and queue it again on its own. Jobs the page
+  queues one at a time through `POST /api/jobs` are not chained: the Ingest tab's canvas ingest with
+  "append to the index" ticked still runs its `index_append` after a failed ingest.
+- The docs: `docs/usage.md` has a Claude (Anthropic API) setup section, `docs/api.md` documents the
+  two stream routes, the `model` dimension and the new `generation` fields, and `docs/mcp.md` lists
+  both stream routes among the routes MCP does not expose.
+
+### Fixed
+- Generation on a current Claude model through an `anthropic`-kind provider failed on every call: the
+  client always sent `temperature`, which Claude models from Opus 4.7, Sonnet 5 and Haiku 5.5 on
+  refuse with a 400. Those models, and any Claude id the client does not list as older, now get no
+  sampling parameter; older Claude models keep the temperature, and any other model on that
+  protocol, such as MiniMax, gets the request it got before.
+- A citation verdict reply cut off at `max_tokens` is reported as such in `audit.error`, naming the
+  budget it ran out of, instead of "no parseable JSON object in the verdict reply"; a whole verdict
+  is kept even when the reply ran on past it.
+
 ## [0.33.0] - 2026-11-16
 
 ### Added

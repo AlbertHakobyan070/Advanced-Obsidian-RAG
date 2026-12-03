@@ -167,15 +167,29 @@ def test_query_returns_audit_and_keeps_verification_null_under_deterministic(mon
     assert llm.replies == []
 
 
+class _ByPrompt:
+    """Answers the answer prompt with ANSWER and the audit's verify prompt with VERDICTS,
+    whatever order the branches call in: /compare runs their generation concurrently."""
+    provider, model, backend = "openai", "fake", "fake"
+
+    def __init__(self):
+        self.calls = []
+
+    def complete(self, **kw):
+        verify = "Gamma rays" in kw["user"]          # only the answer under audit says it
+        self.calls.append("verify" if verify else "answer")
+        return SimpleNamespace(text=VERDICTS if verify else ANSWER, usage=None)
+
+
 def test_compare_rows_keep_verification_and_audit(monkeypatch):
-    llm = _LLM(ANSWER, VERDICTS, ANSWER, VERDICTS)
+    llm = _ByPrompt()
     _install(monkeypatch, Generator(llm))
     out = S.compare(S.CompareIn(q="q", mode="query", audit_mode="full", branches=BRANCHES))
     for row in out["branches"]:
         assert [c["supported"] for c in row["citations"]] == [True, False], row["id"]
         assert row["verification"] == json.loads(VERDICTS)        # the model's reply, overall PASS
         assert (row["audit"]["mode"], row["audit"]["escalated"], row["audit"]["overall"]) == ("full", True, "FLAG")
-    assert llm.replies == []
+    assert sorted(llm.calls) == ["answer", "answer", "verify", "verify"]
     # mode search generates nothing (a stray attempt would read ERROR), so audit_mode
     # is ignored and both keys stay null
     out = S.compare(S.CompareIn(q="q", audit_mode="full", branches=BRANCHES))

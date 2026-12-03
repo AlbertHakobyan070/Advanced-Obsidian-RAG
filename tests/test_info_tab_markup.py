@@ -11,6 +11,9 @@ getBoundingClientRect); these tests keep the three things that drift silently fr
      will report) and against the shipped config: a key in only one place shows "not in
      config.yaml" for a setting that exists, or a dot judged from a key that does not.
   3. THE SHIPPED DEFAULTS the table claims ("ships on" / "ships off") against the config.
+
+The footer (webui.footer_links, contract 2.4) is held here too: only absolute http(s) links
+reach the page, the rest are listed as problems, and the shipped config carries public links only.
 """
 import json
 import re
@@ -316,3 +319,61 @@ def test_the_citation_check_is_on_whenever_the_resolved_audit_mode_is_not_off():
     assert r.returncode == 0, r.stderr
     want = ["OFF" if resolve_mode(m, v) == "off" else "ON" for m, v in cases]
     assert json.loads(r.stdout) == want + ["ON", "OFF", "UNSET"]
+
+
+# ------------------------------------------------------------------ the footer (contract 2.4)
+
+def test_the_shipped_footer_links_are_public_https_links():
+    links = SHIPPED["webui"]["footer_links"]
+    assert links, "config.example.yaml ships no footer links"
+    for link in links:
+        assert set(link) <= {"label", "url", "group"}, link
+        assert isinstance(link["label"], str) and link["label"].strip(), link
+        assert link["url"].startswith("https://"), link
+        assert "claude.ai" not in link["url"], link     # private artifact links go only in a local config.yaml
+
+
+def test_the_endpoint_returns_only_absolute_http_links_and_lists_the_rest(management_module, tmp_path):
+    from src.utils.config_loader import Config
+    entries = [
+        {"label": "Docs", "url": "https://example.org/docs", "group": "Project"},
+        {"label": " Repo ", "url": " http://example.org/repo "},
+        {"label": "Script", "url": "javascript:void(0)"},
+        {"label": "Relative", "url": "/docs/index.html"},
+        {"label": "No host", "url": "https://"},
+        {"label": "", "url": "https://example.org"},
+        {"url": "https://example.org"},
+        {"label": "Grouped", "url": "https://example.org", "group": 3},
+        "https://example.org",
+        {"label": "No url"},
+    ]
+    out = management_module._footer_links(Config({"webui": {"footer_links": entries}}, tmp_path))
+    assert out["links"] == [
+        {"label": "Docs", "url": "https://example.org/docs", "group": "Project"},
+        {"label": "Repo", "url": "http://example.org/repo", "group": None},
+    ]
+    # every refused entry is reported by its position, none dropped in silence
+    assert [re.match(r"footer link (\d+)", p).group(1) for p in out["problems"]] == [
+        str(i) for i in range(3, len(entries) + 1)]
+    assert management_module._footer_links(Config({}, tmp_path)) == {"links": [], "problems": []}
+    flat = management_module._footer_links(Config({"webui": {"footer_links": "https://example.org"}}, tmp_path))
+    assert flat["links"] == [] and "must be a list" in flat["problems"][0]
+
+
+def test_settings_carries_the_shipped_footer(management_module):
+    footer = management_module.settings()["footer"]
+    assert footer["problems"] == []
+    assert footer["links"] == [{"label": x["label"], "url": x["url"], "group": x.get("group")}
+                               for x in SHIPPED["webui"]["footer_links"]]
+
+
+def test_the_footer_sits_in_the_info_tab_and_opens_links_safely():
+    info = HTML[HTML.index('<section id="tab-info">'):]
+    info = info[:info.index("</section>")]
+    assert '<footer class="info-foot" id="info-foot" aria-label="Project links" hidden></footer>' in info
+    fn = HTML[HTML.index("function renderInfoFooter(f,err){"):
+              HTML.index("/* ---------- info: query vs ingestion diagram toggle")]
+    assert "/^https?:\\/\\//i.test(" in fn                      # checked again before a link is built
+    assert '<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}' in fn
+    assert "el.hidden=!links.length&&!problems.length;" in fn   # nothing to show = no footer
+    assert HTML.count("renderInfoFooter(s.footer)") == 2        # at boot, and when Settings reloads
