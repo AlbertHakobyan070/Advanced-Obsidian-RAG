@@ -85,19 +85,20 @@ def test_the_model_dimension_lists_every_providers_models_marked_like_the_provid
     model = options["dimensions"]["model"]
     assert model["mode"] == "query"
     up = {"available": True, "unavailable_reason": None}
+    claude_efforts = {"efforts": ["low", "medium", "high", "xhigh", "max"]}   # 0.35: what effort each takes
     assert model["branches"] == [
         {"id": "model_claude_claude-haiku-5-5", "label": "Claude Haiku 5.5", "note": "$0.10 / $0.50",
-         "provider": "claude", "model": "claude-haiku-5-5", **up},
+         "provider": "claude", "model": "claude-haiku-5-5", **up, **claude_efforts},
         {"id": "model_claude_claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "note": None,
-         "provider": "claude", "model": "claude-sonnet-5-5", **up},
+         "provider": "claude", "model": "claude-sonnet-5-5", **up, **claude_efforts},
         {"id": "model_claude_claude-opus-5-5", "label": "claude-opus-5-5", "note": None,
-         "provider": "claude", "model": "claude-opus-5-5", **up},
+         "provider": "claude", "model": "claude-opus-5-5", **up, **claude_efforts},
         {"id": "model_gemini_api_gemini-3.5-flash-lite", "label": "gemini-3.5-flash-lite",
          "note": None, "provider": "gemini_api", "model": "gemini-3.5-flash-lite",
          "available": False,
-         "unavailable_reason": "GEMINI_API_KEY is not set or is the wrong credential type"},
+         "unavailable_reason": "GEMINI_API_KEY is not set or is the wrong credential type", "efforts": []},
         {"id": "model_router_meta-llama-4-free", "label": "meta/llama-4:free", "note": None,
-         "provider": "router", "model": "meta/llama-4:free", **up},
+         "provider": "router", "model": "meta/llama-4:free", **up, "efforts": []},
     ]
     # an unavailable model says so the way its provider branch does
     gemini = next(b for b in options["dimensions"]["provider"]["branches"]

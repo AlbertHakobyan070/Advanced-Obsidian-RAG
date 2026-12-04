@@ -1,0 +1,209 @@
+"""The console's final update requests (after 0.34.0):
+
+1. a Models comparison's shared evidence was built as a <section>, which the tab rule
+   `section{display:none}` hides, so it never showed;
+2. the Query tab shows the running model and switches the saved default (then offers :8051's restart);
+3. the header groups its controls (status pill, split restart button, icon toggles);
+4. a comparison exports as .md and .json;
+5. the model table sits below the overlap section and exports as .csv / copies as markdown, and the
+   frozen Output select says it is frozen;
+6. the OCR tab has a guide to plugging in other OCR engines.
+
+The pure helpers live in the `cmp:pure-begin` … `cmp:pure-end` block and run under node here.
+"""
+import json
+import re
+import shutil
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+HTML = (ROOT / "webui" / "index.html").read_text(encoding="utf-8")
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+def _fn(name: str) -> str:
+    start = HTML.index(name)
+    return HTML[start:HTML.index("\n}\n", start)]
+
+
+def _pure_block() -> str:
+    start = HTML.index("/* cmp:pure-begin")
+    return HTML[start:HTML.index("/* cmp:pure-end */", start)]
+
+
+def _node(scenario_js: str) -> dict:
+    harness = textwrap.dedent("""
+        const M = new Function(__BLOCK__ + "; return {cmpGlanceRows, cmpCsv, cmpGlanceMarkdown, " +
+          "cmpTreeMarkdown, qmChoices};")();
+        const out = {};
+        __SCENARIO__
+        console.log(JSON.stringify(out));
+    """).replace("__BLOCK__", json.dumps(_pure_block())).replace("__SCENARIO__", scenario_js)
+    r = subprocess.run([NODE, "-"], input=harness, capture_output=True, text=True, encoding="utf-8",
+                       timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _script() -> str:
+    return "\n".join(re.findall(r"<script>(.*?)</script>", HTML, flags=re.S))
+
+
+# A generated two-branch tree whose branches share their evidence, as POST /compare returns it.
+TREE = {
+    "q": "What is gradient descent?", "mode": "query", "ms": 25682,
+    "branches": [
+        {"id": "a", "label": "Default", "confidence": "HIGH", "answer": "Steepest descent [1].",
+         "generation": {"model": "auto", "served_model": "qwen-x", "ms": 8147,
+                        "usage": {"input_tokens": 6755, "output_tokens": 300}},
+         "sources": [{"id": "s1", "n": 1, "label": "Jurafsky, p.83", "cited": True, "text": "4.7 GRADIENT"},
+                     {"id": "s2", "n": 2, "label": "Canvas, \"ML\"", "cited": False, "text": "w, b"}]},
+        {"id": "b", "label": "Other, model", "confidence": "LOW", "answer": "It descends.",
+         "generation": {"model": "m2", "ms": 9717, "usage": {"input_tokens": 6620, "output_tokens": 11}},
+         "sources": [{"id": "s1", "n": 1, "label": "Jurafsky, p.83", "cited": False, "text": "4.7 GRADIENT"},
+                     {"id": "s2", "n": 2, "label": "Canvas, \"ML\"", "cited": True, "text": "w, b"}]},
+    ],
+    "comparison": {"pairwise": [{"left": "a", "right": "b", "depth": 2, "overlap": 2,
+                                 "overlap_rate": 1.0, "jaccard": 1.0}]},
+}
+
+
+# ---- 1. the shared evidence is visible ----------------------------------------------------
+
+def test_no_script_builds_a_section_the_tab_rule_would_hide():
+    assert "section{display:none}" in HTML          # the rule that hid the shared evidence
+    assert not re.search(r"[`\"']<section\b", _script())
+    shared = _fn("function cmpSharedEvidence(ids,branches,generated){")
+    assert '<div class="qcmp-shared" role="region" aria-label="Shared evidence">' in shared
+
+
+# ---- 2. the Query tab's model -------------------------------------------------------------
+
+def test_the_query_tab_shows_the_running_model_and_a_switch():
+    # 0.35: the switch moved from the toolbar into the composer's model picker
+    top = HTML[HTML.index('<div class="q-top">'):HTML.index('<div class="q-composer">')]
+    assert 'id="q-model-msg"' in top
+    composer = HTML[HTML.index('<div class="q-composer">'):HTML.index('<div class="q-actions">')]
+    for marker in ('id="qm-pill"', 'id="q-model-now"', 'id="q-model-save"'):
+        assert marker in composer, marker
+    load = _fn("async function loadQueryCatalogs(){")
+    assert "qmRender();" in load
+
+
+def test_saving_the_model_writes_the_default_and_offers_the_restart():
+    save = _fn("async function qmSave(){")
+    assert 'api("/api/settings",{method:"POST"' in save
+    assert '"generation.provider":c.provider' in save and '"generation.model"' in save
+    assert 'id="q-model-restart"' in save
+    assert '$("#q-model-restart").onclick=()=>$("#rag-restart").click();' in save
+
+
+@needs_node
+def test_model_choices_put_the_running_one_first_and_mark_unusable_ones():
+    out = _node("""
+        const providers=[{name:"freellmapi",model:"auto",available:true},
+          {name:"kimi",model:"k2",available:false,key_present:false,api_key_env:"MOONSHOT_API_KEY"}];
+        const options={dimensions:{model:{branches:[
+          {provider:"claude",model:"claude-opus-5-5",label:"Opus 5.5",available:true},
+          {provider:"freellmapi",model:"auto",label:"dup",available:true}]}}};
+        out.c=M.qmChoices(providers,options,{backend:"freellmapi",model:"auto"});
+        out.none=M.qmChoices([],null,null);
+    """)
+    keys = [c["key"] for c in out["c"]]
+    assert keys == ["freellmapi|auto", "kimi|k2", "claude|claude-opus-5-5"]     # no duplicate
+    assert out["c"][0]["active"] is True and out["c"][2]["active"] is False
+    assert out["c"][1]["available"] is False and out["c"][1]["why"] == "missing MOONSHOT_API_KEY"
+    assert out["none"] == []
+
+
+# ---- 3. the header --------------------------------------------------------------------------
+
+def test_the_header_groups_status_restart_and_toggles():
+    hdr = HTML[HTML.index("<header>"):HTML.index("</header>")]
+    assert '<span class="st hstat" role="group" aria-label="Service status">' in hdr
+    assert hdr.index('id="dot-manage"') > hdr.index("hstat") and hdr.index('id="dot-rag"') > hdr.index("hstat")
+    split = hdr[hdr.index('<span class="hsplit"'):]
+    assert split.index('id="rag-restart"') < split.index('<details class="hmenu" id="hrestart-menu">') \
+        < split.index('id="all-restart"')
+    assert re.search(r'id="desc-toggle"[^>]*aria-pressed="false"', hdr)
+    assert re.search(r'id="desc-toggle"[^>]*aria-label="Descriptions"', hdr)
+    assert 'descBtn.setAttribute("aria-pressed",on?"true":"false")' in _fn("function applyDescs(on){")
+    theme = _fn("function applyTheme(t){")
+    assert 'themeBtn.innerHTML=icon(cur.mode==="dark"?"moon":"sun");' in theme
+    assert 'themeBtn.setAttribute("aria-label",' in theme
+
+
+def test_restart_both_reports_on_the_visible_split_button():
+    once = _fn("async function restartAllOnce(confirmed){")
+    assert 'lbl=$("#rag-restart-lbl")' in once
+    assert '$("#hrestart-menu").open=false' in once
+    assert 'lbl.textContent="restart :8051"' in once
+
+
+# ---- 4 + 5. exports, table position, frozen Output ---------------------------------------
+
+def test_the_model_table_comes_after_the_overlap_section_and_both_export():
+    render = _fn("function renderComparison(data){")
+    assert render.index("qcmp-pairs") < render.index("cmpGlance(data,branches,stats)")
+    for bid in ("qcmp-dl-md", "qcmp-dl-json"):
+        assert f'id="{bid}"' in render, bid
+    assert 'downloadText(cmpFileName(data,"json"),JSON.stringify(data,null,2),"application/json")' in render
+    assert "cmpTreeMarkdown(data,stats)" in render
+    glance = _fn("function cmpGlance(data,branches,stats){")
+    assert 'id="qcmp-dl-csv"' in glance and 'id="qcmp-copy-table"' in glance
+
+
+@needs_node
+def test_the_table_exports_as_csv_and_markdown():
+    out = _node(f"""
+        const t={json.dumps(TREE)};
+        const rows=M.cmpGlanceRows(t.branches,{{a:{{ttft:750}}}});
+        out.rows=rows;out.csv=M.cmpCsv(rows);out.md=M.cmpGlanceMarkdown(rows);
+    """)
+    assert out["rows"][0] == {"branch": "Default", "model": "auto", "served_model": "qwen-x",
+                              "confidence": "HIGH", "generation_s": 8.15, "first_token_s": 0.75,
+                              "input_tokens": 6755, "output_tokens": 300, "est_usd": None}
+    lines = out["csv"].split("\r\n")
+    assert lines[0] == ("branch,model,served_model,confidence,generation_s,first_token_s,"
+                        "input_tokens,output_tokens,est_usd")
+    assert lines[2].startswith('"Other, model",m2,,LOW,9.72,,6620,11,')   # a comma is quoted
+    assert out["md"].splitlines()[2].startswith("| Default | auto | qwen-x | HIGH | 8.15 | 0.75 |")
+
+
+@needs_node
+def test_the_tree_exports_as_markdown_with_shared_evidence_once():
+    out = _node(f"out.md=M.cmpTreeMarkdown({json.dumps(TREE)},null);")
+    md = out["md"]
+    assert md.startswith("# What is gradient descent?\n")
+    assert "## At a glance" in md and "## Default" in md and "## Other, model" in md
+    assert "Steepest descent [1]." in md and "served: qwen-x" in md
+    assert md.count("4.7 GRADIENT") == 1                      # shared evidence, listed once
+    assert "cited by Default" in md and "cited by Other, model" in md
+    assert "overlap@2 2/2 (100%)" in md
+
+
+def test_the_frozen_output_select_says_so():
+    markup = HTML[HTML.index('<label class="q-tool"><span>Output'):]
+    assert '<i class="q-lock" id="q-compare-mode-lock" hidden>' in markup[:400]
+    choices = _fn("function renderCompareChoices(){")
+    assert 'if(dim==="provider"||dim==="model"){mode.value="query";mode.disabled=true}' in choices
+    assert '$("#q-compare-mode-lock").hidden=!mode.disabled;' in choices
+    assert "#tab-query .q-tool select:disabled{" in HTML
+
+
+# ---- 6. the OCR guide -----------------------------------------------------------------------
+
+def test_the_ocr_tab_has_an_engine_guide():
+    ocr = HTML[HTML.index('<section id="tab-ocr">'):]
+    assert 'id="os-guide"' in ocr[:4000]
+    guide = _fn("function osGuideHtml(){")
+    for needle in ("pdf.vlm_ocr_presets", "pdf.vlm_ocr.preset", "pdf.paddle_ocr.base_url",
+                   "POST /ocr", "GET /health", "pdf.ocr_engine", "src/ocr_studio/engines.py",
+                   "TESSDATA_PREFIX", "/chat/completions"):
+        assert needle in guide, needle
+    assert '$("#os-guide").onclick=()=>openModal("Add or switch an OCR engine",osGuideHtml());' in HTML

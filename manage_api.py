@@ -3887,8 +3887,11 @@ def _known_key_envs(disk_cfg) -> set[str]:
     job the worker spawns; restricting it to names the provider registry
     already declares keeps it to what it is for.
     """
+    from src.llm.provider_catalog import CATALOG
     names = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}   # the reserved lanes
     names |= set(_EXTRA_KEY_ENVS)
+    # The built-in catalog's names too, so a key can be saved before its provider is added.
+    names |= {e["api_key_env"] for e in CATALOG if e.get("api_key_env")}
     for spec in (disk_cfg.get("providers", {}) or {}).values():
         env = (spec or {}).get("api_key_env")
         if env:
@@ -3973,6 +3976,336 @@ def provider_key(body: ProviderKeyIn) -> dict:
     return {"ok": True, "env": name, "action": action,
             "note": f"{name} {action} in .env. Restart :8051 for the query API "
                     f"to pick it up (this console already has it)."}
+
+
+# ---- the provider catalog (0.35): Settings' provider cards and the live model list ----
+
+_PROVIDER_ID = re.compile(r"[a-z][a-z0-9_]{1,30}")
+_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+
+
+def _key_state(env: str | None) -> dict | None:
+    """Whether `env` holds a key, and its last four characters: never more of it."""
+    if not env:
+        return None
+    value = os.environ.get(env, "")
+    return {"env": env, "present": bool(value), "tail": value[-4:] if len(value) >= 8 else ""}
+
+
+def _model_ids(spec: dict) -> list[str]:
+    out = []
+    for m in spec.get("models") or []:
+        mid = m.get("id") if isinstance(m, dict) else m
+        if isinstance(mid, str) and mid:
+            out.append(mid)
+    return out
+
+
+def _catalog_view(cfg) -> list[dict]:
+    """Every catalog provider with this install's state (configured? key set?), then each
+    configured provider the catalog does not know, as group "custom"."""
+    from src.llm.provider_catalog import CATALOG
+    registry = cfg.get("providers", {}) or {}
+    rows = []
+    for e in CATALOG:
+        spec = registry.get(e["id"])
+        rows.append({
+            "id": e["id"], "group": e["group"], "label": e["label"], "kind": e["kind"],
+            "description": e["description"], "base_url": e["base_url"],
+            "docs_url": e.get("docs_url"), "api_key_optional": bool(e.get("api_key_optional")),
+            "reasoning_efforts": list(e.get("reasoning_efforts") or ()),
+            "configured": spec is not None,
+            "config": ({"model": spec.get("model"), "base_url": spec.get("base_url"),
+                        "models": _model_ids(spec)} if spec is not None else None),
+            "key": _key_state((spec or {}).get("api_key_env") or e.get("api_key_env")),
+        })
+    known = {e["id"] for e in CATALOG}
+    for name, spec in registry.items():
+        if name in known or name in ("openai", "anthropic", "local"):
+            continue
+        spec = spec or {}
+        rows.append({
+            "id": name, "group": "custom", "label": spec.get("label") or name,
+            "kind": spec.get("kind", "openai"), "description": spec.get("description") or "",
+            "base_url": spec.get("base_url"), "docs_url": None,
+            "api_key_optional": bool(spec.get("api_key_optional")),
+            "reasoning_efforts": list(spec.get("reasoning_efforts") or []), "configured": True,
+            "config": {"model": spec.get("model"), "base_url": spec.get("base_url"),
+                       "models": _model_ids(spec)},
+            "key": _key_state(spec.get("api_key_env")),
+        })
+    return rows
+
+
+def _yaml_value(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_yaml_value(x) for x in v) + "]"
+    return _yaml_scalar(str(v))
+
+
+def _providers_span(lines: list[str]) -> tuple[int, int]:
+    """(index of the `providers:` line, index to insert a new entry at): after the block's
+    last indented line, before the blank lines and column-0 comments that lead the next
+    section."""
+    starts = [i for i, ln in enumerate(lines) if re.fullmatch(r"providers:\s*(#.*)?", ln)]
+    if len(starts) != 1:
+        raise ValueError("config.yaml has no single block-style `providers:` section")
+    i = starts[0]
+    j = next((k for k in range(i + 1, len(lines)) if re.match(r"[A-Za-z_]", lines[k])), len(lines))
+    k = j
+    while k > i + 1 and (not lines[k - 1].strip() or lines[k - 1].startswith("#")):
+        k -= 1
+    return i, k
+
+
+def _entry_span(lines: list[str], provider_id: str) -> tuple[int, int]:
+    """(header line, end) of `providers.<id>`: end is just past its last indented line."""
+    i, k = _providers_span(lines)
+    heads = [n for n in range(i + 1, k) if re.fullmatch(rf"  {re.escape(provider_id)}:\s*(#.*)?", lines[n])]
+    if len(heads) != 1:
+        raise ValueError(f"providers.{provider_id} is not a block entry in config.yaml")
+    h = heads[0]
+    end = h + 1
+    for n in range(h + 1, k):
+        ln = lines[n]
+        if ln.strip() and not ln.lstrip().startswith("#") and len(ln) - len(ln.lstrip()) <= 2:
+            break
+        if ln.strip() and not ln.lstrip().startswith("#"):
+            end = n + 1
+    return h, end
+
+
+def _write_checked(path: Path, lines: list[str], check) -> None:
+    """Write `lines` only when YAML reads them back and `check(data)` holds."""
+    text = "\n".join(lines)
+    data = yaml.safe_load(text)
+    if not check(data):
+        raise ValueError("the edit did not read back as intended; config.yaml was not changed")
+    path.write_text(text, encoding="utf-8")
+
+
+def _add_provider_block(path: Path, provider_id: str, block: dict) -> None:
+    """Append `providers.<provider_id>` to config.yaml, keeping every other line as it is."""
+    if not _PROVIDER_ID.fullmatch(provider_id) or provider_id in ("openai", "anthropic", "local"):
+        raise ValueError(f"{provider_id!r} is not a usable provider id (a-z, 0-9, _)")
+    with _CONFIG_WRITE_LOCK:
+        lines = path.read_text(encoding="utf-8").split("\n")
+        before = yaml.safe_load("\n".join(lines)) or {}
+        if provider_id in (before.get("providers") or {}):
+            raise ValueError(f"providers.{provider_id} is already in config.yaml")
+        _, k = _providers_span(lines)
+        new = [f"  {provider_id}:"] + [f"    {key}: {_yaml_value(v)}" for key, v in block.items()]
+        lines[k:k] = new
+        want = {key: (list(v) if isinstance(v, tuple) else v) for key, v in block.items()}
+        _write_checked(path, lines, lambda d: (d.get("providers") or {}).get(provider_id) == want
+                       and all(d["providers"].get(n) == s for n, s in (before.get("providers") or {}).items()))
+
+
+def _add_provider_keys(path: Path, provider_id: str, keys: dict) -> list[str]:
+    """Add the keys `providers.<provider_id>` lacks, right under its header line."""
+    with _CONFIG_WRITE_LOCK:
+        lines = path.read_text(encoding="utf-8").split("\n")
+        before = yaml.safe_load("\n".join(lines)) or {}
+        spec = (before.get("providers") or {}).get(provider_id) or {}
+        missing = {k: v for k, v in keys.items() if k not in spec}
+        if not missing:
+            return []
+        h, _ = _entry_span(lines, provider_id)
+        lines[h + 1:h + 1] = [f"    {key}: {_yaml_value(v)}" for key, v in missing.items()]
+        want = {**spec, **{k: (list(v) if isinstance(v, tuple) else v) for k, v in missing.items()}}
+        _write_checked(path, lines, lambda d: d["providers"].get(provider_id) == want)
+        return list(missing)
+
+
+def _pin_provider_model(path: Path, provider_id: str, model: str) -> bool:
+    """Add `{id: model}` to `providers.<provider_id>.models` (the Query picker's and Compare's
+    list). False when it is already there."""
+    with _CONFIG_WRITE_LOCK:
+        lines = path.read_text(encoding="utf-8").split("\n")
+        before = yaml.safe_load("\n".join(lines)) or {}
+        spec = (before.get("providers") or {}).get(provider_id)
+        if spec is None:
+            raise ValueError(f"providers.{provider_id} is not in config.yaml")
+        if model in _model_ids(spec):
+            return False
+        h, end = _entry_span(lines, provider_id)
+        heads = [n for n in range(h + 1, end) if re.match(r"    models:", lines[n])]
+        item = f"- {{id: {_yaml_scalar(model)}}}"
+        if not heads:
+            lines[end:end] = ["    models:", "      " + item]
+        else:
+            m = heads[0]
+            if lines[m].split(":", 1)[1].split("#")[0].strip():
+                raise ValueError(f"providers.{provider_id}.models is written inline; add the model by hand")
+            items = [n for n in range(m + 1, end) if lines[n].lstrip().startswith("- ")]
+            indent = (lines[items[0]][:len(lines[items[0]]) - len(lines[items[0]].lstrip())]
+                      if items else "      ")
+            at = (items[-1] + 1) if items else m + 1
+            lines[at:at] = [indent + item]
+        old = list(spec.get("models") or [])
+        _write_checked(path, lines, lambda d: d["providers"][provider_id].get("models") == old + [{"id": model}])
+        return True
+
+
+def _sdk_model_ids(kind: str, base_url: str, api_key: str | None) -> list[str]:
+    """GET {base_url}/models through the protocol's own SDK (its auth headers and version)."""
+    if kind == "anthropic":
+        import anthropic
+        client = anthropic.Anthropic(api_key=api_key or "not-needed", base_url=base_url,
+                                     timeout=15, max_retries=0)
+        return [m.id for m in client.models.list(limit=1000)]
+    import openai
+    client = openai.OpenAI(api_key=api_key or "not-needed", base_url=base_url, timeout=15, max_retries=0)
+    return [m.id for m in client.models.list()]
+
+
+def _live_models(kind: str, base_url: str, api_key: str | None) -> dict:
+    """The provider's live model ids. An OpenAI-compatible root that 404s is tried once more
+    with /v1, since chat calls go to {base_url}/chat/completions as written: the base_url
+    that answered is returned, for the entry to keep."""
+    t0 = time.time()
+    url = base_url.rstrip("/")
+    try:
+        ids = _sdk_model_ids(kind, url, api_key)
+    except Exception as e:
+        if kind != "openai" or getattr(e, "status_code", None) != 404 or url.endswith("/v1"):
+            raise
+        url += "/v1"
+        ids = _sdk_model_ids(kind, url, api_key)
+    return {"models": sorted(set(ids)), "base_url": url, "ms": int((time.time() - t0) * 1000)}
+
+
+class ProviderModelsIn(BaseModel):
+    id: str
+    base_url: str | None = None       # an Advanced override, or a custom endpoint's URL
+    kind: Literal["openai", "anthropic"] | None = None      # a custom endpoint's protocol
+    api_key_env: str | None = None    # a custom endpoint's key variable
+
+
+def _provider_spec(cfg, body) -> dict:
+    """What a provider call should use: config.yaml's entry, else the catalog's, else the
+    custom endpoint the body describes; the body's base_url overrides either."""
+    from src.llm.provider_catalog import entry
+    spec = dict(((cfg.get("providers", {}) or {}).get(body.id)) or entry(body.id) or {})
+    if not spec:
+        if not (body.base_url and body.kind):
+            raise ValueError(f"{body.id!r} is neither configured nor in the catalog: give its "
+                             f"base_url and kind")
+        spec = {"kind": body.kind}
+        if body.api_key_env:
+            spec["api_key_env"] = body.api_key_env
+    if body.base_url:
+        if not re.match(r"https?://", body.base_url):
+            raise ValueError("base_url must start with http:// or https://")
+        spec["base_url"] = body.base_url.strip()
+    if spec.get("api_key_env") and not _ENV_NAME.fullmatch(str(spec["api_key_env"])):
+        raise ValueError(f"api_key_env {spec['api_key_env']!r} must look like NAME_API_KEY")
+    return spec
+
+
+@app.get("/api/providers/catalog")
+def providers_catalog() -> dict:
+    """The built-in provider catalog with this install's state: configured? key set (last
+    four characters only)? Settings' provider cards and the Query picker's setup links read it."""
+    from src.llm.provider_catalog import GROUPS
+    from src.utils.config_loader import load_config as _load
+    return {"ok": True, "groups": {**GROUPS, "custom": "Custom endpoints"},
+            "providers": _catalog_view(_load())}
+
+
+@app.post("/api/providers/models")
+def providers_models(body: ProviderModelsIn) -> dict:
+    """The provider's live model list (GET {base_url}/models with its key), for picking a model
+    before adding it or for refreshing one. Nothing is written."""
+    from src.utils.config_loader import load_config as _load
+    try:
+        spec = _provider_spec(_load(), body)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    env = spec.get("api_key_env")
+    key = os.environ.get(env, "") if env else ""
+    if env and not key and not spec.get("api_key_optional"):
+        return JSONResponse({"ok": False, "error": f"set {env} first (the key box on this card)"},
+                            status_code=400)
+    try:
+        out = _live_models(spec.get("kind", "openai"), str(spec.get("base_url") or ""), key or None)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}"},
+                            status_code=502)
+    return {"ok": True, "id": body.id, **out}
+
+
+class ProviderAddIn(ProviderModelsIn):
+    model: str
+    label: str | None = None          # a custom endpoint's display name
+
+
+@app.post("/api/providers/add")
+def providers_add(body: ProviderAddIn) -> dict:
+    """Add a provider to config.yaml's `providers:` (or, for one already there, set its model
+    and base_url and add the catalog fields it lacks). Comments are kept and the result is
+    read back before it is written. :8051 reads providers at boot: restart it to use this."""
+    from src.llm.provider_catalog import entry, provider_block
+    from src.utils.config_loader import load_config as _load
+    path = ROOT / "config.yaml"
+    cfg = _load()
+    model = body.model.strip()
+    if not model or any(c in model for c in "\r\n"):
+        return JSONResponse({"ok": False, "error": "pick a model"}, status_code=400)
+    try:
+        if body.id in (cfg.get("providers", {}) or {}):
+            changes = {f"providers.{body.id}.model": model}
+            if body.base_url:
+                if not re.match(r"https?://", body.base_url):
+                    raise ValueError("base_url must start with http:// or https://")
+                changes[f"providers.{body.id}.base_url"] = body.base_url.strip()
+            written = _persist_section_keys(path, changes)
+            e = entry(body.id)
+            if e:
+                extra = {k: v for k, v in provider_block(body.id, model).items()
+                         if k in ("max_tokens_param", "reasoning_efforts", "thinking_headroom")}
+                written += [f"providers.{body.id}.{k}" for k in _add_provider_keys(path, body.id, extra)]
+            action = "updated"
+        else:
+            if entry(body.id):
+                block = provider_block(body.id, model, body.base_url)
+            else:
+                spec = _provider_spec(cfg, body)
+                block = {"label": (body.label or body.id).strip(), "kind": spec["kind"],
+                         "base_url": spec["base_url"], "model": model}
+                if spec.get("api_key_env"):
+                    block["api_key_env"] = spec["api_key_env"]
+            _add_provider_block(path, body.id, block)
+            written = [f"providers.{body.id}"]
+            action = "added"
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    log.info("provider %s %s (model %s)", body.id, action, model)
+    return {"ok": True, "id": body.id, "action": action, "written": written, "restart": ":8051",
+            "note": f"{body.id} {action} in config.yaml. Restart :8051 to use it."}
+
+
+class ProviderPinIn(BaseModel):
+    id: str
+    model: str
+
+
+@app.post("/api/providers/pin")
+def providers_pin(body: ProviderPinIn) -> dict:
+    """Add a model to `providers.<id>.models`, the list the Query picker and Compare's Models
+    dimension offer. :8051 reads it at boot."""
+    model = body.model.strip()
+    if not model or any(c in model for c in "\r\n"):
+        return JSONResponse({"ok": False, "error": "no model"}, status_code=400)
+    try:
+        added = _pin_provider_model(ROOT / "config.yaml", body.id, model)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return {"ok": True, "id": body.id, "model": model, "added": added, "restart": ":8051" if added else None}
 
 
 # ---- reranker preflight ----
@@ -4272,17 +4605,21 @@ class EngineSetIn(BaseModel):
 
 def _engine_effect(keys: list[str]) -> tuple[str, str | None, list[str]]:
     """(takes_effect, next_op, warnings) from the written keys' `restart` strings.
-    next_op restarts :8051 only; nothing here can restart the console itself."""
+    next_op is restart-all whenever the console must restart too, else the
+    :8051-only restart."""
     services = sorted({part.strip()
                        for key in keys
                        for part in EDITABLE_SETTINGS[key]["restart"].split("+")
                        if part.strip().startswith(":")})
     if not services:
         return "the next job: it is read per job, no restart", None, []
-    warnings = (["restart :8052 by hand (rag console / docker compose restart rag); until "
-                 "then the console still uses the old value"] if ":8052" in services else [])
-    return (f"after a restart of {' and '.join(services)}",
-            "POST /api/service/restart" if ":8051" in services else None, warnings)
+    warnings = (["until :8052 restarts the console still uses the old value. "
+                 "POST /api/service/restart-all restarts it (and :8051) when it was "
+                 "started by `rag console` or the container entrypoint; otherwise "
+                 "restart it by hand"] if ":8052" in services else [])
+    next_op = ("POST /api/service/restart-all" if ":8052" in services
+               else "POST /api/service/restart" if ":8051" in services else None)
+    return f"after a restart of {' and '.join(services)}", next_op, warnings
 
 
 def _refused(message: str) -> JSONResponse:
@@ -5667,7 +6004,7 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
             "note": ("New vault: empty per-vault indexes were scaffolded — "
                      "ingest to fill them. " if scaffolded else
                      "Restored this vault's last-known settings. ")
-                    + "Restart :8051 + :8052 to apply."}
+                    + "Restart :8051 + :8052 to apply (POST /api/service/restart-all)."}
 
 
 @app.post("/api/vaults/forget")
@@ -5878,6 +6215,144 @@ def service_log(lines: int = 80) -> dict:
                             status_code=500)
     tail = text.splitlines()[-lines:]
     return {"ok": True, "path": str(path), "exists": True, "lines": tail}
+
+
+# ---- whole-install restart lane (:8051 + :8052) ----
+#
+# The console cannot relaunch itself: on Windows a detached relauncher leaves an
+# orphaned, windowless console nobody can stop with Ctrl+C, and in the container
+# the console is the main process, so anything it spawns dies with it. Instead
+# the console EXITS with a reserved code and whatever launched it relaunches it
+# — `rag.bat console` (a loop in the same window) and docker-entrypoint.sh
+# (supervise_console). Both set CONSOLE_SUPERVISOR_ENV, which is how the console
+# knows that exiting will bring it back rather than just stop it.
+
+CONSOLE_RESTART_EXIT = 75          # EX_TEMPFAIL; rag.bat and the entrypoint relaunch on exactly this
+CONSOLE_SUPERVISOR_ENV = "NOETRIX_CONSOLE_SUPERVISOR"
+# Changes on every launch, so the page can tell the NEW console from the old one
+# still answering (or from any process that happens to answer on the port).
+_BOOT = {"boot_id": uuid.uuid4().hex, "pid": os.getpid(), "started": time.time()}
+_CONSOLE_EXIT_LOCK = threading.Lock()
+_console_exiting = False
+# Why the last restart-all did not restart the console, for the page that is
+# waiting on a new boot_id (None: nothing was called off).
+_restart_aborted: str | None = None
+
+
+def _console_supervisor() -> str | None:
+    return os.environ.get(CONSOLE_SUPERVISOR_ENV, "").strip() or None
+
+
+def _exit_for_relaunch(delay: float = 1.0, _exit=os._exit) -> None:
+    """Exit with CONSOLE_RESTART_EXIT once no console write is in flight.
+
+    The delay lets the restart-all response reach the browser. The locks that
+    guard config.yaml, the vault registry, an eval set and the manifest cache
+    are then held, so the exit cannot land between one of those writes' open
+    and its replace. _jobs_lock is held too, for one more check: a job queued
+    after restart-all looked (its :8051 restart takes seconds, and nothing
+    stops a job being posted meanwhile) would be orphaned by the exit, so the
+    exit is called off instead and the reason left for GET
+    /api/service/console. `_exit` is a parameter only so a test can observe
+    the call; os._exit skips the interpreter's shutdown, which is the point:
+    uvicorn's graceful shutdown would end in exit code 0, and the launcher
+    must see 75."""
+    import contextlib
+    global _console_exiting, _restart_aborted
+    time.sleep(delay)
+    with contextlib.ExitStack() as held:
+        # The order other code nests them in: a vault switch holds _vault_lock
+        # while it writes config.yaml under _CONFIG_WRITE_LOCK. Taking them the
+        # other way round could deadlock against a switch in flight.
+        for lock in (_vault_lock, _CONFIG_WRITE_LOCK, _eval_lock, _manifest_lock,
+                     _jobs_lock):
+            held.enter_context(lock)
+        busy = [f"{j.kind} {j.id}" for j in _JOBS.values()
+                if j.status in ("queued", "running")]
+        if busy:
+            _restart_aborted = (
+                f"the console was not restarted: {', '.join(busy)} was queued after "
+                "the restart began, and exiting would orphan it. :8051 was "
+                "restarted. Restart both again when the Jobs tab is idle.")
+            log.warning("restart-all called off: %s", _restart_aborted)
+            with _CONSOLE_EXIT_LOCK:
+                _console_exiting = False
+            return
+        log.info("console exiting with %d for its launcher (%s) to relaunch it",
+                 CONSOLE_RESTART_EXIT, _console_supervisor())
+        import logging
+        for h in logging.getLogger().handlers:       # os._exit flushes nothing
+            h.flush()
+        _exit(CONSOLE_RESTART_EXIT)
+
+
+def _schedule_console_exit() -> None:
+    threading.Thread(target=_exit_for_relaunch, daemon=True,
+                     name="console-relaunch").start()
+
+
+@app.get("/api/service/console")
+def service_console() -> dict:
+    """This console process: its boot id (new on every launch), pid, start
+    time and the launcher that relaunches it (null: nothing does, so
+    POST /api/service/restart-all refuses), and restart_aborted: why the
+    last restart-all left this console running, else null."""
+    return {"ok": True, **_BOOT, "supervisor": _console_supervisor(),
+            "restart_exit_code": CONSOLE_RESTART_EXIT,
+            "restart_aborted": _restart_aborted}
+
+
+@app.post("/api/service/restart-all")
+def service_restart_all() -> dict:
+    """Restart the query API (:8051), then this console (:8052).
+
+    Refuses, restarting nothing, when the console has no launcher that would
+    relaunch it, while a job is queued or running (exiting would orphan its
+    subprocess), or while a restart-all is already under way. A failed :8051
+    restart also leaves the console running. Otherwise :8051 is relaunched
+    exactly as POST /api/service/restart does, the response is sent, and the
+    console exits ~1 s later for its launcher to start it again."""
+    global _console_exiting, _restart_aborted
+    supervisor = _console_supervisor()
+    if not supervisor:
+        return JSONResponse({"ok": False, "error": (
+            "this console was not started by a launcher that relaunches it "
+            f"({CONSOLE_SUPERVISOR_ENV} is unset: start it with `rag console` "
+            "or the container's docker-entrypoint.sh), so restarting it would only "
+            "stop it. Nothing was restarted — restart :8051 here and the console "
+            "by hand.")}, status_code=400)
+    with _jobs_lock:
+        busy = [{"id": j.id, "kind": j.kind, "status": j.status}
+                for j in _JOBS.values() if j.status in ("queued", "running")]
+    if busy:
+        return JSONResponse({"ok": False, "jobs": busy, "error": (
+            f"{len(busy)} job(s) queued or running — restarting the console would "
+            "orphan them. Nothing was restarted; try again when the Jobs tab is idle.")},
+            status_code=409)
+    with _CONSOLE_EXIT_LOCK:
+        if _console_exiting:
+            return JSONResponse({"ok": False, "error":
+                                 "a restart of both services is already under way"},
+                                status_code=409)
+        _console_exiting = True
+        _restart_aborted = None
+    try:
+        info = _restart_rag_api()
+    except (RuntimeError, OSError) as e:
+        with _CONSOLE_EXIT_LOCK:
+            _console_exiting = False
+        return JSONResponse({"ok": False, "error": str(e),
+                             "log": str(_serve_api_log_path()),
+                             "console": "not restarted"}, status_code=400)
+    _schedule_console_exit()
+    return {"ok": True, **info,
+            "log": str(_serve_api_log_path()),
+            "console": {"restarting": True, "boot_id": _BOOT["boot_id"],
+                        "supervisor": supervisor},
+            "note": "The console relaunches in a few seconds: poll "
+                    "GET /api/service/console until boot_id changes. :8051 "
+                    "reloads models + indexes: poll its /health until ready "
+                    "(~1–3 min)."}
 
 
 # ---- eval review queue (Eval tab: verify / reject / edit drafted questions) ----
@@ -6524,12 +6999,37 @@ def api_schema() -> dict:
                 "body": {"changes": "{dotted.key: value} from GET editable"}},
             "POST /api/providers/key": {
                 "permission": "mutating",
-                "purpose": "set or clear one api_key_env already named by the "
-                           "provider registry. Writes .env, never returns the "
-                           "secret, and rejects declared credential-prefix "
-                           "mismatches.",
+                "purpose": "set or clear one api_key_env named by the provider "
+                           "registry or the built-in provider catalog. Writes .env, "
+                           "never returns the secret, and rejects declared "
+                           "credential-prefix mismatches.",
                 "body": {"env": "configured environment-variable name",
                          "value": "secret value, or blank to clear"}},
+            "GET /api/providers/catalog": {
+                "permission": "read",
+                "purpose": "the built-in LM provider catalog with this install's state: "
+                           "configured or not, key set or not (last four characters "
+                           "only), its effort levels and docs link."},
+            "POST /api/providers/models": {
+                "permission": "read",
+                "purpose": "a provider's live model list (GET {base_url}/models with "
+                           "its key). Contacts the provider; writes nothing.",
+                "body": {"id": "catalog or configured provider id",
+                         "base_url": "optional override", "kind": "custom only",
+                         "api_key_env": "custom only"}},
+            "POST /api/providers/add": {
+                "permission": "mutating",
+                "purpose": "add a provider to config.yaml providers: (or set a "
+                           "configured one's model and add the catalog fields it "
+                           "lacks). Needs a :8051 restart.",
+                "body": {"id": "provider id", "model": "a model id from the live list",
+                         "base_url": "optional", "kind": "custom only",
+                         "api_key_env": "custom only", "label": "custom only"}},
+            "POST /api/providers/pin": {
+                "permission": "mutating",
+                "purpose": "add a model to providers.<id>.models, the list the Query "
+                           "picker and Compare's Models offer. Needs a :8051 restart.",
+                "body": {"id": "provider id", "model": "model id"}},
             "POST /api/rerank/check": {
                 "permission": "read",
                 "purpose": "preflight a cross-encoder id before switching to "
@@ -6602,6 +7102,27 @@ def api_schema() -> dict:
                            "did not happen. "
                            "webui.auto_restart_rag=true does this automatically "
                            "after index-changing jobs."},
+            "POST /api/service/restart-all": {
+                "permission": "mutating",
+                "purpose": "restart :8051 (as POST /api/service/restart), then "
+                           "this console: it exits with code 75 and its "
+                           "launcher (rag console, or the container's "
+                           "docker-entrypoint.sh) relaunches it. Run it after a "
+                           "vault switch or a setting marked ':8051 + :8052'. "
+                           "Refuses, restarting nothing: 400 when no such "
+                           "launcher started the console "
+                           "(NOETRIX_CONSOLE_SUPERVISOR unset), 409 while a job "
+                           "is queued or running or a restart-all is under way. "
+                           "Then poll GET /api/service/console until boot_id "
+                           "changes, and :8051 /health until ready."},
+            "GET /api/service/console": {
+                "permission": "read",
+                "purpose": "this console process: boot_id (new on every "
+                           "launch), pid, started, and supervisor — the "
+                           "launcher that relaunches it, or null when "
+                           "restart-all would refuse — and restart_aborted, "
+                           "why the last restart-all left the console running "
+                           "(a job queued meanwhile), else null."},
             "GET /api/service/log?lines=": {
                 "permission": "read",
                 "purpose": "tail the query API's startup log. This is how you "

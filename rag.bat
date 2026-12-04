@@ -53,12 +53,10 @@ if /i "%~1"=="serve" (
     goto :end
 )
 
-if /i "%~1"=="console" (
-    echo [rag.bat] Starting management console on http://127.0.0.1:8052 ...
-    echo [rag.bat] Open that URL in a browser. Leave this window open.
-    python -m uvicorn manage_api:app --host 127.0.0.1 --port 8052
-    goto :end
-)
+REM Management console for corpus admin (ingest/index/delete/jobs). Browser only.
+REM A labelled loop, not an inline ( ) block: %ERRORLEVEL% inside a block is
+REM read when the block is parsed, before the console has run.
+if /i "%~1"=="console" goto :console
 
 if /i "%~1"=="mcp" (
     REM MCP server for agents. This branch must print NOTHING: over stdio,
@@ -75,6 +73,28 @@ if /i "%~1"=="web" (
 
 REM Everything else is forwarded straight to main.py (query, chat, bench, ingest-*, index).
 python main.py %*
+
+REM ===========================================================================
+REM  Management console (:8052), relaunched in this window on request.
+REM
+REM  The console's "restart both" button (POST /api/service/restart-all)
+REM  restarts :8051, then exits with code 75; this loop starts it again here,
+REM  so its log stays in this window and Ctrl+C still stops it. Any other exit
+REM  ends the loop. NOETRIX_CONSOLE_SUPERVISOR tells the console a launcher
+REM  will relaunch it - without it the button refuses rather than just stop
+REM  the console. The 75 must match CONSOLE_RESTART_EXIT in manage_api.py.
+REM ===========================================================================
+:console
+set "NOETRIX_CONSOLE_SUPERVISOR=rag.bat"
+:console_loop
+echo [rag.bat] Starting management console on http://127.0.0.1:8052 ...
+echo [rag.bat] Open that URL in a browser. Leave this window open.
+"%PYEXE%" -m uvicorn manage_api:app --host 127.0.0.1 --port 8052
+if "%ERRORLEVEL%"=="75" (
+    echo [rag.bat] The console asked to be restarted - relaunching ...
+    goto :console_loop
+)
+goto :end
 
 :end
 endlocal

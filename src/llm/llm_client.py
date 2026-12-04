@@ -67,6 +67,10 @@ IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 
 # <role>.effort: how hard a Claude model thinks before it answers (output_config.effort).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# An OpenAI-compatible `reasoning_effort` value. A `providers:` entry lists the ones its
+# endpoint documents (`reasoning_efforts:`); only a listed one is sent, so an endpoint that
+# never heard of the parameter never gets it.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # Server-side refusal fallback (beta): when a safety classifier declines, the API re-runs
 # the request inside the same call on the model Anthropic recommends for that refusal
 # category. On by default for the models the claude-api skill opts in; Claude Haiku has
@@ -122,6 +126,15 @@ def _effort_for(model: str, effort: str | None) -> str | None:
     if any(str(model).startswith(m) and effort in gaps for m, gaps in _EFFORT_GAPS.items()):
         return None
     return effort
+
+
+def efforts_for(protocol: str, model: str, reasoning_efforts=()) -> list[str]:
+    """The effort levels a backend and model take: a Claude model's own on the Anthropic
+    protocol (output_config.effort), an OpenAI-compatible entry's `reasoning_efforts`, else
+    none. A configured value that is not a known level is left out."""
+    if protocol == "anthropic":
+        return [e for e in EFFORTS if _effort_for(model, e)]
+    return [e for e in (reasoning_efforts or ()) if e in REASONING_EFFORTS]
 
 
 def _headroom_for(model: str, headroom: int) -> int:
@@ -205,6 +218,9 @@ class LLMClient:
     # The audit's 500 and HyDE's 200 then stay the text's own budget. A Claude model
     # that never thinks here gets none (_headroom_for).
     thinking_headroom: int = 0
+    # OpenAI-compatible entries only (see __init__).
+    reasoning_efforts: tuple[str, ...] = ()
+    max_tokens_param: str = "max_tokens"
 
     def __init__(
         self,
@@ -220,6 +236,8 @@ class LLMClient:
         refusal_fallback: bool = True,
         streams: bool = True,
         thinking_headroom: int = 0,
+        reasoning_efforts: tuple[str, ...] = (),
+        max_tokens_param: str = "max_tokens",
     ):
         # `provider` is the wire protocol used by complete(); `backend` is the
         # configured registry alias (minimax, freellmapi, ...).  Keeping both
@@ -235,13 +253,20 @@ class LLMClient:
         self.refusal_fallback = refusal_fallback
         self.streams = streams
         self.thinking_headroom = thinking_headroom
+        # OpenAI-compatible only: the `reasoning_effort` levels this endpoint takes, and the
+        # name its max-tokens parameter goes out under (OpenAI's own API deprecated
+        # max_tokens for max_completion_tokens).
+        self.reasoning_efforts = tuple(reasoning_efforts)
+        self.max_tokens_param = max_tokens_param
         self._client = self._build_client(provider, api_key, base_url)
         log.info(
             "LLMClient ready: backend=%s provider=%s model=%s",
             self.backend, provider, model,
         )
-        if effort and not (provider == "anthropic" and _is_claude(model)):
-            log.info("effort=%r applies to Claude models only: %s on %s runs without it",
+        if effort and provider != "anthropic" and effort in self.reasoning_efforts:
+            pass                                    # sent as reasoning_effort
+        elif effort and not (provider == "anthropic" and _is_claude(model)):
+            log.info("effort=%r is not one %s on %s takes: it runs without it",
                      effort, model, self.backend)
         elif effort and _effort_for(model, effort) is None:
             log.info("%s does not take effort=%r: it runs without it", model, effort)
@@ -311,8 +336,39 @@ class LLMClient:
             )
         raise ValueError(f"Unknown LLM provider: {provider!r}")
 
+    def efforts(self) -> list[str]:
+        """The effort levels this client's backend and model take: a Claude model's own
+        (output_config.effort), an OpenAI-compatible entry's `reasoning_efforts`, else none."""
+        return efforts_for(self.provider, self.model, self.reasoning_efforts)
+
     @classmethod
     def from_provider_override(
+        cls,
+        cfg: Config,
+        provider: str,
+        model: str | None = None,
+        role: str = "generation",
+        effort: str | None = None,
+    ) -> "LLMClient":
+        """_override_client(), with a per-request `effort` that replaces <role>.effort.
+        One the backend and model do not take is refused with what they do take, never
+        dropped: the caller asked for it by name."""
+        client = cls._override_client(cfg, provider, model, role)
+        if effort is None:
+            return client
+        if effort not in REASONING_EFFORTS:
+            raise ValueError(f"effort {effort!r} must be one of {', '.join(REASONING_EFFORTS)}")
+        allowed = client.efforts()
+        if not allowed:
+            raise ValueError(f"{client.backend} / {client.model} takes no effort setting")
+        if effort not in allowed:
+            raise ValueError(f"{client.backend} / {client.model} does not take effort "
+                             f"{effort!r}; it takes {', '.join(allowed)}")
+        client.effort = effort
+        return client
+
+    @classmethod
+    def _override_client(
         cls,
         cfg: Config,
         provider: str,
@@ -454,6 +510,18 @@ class LLMClient:
         elif not isinstance(streams, bool):
             raise ValueError(
                 f"providers.{name}.stream = {streams!r} must be true or false")
+        # Absent = none sent. Each listed level must be a known reasoning_effort value.
+        efforts = spec.get("reasoning_efforts") or []
+        if (not isinstance(efforts, list)
+                or any(e not in REASONING_EFFORTS for e in efforts)):
+            raise ValueError(
+                f"providers.{name}.reasoning_efforts = {efforts!r} must be a list of "
+                f"{', '.join(REASONING_EFFORTS)}")
+        tokens_param = spec.get("max_tokens_param") or "max_tokens"
+        if tokens_param not in ("max_tokens", "max_completion_tokens"):
+            raise ValueError(
+                f"providers.{name}.max_tokens_param = {tokens_param!r} must be "
+                f"max_tokens or max_completion_tokens")
         # Absent (or null) = 0: max_tokens goes out as the caller set it.
         headroom = spec.get("thinking_headroom")
         if headroom is None:
@@ -514,6 +582,8 @@ class LLMClient:
             refusal_fallback=refusal_fallback,
             streams=streams,
             thinking_headroom=headroom,
+            reasoning_efforts=tuple(efforts),
+            max_tokens_param=tokens_param,
         )
 
     def _build_client(self, provider: str, api_key, base_url):
@@ -731,9 +801,12 @@ class LLMClient:
                 {"type": "image_url", "image_url": {
                     "url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}}
                 for data, mime in images]
-        return {"model": self.model, "temperature": temp, "max_tokens": maxtok,
+        body = {"model": self.model, "temperature": temp, self.max_tokens_param: maxtok,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": content}]}
+        if self.effort and self.effort in self.reasoning_efforts:
+            body["reasoning_effort"] = self.effort
+        return body
 
     def _stream_openai_compatible(self, system, user, temp, maxtok):
         parts: list[str] = []

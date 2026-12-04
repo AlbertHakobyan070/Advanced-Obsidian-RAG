@@ -154,7 +154,9 @@ def test_a_switch_reports_what_it_wrote_and_how_it_takes_effect(
 
     r = client.post("/api/engines/set", json={"component": "chunking", "engine": "fixed"})
     assert r.json()["written"] == {"parser.chunking": "fixed"}
-    assert (r.json()["takes_effect"], r.json()["next_op"]) == ("after a restart of :8052", None)
+    # only the console must restart, and restart-all is the one call that restarts it
+    assert (r.json()["takes_effect"], r.json()["next_op"]) == ("after a restart of :8052",
+                                                               "POST /api/service/restart-all")
     assert "  chunking: fixed              # heading | fixed" in cfg_file.read_text(encoding="utf-8")
 
     r = client.post("/api/engines/set", json={"component": "ocr", "engine": "none"})
@@ -174,9 +176,10 @@ def test_an_embedding_switch_needs_the_configured_embedders_fingerprint(
     r = client.post("/api/engines/set", json={"component": "embeddings", "engine": "vault_copy"})
     assert r.status_code == 200, r.text
     assert r.json()["written"] == {"paths.collection_name": "vault_copy"}
-    assert r.json()["next_op"] == "POST /api/service/restart"
-    # next_op restarts :8051 only; the console reads the collection once, at import
-    assert any("restart :8052 by hand" in w for w in r.json()["warnings"])
+    # the console reads the collection once, at import, so both services restart
+    assert r.json()["next_op"] == "POST /api/service/restart-all"
+    assert any("until :8052 restarts" in w and "restart it by hand" in w
+               for w in r.json()["warnings"])
 
 
 def test_the_settings_writers_notes_reach_the_warnings(client, cfg_file):

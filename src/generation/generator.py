@@ -57,6 +57,13 @@ def _strip_reasoning(text: str) -> str:
     return text.strip()
 
 
+@dataclass(frozen=True)
+class StageMark:
+    """What generate_stream(stage_marks=True) yields between text pieces: the next step's
+    name ("checking" = the citation audit runs now). Never yielded otherwise."""
+    stage: str
+
+
 @dataclass
 class Citation:
     """One [n] marker the answer used, resolved to the source it points at.
@@ -253,7 +260,8 @@ class Generator:
     def generate_stream(
         self, query: str, docs: list[RetrievedDoc],
         max_tokens: int | None = None, audit_mode: str | None = None,
-    ) -> cabc.Generator[str, None, Answer]:
+        stage_marks: bool = False,
+    ) -> cabc.Generator[str | StageMark, None, Answer]:
         """generate() with the answer text yielded as it arrives (POST /query/stream).
         It RETURNS the Answer generate() builds from that same text: same parsing,
         citations, confidence and audit (`ans = yield from gen.generate_stream(...)`),
@@ -276,6 +284,8 @@ class Generator:
             else:
                 resp = self.llm.complete(**prompt, max_tokens=max_tokens)
                 yield resp.text
+        if stage_marks and mode != "off":
+            yield StageMark("checking")          # the audit below can take an LLM call
         answer = self._answer(resp, docs, generated, mode, tr)
         answer.streamed = streams
         return answer

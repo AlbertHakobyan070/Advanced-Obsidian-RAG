@@ -15,6 +15,92 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.35.0] - 2026-12-04
+
+### Added
+- Restart both services from the console. A **restart both** button in the header (beside
+  **restart :8051**) restarts the query API and then the console itself, which is what a vault
+  switch or a setting marked `:8051 + :8052` needs. A vault switch now offers to do this at once.
+  The page waits for the new console (a changed `boot_id` from `GET /api/service/console`), then
+  for `:8051` to report ready, then reloads. Under the button is `POST /api/service/restart-all`:
+  it restarts `:8051` as `POST /api/service/restart` does, then the console exits with code 75
+  and whatever launched it starts it again. `rag console` loops in the same window, so the log
+  stays there and Ctrl+C still stops it. In Docker (the Mac bundle, the public and cold archives,
+  Kubernetes) `docker-entrypoint.sh` now runs the console under a supervisor loop instead of
+  `exec`. Any other console exit still stops the container, and the shell passes `docker stop`'s
+  SIGTERM on to the console. The endpoint refuses and restarts nothing when the console was not
+  started by one of those launchers (`NOETRIX_CONSOLE_SUPERVISOR` unset, so restarting would
+  only stop it), while a job is queued or running, or while a restart is already under way. A
+  failed `:8051` restart leaves the console running, and so does a job queued while `:8051`
+  restarts (the page then says so instead of waiting). It sits behind the same host, origin and
+  token guard as every other console POST.
+- A model picker in the Query composer. A pill under the question shows the model that answers
+  and, as bars, the effort picked; it opens a panel with the providers `:8051` reports on a rail,
+  one search across all their models, and the effort levels the picked model takes. A pick
+  applies to this browser tab's Asks at once (sent as `provider`, `model` and `effort`, no
+  restart) and is remembered per browser; a pick that stops being usable is dropped. A model
+  whose key is missing links to its card in Settings. **Set as default** writes
+  `generation.provider` / `generation.model` to `config.yaml` (as Settings does) and offers
+  **restart :8051 now**, since `:8051` reads them at boot; the effort stays a per-tab choice.
+  The panel is a native popover and works from the keyboard (arrows, Home/End, Enter, Escape).
+- A provider catalog in Settings (`src/llm/provider_catalog.py`): one card per built-in provider,
+  grouped as local servers (FreeLLMAPI, Ollama, LM Studio, llama.cpp, vLLM, KoboldCpp), model
+  makers (OpenAI, Claude, Gemini, DeepSeek, Kimi, Grok, Mistral, MiniMax, Z.ai) and routers or
+  hosts (OpenRouter, OpenCode Zen, Hugging Face, Groq, NVIDIA NIM, Together, Fireworks,
+  Cerebras), plus a custom endpoint card for any OpenAI- or Anthropic-compatible server. A card
+  saves the key to `.env` (only its last four characters are ever shown), changes the endpoint
+  under Advanced, **Test** lists the provider's live models, **Add to config** writes its
+  `providers:` entry into `config.yaml` with comments kept, and **Add to picker** appends a model
+  to `providers.<id>.models`. The catalog ships no model ids: they come from each provider's
+  live list. Behind it: `GET /api/providers/catalog`, `POST /api/providers/models`,
+  `POST /api/providers/add` and `POST /api/providers/pin`.
+- `effort` on `/query`, `/query/stream` and `/answer`: the thinking effort for one answer, on the
+  backend the call uses. Claude takes its model's levels as before; an OpenAI-compatible
+  provider takes the levels its `providers:` entry lists as `reasoning_efforts` (the catalog
+  fills them for the providers whose docs name them), sent as `reasoning_effort`. A level the
+  backend does not take stops the call before any model runs, with an `ERROR` answer (or a
+  stream `error`) naming the ones it does. `GET /providers` and the Models
+  dimension of `/compare/options` list each backend's levels as `efforts`.
+- `max_tokens_param` on a `providers:` entry: `max_completion_tokens` for OpenAI's own API.
+- Live progress steps for an Ask: **Retrieving**, **Writing**, **Checking citations**, each with
+  its time once done, in place of the busy text. `/query/stream` sends a `stage` event
+  (`{"stage": "checking"}`) when the citation audit starts, only to a client that sends
+  `"progress": true`, so existing clients see the same events as before.
+- The empty question box types this vault's recent questions as its placeholder (a static
+  example under reduced motion, nothing new without history), and **Ask** glows once there is
+  a question to send.
+- A comparison tree exports as `.md` (answers, evidence, overlap and the model table) and `.json`
+  (the raw `/compare` result, for logs). The model table exports as `.csv` and copies as a markdown
+  table.
+- The OCR tab has an engine **guide**: how Tesseract, the PaddleOCR sidecar and any OpenAI-compatible
+  vision model are switched on, and three ways to plug in an outside OCR engine (a `vlm` preset, an
+  adapter that speaks the sidecar's `/health` + `/ocr` contract, or a new engine in code).
+
+### Changed
+- `POST /api/engines/set` (and the MCP `noetrix_set_engine`): when the console must restart
+  too, `next_op` is now `POST /api/service/restart-all`. It used to be `POST /api/service/restart`
+  (which leaves the console on the old value), or `null` when only the console needed it, with a
+  "restart :8052 by hand" warning.
+- The console header groups its controls: the two service dots share one status pill,
+  **restart both** moved into a menu on the **restart :8051** split button (which shows its
+  progress), and descriptions and theme are icon buttons whose names are in their labels.
+- In a comparison tree the model table ("Branches at a glance") now sits below the overlap pairs,
+  and the Output select shows **· fixed** with a disabled look when a Models or LM backends tree
+  pins it to generated answers.
+- The Settings tab shows one group at a time, picked from a left bar (remembered per browser):
+  Appearance, Vaults, Models & providers, Retrieval & reranking, Embedding, OCR & PDFs, Paths &
+  console, Fetch engines, Experimental. Each server-side group holds its own fields, and one
+  save bar under them writes every group's edits.
+- A preset, profile or reranker comparison tree answers with the model picked in the composer.
+  A Models tree still names its own; a branch takes no effort.
+- `POST /api/providers/key` also accepts the key variables the built-in catalog names, so a key
+  can be saved before its provider is added.
+
+### Fixed
+- A Models or LM backends comparison never showed its shared evidence list. It was built as a
+  `<section>`, which the console's tab rule (`section{display:none}`) hides, so it rendered with
+  zero height.
+
 ## [0.34.0] - 2026-12-03
 
 ### Added

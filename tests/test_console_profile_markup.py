@@ -221,6 +221,8 @@ def test_a_vault_switch_re_keys_the_profile_memory():
           throw new Error("unexpected " + path);
         }
         const uiConfirm = async () => true;
+        let restartOffers = [];                                   // the switch's "restart both now?"
+        const restartAll = confirmed => { restartOffers.push(confirmed); };
         const loadVaults = () => {}, loadSettings = () => {}, qhMigrate = () => {}, qhRender = () => {};
         let loads = 0;
         const loadQueryCatalogs = () => { loads++; };
@@ -239,6 +241,7 @@ def test_a_vault_switch_re_keys_the_profile_memory():
         out.bootKey = state.vaultKey;
         await switchVault(vaults.custom); await flush();         // switch to Custom
         out.switchKey = state.vaultKey; out.switchChip = $("#vault-chip").textContent; out.switchLoads = loads;
+        out.restartOffers = restartOffers.slice();
         $("#q-profile").onchange({target: {value: "custom"}});   // pick custom
         out.stored = Object.assign({}, store);
         state.vaultKey = null; state.qProfile = "";               // a reload on Custom
@@ -254,14 +257,19 @@ def test_a_vault_switch_re_keys_the_profile_memory():
     assert out["bootKey"] == main
     assert out["switchKey"] == custom and out["switchChip"] == "vault · custom"
     assert out["switchLoads"] == 1                                # the lists reload after the switch
+    assert out["restartOffers"] == [True]                         # accepted: restart both, already confirmed
     assert out["stored"] == {f"ledger-qprofile:{custom}": "custom"}   # not under main's key
     assert out["reloadBody"]["profile"] == "custom"
     assert out["backKey"] == main and out["backProfile"] == "" and "profile" not in out["backBody"]
     assert out["restartKey"] == custom and out["restartProfile"] == "custom" and out["restartLoads"] == 1
-    # the restart's ready branch is where afterRagRestart runs
+    # the restart's ready branch is where afterRagRestart runs: the :8051 button hands it
+    # to watchRagReady, which calls it only once /health says ready
     restart = HTML[HTML.index('$("#rag-restart").onclick='):]
     restart = restart[:restart.index("\n};\n")]
-    assert "toast(`query API ready ✓ (${secs()}s)`);afterRagRestart();return}" in restart
+    assert "watchRagReady(lbl,reset,t0,s=>{toast(`query API ready ✓ (${s}s)`);afterRagRestart()});" in restart
+    watch = HTML[HTML.index("function watchRagReady("):]
+    watch = watch[:watch.index("\n}\n")]
+    assert re.search(r'if\(h&&h\.ready\)\{clearInterval\(poll\);reset\(\);\s*\$\("#dot-rag"\)\.className="dot ok";onReady\(secs\(\)\);return\}', watch)
 
 
 @needs_node
@@ -278,7 +286,7 @@ def test_a_failed_list_is_retried_while_the_query_tab_is_open():
           return path === "/schema" ? {presets: {code: {}}, profiles} : {providers: [], active: null};
         }
         async function fetchCompareOptions() { return null; }
-        const renderQueryPresetOptions = () => {}, renderCompareDims = () => {}, renderCompareChoices = () => {};
+        const renderQueryPresetOptions = () => {}, renderCompareDims = () => {}, renderCompareChoices = () => {}, qmRender = () => {};
         const qpRender = () => {}, cmpDims = () => [], cmpOptionChoices = () => [];
         const state = {booted: true, catalogsLoaded: false, catalogSeq: 0, catalogRetries: 0, catalogRetryTimer: 0,
           queryProviderActive: null, queryCatalog: {presets: [], providers: [], profiles: null, compareOptions: null,
@@ -330,7 +338,7 @@ def test_a_compare_tree_sends_the_profiles_audit_mode():
           : [{key: "a", id: "m_a", label: "A", patch: {provider: "p", model: "a"}},
              {key: "b", id: "m_b", label: "B", patch: {provider: "p", model: "b"}}];
         const compareCap = () => 3, saveQueryHistory = () => {}, setQueryBusy = () => {}, liveOutputOn = () => false;
-        const cmpShowPending = () => {}, renderComparison = () => {};
+        const cmpShowPending = () => {}, renderComparison = () => {}, qmBodyPatch = () => ({});
         let posted = null;
         async function ragCall(path, opts) { posted = JSON.parse(opts.body); return {}; }
         $("#q-text").value = "what is a bond?";

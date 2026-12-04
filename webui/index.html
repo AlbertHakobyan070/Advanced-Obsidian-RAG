@@ -200,9 +200,25 @@ header{border-bottom:1px solid var(--line);padding:18px 0 14px;margin-bottom:0}
 .hctrl{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;align-self:center}
 .hctrl .st{font:12px var(--mono);color:var(--ink-dim);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .hctrl .btn{height:30px;display:inline-flex;align-items:center}
+.hid{display:flex;flex-direction:column;gap:1px;min-width:0}
+.hstat{gap:12px;padding:0 10px;height:30px;border:1px solid var(--line);border-radius:var(--r-lg)}
+.hstat>span{display:inline-flex;align-items:center}
+.hicon{width:30px;justify-content:center;padding:0}
+.hsplit{display:inline-flex;position:relative}
+.hsplit>.btn{border-top-right-radius:0;border-bottom-right-radius:0}
+.hmenu>summary{list-style:none;padding:0 7px;border-top-left-radius:0;border-bottom-left-radius:0;margin-left:-1px;cursor:pointer}
+.hmenu>summary::-webkit-details-marker{display:none}
+.hmenu[open]>summary{border-color:var(--amber-dim)}
+.hmenu-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:30;padding:6px;background:var(--panel);
+  border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 18%,transparent);white-space:nowrap}
 #ver-chip{font-family:var(--mono)}
 #ver-chip.warn{color:var(--amber);border-color:var(--amber-dim)}
 .rel-notes h4{margin:14px 0 4px}
+#os-guide{white-space:nowrap;flex:none}
+.os-guide{font-size:13px;line-height:1.55}
+.os-guide h4{margin:14px 0 4px}
+.os-guide ul,.os-guide ol{margin:4px 0 8px 18px;padding:0}
+.os-guide li{margin:3px 0}
 .rel-notes ul{margin:2px 0 6px 18px;padding:0}
 .wordmark{font-family:var(--disp);font-size:22px;font-weight:600}
 .wordmark em{font-style:normal;color:var(--amber)}
@@ -402,7 +418,43 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 @media(prefers-reduced-motion:reduce){.stg .bx{transition:none}}
 #tab-info td:first-child{white-space:nowrap;color:var(--amber);font-family:var(--mono);font-size:12px}
 .wordmark .mark{fill:var(--amber);vertical-align:-2px;margin-right:7px}
-#theme-toggle{padding:4px 10px;font-size:12px;white-space:nowrap}
+#theme-toggle{font-size:12px;white-space:nowrap}
+/* Settings left bar (0.35): one group at a time */
+#tab-settings .set-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:18px;align-items:start}
+#tab-settings .set-nav{position:sticky;top:12px;display:flex;flex-direction:column;gap:2px;padding:8px;
+  border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+#tab-settings .set-nav-h{font:var(--eyebrow-size) var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);
+  color:var(--ink-faint);padding:10px 10px 4px}
+#tab-settings .set-nav button{all:unset;box-sizing:border-box;cursor:pointer;padding:8px 10px;border-radius:var(--r);
+  font-size:13px;color:var(--ink-dim);border-left:2px solid transparent}
+#tab-settings .set-nav button:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+#tab-settings .set-nav button.on{color:var(--ink);border-left-color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent)}
+#tab-settings .set-nav button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+#tab-settings .set-main{min-width:0}
+#tab-settings .s-off{display:none!important}
+#tab-settings .set-savebar{position:sticky;bottom:10px;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:10px 14px;margin-bottom:18px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);
+  box-shadow:0 6px 18px color-mix(in srgb,var(--ink) 10%,transparent)}
+@media (max-width:900px){#tab-settings .set-layout{grid-template-columns:1fr}
+  #tab-settings .set-nav{position:static;flex-direction:row;flex-wrap:wrap}#tab-settings .set-nav-h{display:none}}
+/* the provider catalog cards (0.35) */
+#set-catalog .cat-search{margin:8px 0 10px}
+#set-catalog .cat-search input{flex:1}
+#set-catalog .cat-gh{font:var(--eyebrow-size) var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);color:var(--ink-faint);margin:14px 0 6px}
+#set-catalog .cat-card{border:1px solid var(--line);border-radius:var(--r-lg);margin-bottom:6px;background:var(--panel)}
+#set-catalog .cat-card[open]{border-color:var(--amber-dim)}
+#set-catalog .cat-card>summary{display:flex;align-items:center;gap:9px;padding:8px 10px;cursor:pointer;list-style:none}
+#set-catalog .cat-card>summary::-webkit-details-marker{display:none}
+#set-catalog .cat-card>summary:focus-visible{outline:2px solid var(--amber);outline-offset:-2px;border-radius:var(--r-lg)}
+#set-catalog .cat-glyph{display:inline-grid;place-items:center;width:24px;height:24px;flex:none;border-radius:var(--r);
+  background:var(--panel-2);border:1px solid var(--line);color:var(--amber);font:600 12px var(--mono)}
+#set-catalog .cat-name{flex:1;min-width:0;font-weight:600}
+#set-catalog .cat-state{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+#set-catalog .cat-body{padding:0 12px 12px 43px;display:flex;flex-direction:column;gap:8px}
+#set-catalog .cat-body .row{gap:6px;flex-wrap:wrap}
+#set-catalog .cat-body input{min-width:0}
+#set-catalog .cat-adv>summary{cursor:pointer;font-size:12px;color:var(--ink-dim)}
+#set-catalog .cat-note{border:1px solid var(--amber-dim);border-radius:var(--r-lg);padding:8px 10px}
 .stat{transition:transform .15s ease,border-color .15s ease,background-color .25s ease}
 /* balanced stat shelf: all cards share one responsive row */
 #stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px}
@@ -539,9 +591,13 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .q-tool{display:flex;flex-direction:column;gap:5px;min-width:0}
 #tab-query .q-tool>span{font:var(--eyebrow-size) var(--mono);color:var(--ink-faint);text-transform:uppercase;letter-spacing:var(--eyebrow-track)}
 #tab-query .q-tool select{width:100%;height:37px}
+#tab-query .q-tool select:disabled{opacity:.6;cursor:not-allowed;border-style:dashed}
+#tab-query .q-tool .q-lock{font-style:normal;color:var(--amber)}
 #tab-query .q-preset-tool{flex:0 0 210px}
 #tab-query .q-profile-tool{flex:0 0 190px}
 #tab-query .q-history-tool{flex:1 1 320px}
+#tab-query .q-model-msg{margin:10px 20px 0}
+#tab-query .q-model-msg .btn{margin-left:4px}
 #tab-query #q-history-clear{height:37px;display:inline-flex;align-items:center;gap:7px;padding:0 12px}
 #tab-query #q-history-clear svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
@@ -560,6 +616,78 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
   border-bottom-color:var(--ink-faint);border-radius:var(--r-sm);padding:2px 5px;margin-right:4px;box-shadow:0 1px 0 var(--line)}
 #tab-query #q-busy{margin:0;display:flex;align-items:center;gap:7px}
 #tab-query #q-busy .hint{margin:0}
+/* the composer's model picker (0.35): a pill that opens a provider rail + model list + effort track */
+#tab-query .qm-wrap{position:relative;min-width:0}
+#tab-query .qm-pill{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:300px;padding:0 10px 0 4px;
+  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);color:var(--ink);font-size:12px;cursor:pointer}
+#tab-query .qm-pill:hover,#tab-query .qm-pill[aria-expanded="true"]{border-color:var(--amber-dim)}
+#tab-query .qm-pill.override{border-color:var(--amber)}
+#tab-query .qm-pill:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+#tab-query .qm-pill-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-query .qm-glyph{display:inline-grid;place-items:center;width:20px;height:20px;flex:none;border-radius:var(--r);
+  background:var(--panel-2);border:1px solid var(--line);color:var(--amber);font:600 11px var(--mono)}
+#tab-query .qm-glyph.sm{width:18px;height:18px;font-size:10px}
+#tab-query .qm-meter{display:inline-flex;align-items:flex-end;gap:2px}
+#tab-query .qm-meter i{width:3px;border-radius:2px;background:var(--line)}
+#tab-query .qm-meter i.on{background:var(--amber)}
+#tab-query .qm-chev{width:12px;height:12px;color:var(--ink-faint);transition:transform .2s}
+#tab-query .qm-pill[aria-expanded="true"] .qm-chev{transform:rotate(180deg)}
+/* a popover in the top layer: the panels keep an identity transform after their rise animation,
+   which would make them the box a position:fixed child is placed in (and their overflow clips) */
+#tab-query .qm-pop{position:fixed;inset:auto;margin:0;padding:0;color:inherit;width:min(31rem,calc(100vw - 2rem));height:min(25rem,70vh);
+  border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);overflow:hidden;
+  box-shadow:0 14px 40px color-mix(in srgb,var(--ink) 16%,transparent);animation:qm-pop .18s ease}
+#tab-query .qm-pop:popover-open{display:flex}
+@keyframes qm-pop{from{opacity:0;transform:translateY(-4px)}}
+#tab-query .qm-rail{flex:none;width:50px;display:flex;flex-direction:column;gap:6px;padding:8px 6px;
+  background:var(--panel-2);border-right:1px solid var(--line);overflow-y:auto;scrollbar-width:none}
+#tab-query .qm-railbtn{all:unset;box-sizing:border-box;display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:var(--r-lg);cursor:pointer}
+#tab-query .qm-railbtn .qm-glyph{width:26px;height:26px;font-size:12px;color:var(--ink-dim)}
+#tab-query .qm-railbtn:hover .qm-glyph{color:var(--ink)}
+#tab-query .qm-railbtn.on{background:var(--panel)}
+#tab-query .qm-railbtn.on .qm-glyph{color:var(--amber);border-color:var(--amber-dim)}
+#tab-query .qm-railbtn:focus-visible{outline:2px solid var(--amber)}
+#tab-query .qm-main{flex:1;min-width:0;display:flex;flex-direction:column}
+#tab-query .qm-search{display:flex;align-items:center;gap:7px;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--ink-faint)}
+#tab-query .qm-search input{flex:1;min-width:0;border:0;background:transparent;outline:none;box-shadow:none;padding:2px 0;font-size:13px;color:var(--ink)}
+#tab-query .qm-list-h{padding:8px 12px 4px;font:10.5px var(--mono);color:var(--ink-faint)}
+#tab-query .qm-list{flex:1;min-height:0;overflow-y:auto;padding:0 6px 6px;scrollbar-width:thin}
+#tab-query .qm-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:var(--r-lg);cursor:pointer}
+#tab-query .qm-row:hover,#tab-query .qm-row:focus-visible{background:color-mix(in srgb,var(--ink) 6%,transparent);outline:none}
+#tab-query .qm-row:focus-visible{box-shadow:inset 0 0 0 1px var(--amber)}
+#tab-query .qm-row.on{background:color-mix(in srgb,var(--amber) 12%,transparent)}
+#tab-query .qm-row.off{cursor:default}
+#tab-query .qm-row.off .qm-row-main{opacity:.6}
+#tab-query .qm-row-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+#tab-query .qm-row-name{font-size:13px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-query .qm-row-sub{font-size:11px;color:var(--ink-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-query .qm-row-tags{display:flex;gap:4px;align-items:center;flex:none}
+#tab-query .qm-empty{padding:20px 8px;text-align:center;font-size:12px;color:var(--ink-faint);margin:0}
+#tab-query .qm-foot{border-top:1px solid var(--line);padding:8px 10px;display:flex;flex-direction:column;gap:8px}
+#tab-query .qm-effort{display:flex;align-items:center;gap:8px;min-height:26px;font-size:11px;color:var(--ink-faint)}
+#tab-query .qm-effort-h{font:10.5px var(--mono)}
+#tab-query .qm-track{flex:1;display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2)}
+#tab-query .qm-track button{all:unset;flex:1;text-align:center;padding:4px 6px;border-radius:var(--r-pill);font-size:11px;color:var(--ink-dim);cursor:pointer}
+#tab-query .qm-track button:hover{color:var(--ink)}
+#tab-query .qm-track button[aria-checked="true"]{background:var(--panel);color:var(--ink);box-shadow:inset 0 0 0 1px var(--amber-dim)}
+#tab-query .qm-track button:focus-visible{outline:2px solid var(--amber)}
+#tab-query .qm-foot-row{display:flex;align-items:center;gap:8px}
+#tab-query .qm-now{flex:1;min-width:0;font:10.5px var(--mono);color:var(--ink-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* the live answer's steps (0.35), in place of the busy text */
+#tab-query #q-busy.steps #q-busy-msg{display:none}
+#tab-query .q-steps{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:0;list-style:none}
+#tab-query .q-steps li{display:flex;align-items:center;gap:5px;color:var(--ink-faint)}
+#tab-query .q-steps li i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.45}
+#tab-query .q-steps li[data-state="active"]{color:var(--ink)}
+#tab-query .q-steps li[data-state="active"] i{background:var(--amber);opacity:1;animation:q-step 1s ease-in-out infinite}
+#tab-query .q-steps li[data-state="done"]{color:var(--ink-dim)}
+#tab-query .q-steps li[data-state="done"] i{background:var(--green);opacity:1}
+#tab-query .q-steps em{font-style:normal;font-family:var(--mono);color:var(--ink-faint)}
+@keyframes q-step{50%{opacity:.35}}
+/* Ask lights up once there is a question to send */
+#tab-query .q-run.primary.ready{animation:q-ready 2.4s ease-in-out infinite}
+@keyframes q-ready{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--amber) 18%,transparent)}}
+@media (prefers-reduced-motion:reduce){#tab-query .q-run.primary.ready,#tab-query .q-steps li i,#tab-query .qm-pop{animation:none}}
 #tab-query .q-actions{border-left:1px solid var(--line);background:var(--panel);
   padding:10px;display:grid;grid-template-rows:1fr 1fr;gap:8px}
 #tab-query .q-run{width:100%;min-height:64px;padding:10px 11px;display:grid;grid-template-columns:34px 1fr 16px;
@@ -711,7 +839,11 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-chip b{font-weight:500;color:var(--ink)}
 #tab-query .qcmp-note{margin:0 0 10px}
 #tab-query .qcmp-root .qcmp-ms{font-style:normal;text-transform:none;letter-spacing:0}
-#tab-query .qcmp-glance-wrap{overflow-x:auto;margin:0 0 14px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+#tab-query .qcmp-root .qcmp-exports{display:flex;gap:6px;justify-content:center;margin-top:8px}
+#tab-query .qcmp-glance-tools{display:flex;align-items:center;gap:6px;padding:7px 11px;border-bottom:1px solid var(--line)}
+#tab-query .qcmp-glance-tools span{margin-right:auto;font:600 var(--eyebrow-size) var(--mono);letter-spacing:var(--eyebrow-track);
+  text-transform:uppercase;color:var(--ink-faint)}
+#tab-query .qcmp-glance-wrap{overflow-x:auto;margin:12px 0 0;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
 #tab-query .qcmp-glance{width:100%;border-collapse:collapse;font-size:12px}
 #tab-query .qcmp-glance th,#tab-query .qcmp-glance td{padding:7px 11px;text-align:left;white-space:nowrap;
   border-bottom:1px solid var(--td-line);color:var(--ink)}
@@ -1199,6 +1331,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 <symbol id="i-scan-search" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/><path d="m16 16-1.9-1.9"/></symbol>
 <symbol id="i-brush" viewBox="0 0 24 24"><path d="m11 10 3 3"/><path d="M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z"/><path d="M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031"/></symbol>
 <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
 <symbol id="i-undo-2" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
 <symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
@@ -1227,16 +1360,19 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 <div class="wrap">
 <header>
   <div class="hrow">
-    <div class="wordmark"><svg class="mark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="18" rx="1" opacity=".55"/><rect x="17" y="6" width="4" height="15" rx="1" opacity=".3"/></svg>Corpus <em>Ledger</em></div>
-    <div class="sub">Noetrix — management console · :8052</div>
+    <div class="hid"><div class="wordmark"><svg class="mark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="18" rx="1" opacity=".55"/><rect x="17" y="6" width="4" height="15" rx="1" opacity=".3"/></svg>Corpus <em>Ledger</em></div>
+    <div class="sub">Noetrix — management console · :8052</div></div>
     <div class="hctrl">
       <span class="st" id="vault-chip" title="Active vault (from /api/vaults)">vault …</span>
-      <span class="st"><span class="dot" id="dot-manage"></span>manage</span>
-      <span class="st"><span class="dot" id="dot-rag"></span>query api :8051</span>
+      <span class="st hstat" role="group" aria-label="Service status"><span title="This console (:8052)"><span class="dot" id="dot-manage"></span>manage</span><span title="The query API (:8051)"><span class="dot" id="dot-rag"></span>query :8051</span></span>
       <button class="btn" id="ver-chip" title="Versions: what each part of this install runs, and the release notes">v…</button>
-      <button class="btn" id="rag-restart" title="Kill + relaunch the warm query API so it serves the current indexes. Ready again in ~1–3 min (models + indexes reload). Settings has an auto-restart-after-index-jobs toggle."><svg class="i" aria-hidden="true"><use href="#i-refresh-cw"/></svg><span id="rag-restart-lbl">restart :8051</span></button>
-      <button class="btn" id="desc-toggle" title="Description mode: show inline explainers under the Ledger, Ingest and Query sections"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg>descriptions</button>
-      <button class="btn" id="theme-toggle" aria-label="Cycle themes"></button>
+      <span class="hsplit" role="group" aria-label="Restart services">
+        <button class="btn" id="rag-restart" title="Kill + relaunch the warm query API so it serves the current indexes. Ready again in ~1–3 min (models + indexes reload). Settings has an auto-restart-after-index-jobs toggle."><svg class="i" aria-hidden="true"><use href="#i-refresh-cw"/></svg><span id="rag-restart-lbl">restart :8051</span></button>
+        <details class="hmenu" id="hrestart-menu"><summary class="btn" aria-label="More restart options" title="More restart options"><svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+          <div class="hmenu-pop" role="menu"><button class="btn" id="all-restart" role="menuitem" title="Restart the query API (:8051) AND this console (:8052) — what a vault switch or a setting marked &quot;:8051 + :8052&quot; needs. The page reconnects and reloads by itself. Works when the console was started by `rag console` or the container."><svg class="i" aria-hidden="true"><use href="#i-refresh-cw"/></svg><span id="all-restart-lbl">restart both</span></button></div></details>
+      </span>
+      <button class="btn hicon" id="desc-toggle" aria-label="Descriptions" aria-pressed="false" title="Description mode: show inline explainers under the Ledger, Ingest and Query sections"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg></button>
+      <button class="btn hicon" id="theme-toggle" aria-label="Cycle themes"></button>
     </div>
   </div>
   <nav id="nav">
@@ -1582,7 +1718,8 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 <section id="tab-ocr">
   <div class="os-grid">
     <div class="panel os-docs">
-      <div class="panel-head"><div><span class="kicker">Pick a source</span><h2>Documents</h2></div></div>
+      <div class="panel-head"><div><span class="kicker">Pick a source</span><h2>Documents</h2></div>
+        <button class="btn mini" id="os-guide" aria-label="OCR engine guide" title="OCR engine guide: how each engine is switched on, and how to plug in another one"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg>guide</button></div>
       <p class="hint">PDFs and images in the vault. Imports are copied whole into <span class="mono" id="os-updir">ocr_studio.upload_dir</span>; page state lives in <span class="mono">data/ocr_studio/</span>, and nothing else in the vault is written.</p>
       <div class="dropzone os-drop" id="os-drop" role="button" tabindex="0" title="Import PDFs or images into the vault's OCR import folder. A typed page range limits the work to those pages; each page keeps its real number.">Drop PDFs / images to import, or click</div>
       <input type="file" id="os-pick" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp" style="display:none">
@@ -1750,11 +1887,28 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <button class="btn q-clear" id="q-history-clear" title="Forget the saved query history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5"/></svg><span>Clear</span></button>
     </div>
 
+    <div class="hint q-model-msg" id="q-model-msg" role="status" hidden></div>
+
     <div class="q-composer">
       <div class="q-compose-main">
         <textarea id="q-text" rows="3" placeholder="Ask a question about the active vault…" title="Ctrl+Enter asks · Ctrl+Shift+Enter searches only"></textarea>
         <div class="q-compose-meta">
-          <div id="q-busy" style="display:none"><svg class="reel" viewBox="0 0 24 24"><circle class="b" cx="12" cy="12" r="9"/><circle class="a" cx="12" cy="12" r="6"/></svg><span class="hint" id="q-busy-msg">retrieving…</span></div>
+          <div class="qm-wrap">
+            <button type="button" class="qm-pill" id="qm-pill" aria-haspopup="dialog" aria-expanded="false" aria-controls="qm-pop"><span class="qm-glyph" id="qm-pill-glyph" aria-hidden="true">?</span><span class="qm-pill-name" id="qm-pill-name">model…</span><span class="qm-meter" id="qm-pill-meter" aria-hidden="true"></span><svg class="i qm-chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+            <div class="qm-pop" id="qm-pop" role="dialog" aria-label="Choose the model for this tab" popover="manual">
+              <div class="qm-rail" id="qm-rail" role="tablist" aria-label="Providers" aria-orientation="vertical"></div>
+              <div class="qm-main">
+                <div class="qm-search"><svg class="i" aria-hidden="true"><use href="#i-scan-search"/></svg><input type="text" id="qm-q" placeholder="Search models and providers" aria-label="Search models" aria-controls="qm-list" autocomplete="off" spellcheck="false"></div>
+                <div class="qm-list-h" id="qm-list-h"></div>
+                <div class="qm-list" id="qm-list" role="listbox" aria-label="Models"></div>
+                <div class="qm-foot">
+                  <div class="qm-effort" id="qm-effort"></div>
+                  <div class="qm-foot-row"><span class="qm-now" id="q-model-now"></span><button type="button" class="btn mini" id="q-model-save" disabled title="Write this model to config.yaml as the default (generation.provider / generation.model); :8051 uses it after a restart. Effort stays a per-tab choice.">Set as default</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="q-busy" style="display:none"><svg class="reel" viewBox="0 0 24 24"><circle class="b" cx="12" cy="12" r="9"/><circle class="a" cx="12" cy="12" r="6"/></svg><span class="hint" id="q-busy-msg">retrieving…</span><ol class="q-steps" id="q-steps" aria-live="polite" hidden><li data-step="retrieve"><i></i><span>Retrieving evidence</span><em></em></li><li data-step="write"><i></i><span>Writing the answer</span><em></em></li><li data-step="check"><i></i><span>Checking citations</span><em></em></li></ol></div>
           <div class="q-shortcuts" aria-label="Keyboard shortcuts"><span><kbd>Ctrl ↵</kbd> Ask</span><span><kbd>Ctrl ⇧ ↵</kbd> Search</span></div>
         </div>
       </div>
@@ -1819,7 +1973,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
         </div>
         <div class="qcmp-controls">
           <label class="q-tool"><span>Compare</span><select id="q-compare-dim"><option value="preset">Presets</option><option value="reranker">Rerankers</option><option value="provider">LM backends</option></select></label>
-          <label class="q-tool"><span>Output</span><select id="q-compare-mode"><option value="search">Evidence only</option><option value="query">Generated answers</option></select></label>
+          <label class="q-tool"><span>Output <i class="q-lock" id="q-compare-mode-lock" hidden>· fixed</i></span><select id="q-compare-mode"><option value="search">Evidence only</option><option value="query">Generated answers</option></select></label>
           <button class="btn" id="q-catalog-retry" title="Reload live presets and generation backends from :8051">Reload choices</button>
           <button class="btn primary" id="q-compare-run">Run branches</button>
         </div>
@@ -1911,8 +2065,24 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 
 <!-- ============================= SETTINGS ============================= -->
 <section id="tab-settings">
-  <div class="grid g12">
-  <div class="panel">
+ <div class="set-layout">
+  <!-- 0.35: one group at a time, picked from this bar (remembered per browser). The panels
+       stay inside #tab-settings, so Save's [data-key] scan still finds every field. -->
+  <nav class="set-nav" role="tablist" aria-label="Settings groups" aria-orientation="vertical">
+    <span class="set-nav-h">This browser</span>
+    <button type="button" role="tab" data-sgroup="appearance">Appearance</button>
+    <span class="set-nav-h">Server-side</span>
+    <button type="button" role="tab" data-sgroup="vaults">Vaults</button>
+    <button type="button" role="tab" data-sgroup="providers">Models &amp; providers</button>
+    <button type="button" role="tab" data-sgroup="retrieval">Retrieval &amp; reranking</button>
+    <button type="button" role="tab" data-sgroup="embedding">Embedding</button>
+    <button type="button" role="tab" data-sgroup="ocr">OCR &amp; PDFs</button>
+    <button type="button" role="tab" data-sgroup="paths">Paths &amp; console</button>
+    <button type="button" role="tab" data-sgroup="fetch">Fetch engines</button>
+    <button type="button" role="tab" data-sgroup="experimental">Experimental</button>
+  </nav>
+  <div class="set-main">
+  <div class="panel" data-sgroup="appearance">
     <div class="panel-head"><div><span class="kicker">This browser</span><h2>Appearance</h2></div></div>
     <div class="thm-msg bad" id="thm-warn" role="alert"></div>
     <!-- One bounded scroll for the whole card body (the Ledger "Chunk files" recipe): the heading
@@ -1980,36 +2150,53 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     </div>
   </div>
 
-  <div class="panel">
+  <div class="panel" data-sgroup="vaults">
     <div class="panel-head"><div><span class="kicker">Document sets</span><h2>Vaults</h2></div></div>
-    <p class="hint">Every vault ever opened stays listed. Switching snapshots the current vault's path/index settings, then restores the target's last-known ones — a brand-new vault gets its own empty index trio scaffolded. Nothing hot-applies: restart :8051 + :8052 after switching.</p>
+    <p class="hint">Every vault ever opened stays listed. Switching snapshots the current vault's path/index settings, then restores the target's last-known ones — a brand-new vault gets its own empty index trio scaffolded. Nothing hot-applies: restart :8051 + :8052 after switching — the switch offers to, and the header's <b>restart both</b> does it any time.</p>
     <div class="desc">One vault at a time, each with its own everything: the console remembers each vault's <b>own</b> settings (vault root, chunks JSONL, Chroma dir, BM25 pickle, collection, inbox) and swaps the whole set atomically. Indexes are <b>never</b> shared between vaults — a new vault starts empty and fills through the normal ingest lanes. <b>Forget</b> only drops the registry entry; nothing on disk is touched.</div>
     <div id="vault-list" class="scrollbox pad" style="--sb-h:40vh"><div class="skel"></div></div>
     <div class="row" style="margin-top:12px">
       <button class="btn primary" id="vault-add" title="Pick a folder to open as a vault (added to this list, switched to immediately)"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add / open vault…</button>
     </div>
   </div>
-  </div><!-- /settings top grid -->
 
-  <div class="panel">
-    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Paths &amp; models</h2></div><p class="hint">persisted to <span class="mono" id="set-cfgpath">config.yaml</span></p></div>
+  <div class="panel" data-sgroup="providers">
+    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Models &amp; providers</h2></div></div>
+    <div id="set-providers"></div>
+    <div id="gen-fields" class="grid g2" style="margin-top:10px"></div>
+    <div id="set-catalog" style="margin-top:18px"></div>
+  </div>
+  <div class="panel" data-sgroup="retrieval">
+    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Retrieval &amp; reranking</h2></div></div>
+    <div id="set-rerankers"></div>
+    <div id="ret-fields" class="grid g2" style="margin-top:12px"></div>
+  </div>
+  <div class="panel" data-sgroup="embedding">
+    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Embedding</h2></div></div>
+    <div id="set-embedding"></div>
+  </div>
+  <div class="panel" data-sgroup="ocr">
+    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>OCR &amp; PDFs</h2></div></div>
+    <div id="set-ocr"></div>
+    <div id="ocr-fields" class="grid g2" style="margin-top:12px"></div>
+  </div>
+  <div class="panel" data-sgroup="paths">
+    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Paths &amp; console</h2></div><p class="hint">persisted to <span class="mono" id="set-cfgpath">config.yaml</span></p></div>
     <p class="hint">Saved values are written into config.yaml in place (comments preserved). <b>Nothing hot-applies</b> — the save response tells you which services to restart. Point these at a different vault / index pair to run this console against another RAG.</p>
     <div class="desc">Typical setups: <b>another vault</b> = change the vault root AND give it its own Chroma dir + BM25 pickle + chunks JSONL (each corpus needs its own index trio — mixing them corrupts nothing but retrieves nonsense). <b>Embedding model</b>: changing it makes every existing vector incompatible — you must re-embed the whole corpus (<code>main.py index</code>) before search works again; the cross-encoder and generation settings are safe to swap freely. Enum defaults (rerank / chunking) only set the <i>config default</i>; per-call overrides in Query/Ingest always win.</div>
     <div id="set-fields" class="grid g2" style="margin-top:10px"><div class="skel"></div></div>
-    <div id="set-embedding" style="margin-top:16px"></div>
-    <div id="set-rerankers" style="margin-top:16px"></div>
-    <div id="set-ocr" style="margin-top:16px"></div>
-    <div id="set-providers" style="margin-top:16px"></div>
-    <div class="row" style="margin-top:14px">
-      <button class="btn primary" id="set-save">Save changes</button>
-      <button class="btn" id="set-reload" title="Discard edits and re-read current values">Reload</button>
-      <span id="set-msg" class="hint" style="margin:0"></span>
-    </div>
+  </div>
+  <!-- one Save for every server-side group: it writes the edits made in any of them -->
+  <div class="set-savebar" data-sgroups="providers retrieval embedding ocr paths">
+    <button class="btn primary" id="set-save">Save changes</button>
+    <button class="btn" id="set-reload" title="Discard edits and re-read current values">Reload</button>
+    <span id="set-msg" class="hint" style="margin:0"></span>
+    <span class="hint set-savebar-note" style="margin:0 0 0 auto">writes config.yaml for every group's edits</span>
   </div>
 
   <!-- Fetch engines: versions of the web-import packages, with a dry-run Check and a
        queued Update (job kind engine_update). No data-key here: Save scans the tab for it. -->
-  <div class="panel" id="fe-panel">
+  <div class="panel" id="fe-panel" data-sgroup="fetch">
     <div class="panel-head"><div><span class="kicker">Web import</span><h2>Fetch engines</h2></div><p class="hint" id="fe-env"></p></div>
     <p class="hint"><b>Check</b> asks PyPI for the latest release and dry-runs the upgrade, listing every package it would change. <b>Update</b> queues an <span class="mono">engine_update</span> job (follow it in the Jobs tab) that upgrades the package past its <span class="mono">requirements.txt</span> pin, then runs its browser installs.</p>
     <div id="fe-list" class="scrollbox pad" style="--sb-h:40vh"><div class="skel"></div></div>
@@ -2021,12 +2208,14 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
        its flag through the SAME /api/settings endpoint as everything else —
        immediately rather than on Save, because a feature flag is one value and
        staging it would only hide the restart it needs. -->
-  <div class="panel">
+  <div class="panel" data-sgroup="experimental">
     <div class="panel-head"><div><span class="kicker">Feature flags</span><h2>Experimental features</h2></div><p class="hint">built and tested, not yet part of the default workflow</p></div>
     <p class="hint">Off means the feature's controls are <b>hidden</b>, not merely disabled — an unproven panel sitting in the Query tab implies it is part of how you work. Turning one on writes <span class="mono">config.yaml</span> straight away and tells you what to restart.</p>
     <div class="desc">These are features whose <b>cost is known and whose benefit is not measured yet</b>. They ship switched off on purpose: the honest place for a mode nobody has scored on the bench's labelled question sets is behind a flag, not in the default Query tab. Nothing here affects ordinary Ask / Search, and nothing here is removed from the API — the endpoints answer <span class="mono">503</span> with the reason while the flag is off, so an agent gets an explanation instead of a silent miss.</div>
     <div id="exp-list" class="scrollbox pad" style="--sb-h:60vh"><div class="skel"></div></div>
   </div>
+ </div>
+ </div>
 </section>
 
 <!-- ============================= INFO / GUIDE ============================= -->
@@ -3845,6 +4034,102 @@ function cmpModelProblems(options){
   const d=((options&&options.dimensions)||{}).model;
   return d&&Array.isArray(d.problems)?d.problems.filter(x=>typeof x==="string"&&x):[];
 }
+/* the tree at a glance as data: the .csv, the copied table and the .md export read these rows */
+const CMP_CSV_COLS=["branch","model","served_model","confidence","generation_s","first_token_s",
+  "input_tokens","output_tokens","est_usd"];
+function cmpGlanceRows(branches,stats){
+  const num=v=>typeof v==="number"?v:null,secs=ms=>typeof ms==="number"?+(ms/1000).toFixed(2):null;
+  return (branches||[]).map(b=>{
+    const g=b.generation||{},u=g.usage||{},c=cmpEstCost(g.model,u),st=(stats||{})[b.id]||{};
+    return {branch:b.label||b.id,model:g.model||(b.request||{}).model||"",served_model:g.served_model||"",
+      confidence:b.confidence||"",generation_s:secs(g.ms),first_token_s:secs(st.ttft),
+      input_tokens:num(u.input_tokens),output_tokens:num(u.output_tokens),est_usd:c?+c.usd.toFixed(6):null};
+  });
+}
+function cmpCsv(rows){
+  const cell=v=>v==null?"":(/[",\r\n]/.test(String(v))?`"${String(v).replace(/"/g,'""')}"`:String(v));
+  return [CMP_CSV_COLS.join(","),...rows.map(r=>CMP_CSV_COLS.map(k=>cell(r[k])).join(","))].join("\r\n")+"\r\n";
+}
+function cmpGlanceMarkdown(rows){
+  const cell=v=>v==null||v===""?"—":String(v).replace(/\|/g,"\\|").replace(/\s*\n\s*/g," ");
+  return `| ${CMP_CSV_COLS.join(" | ")} |\n|${CMP_CSV_COLS.map(()=>"---").join("|")}|\n`+
+    rows.map(r=>`| ${CMP_CSV_COLS.map(k=>cell(r[k])).join(" | ")} |`).join("\n")+"\n";
+}
+/* the whole tree as portable markdown: answers, evidence (a shared list once), overlap */
+function cmpTreeMarkdown(data,stats){
+  const branches=data.branches||[],cmp=data.comparison||{},generated=data.mode==="query";
+  const shared=cmpSharedIds(branches),lab=Object.fromEntries(branches.map(b=>[b.id,b.label||b.id]));
+  const ev=(s,i,extra)=>`${s.n??i+1}. ${s.label||"source"} \`${s.id||""}\`${extra||""}\n`+
+    (s.text?"   > "+String(s.text).replace(/\n+/g,"\n   > ")+"\n":"");
+  let md=`# ${data.q||"Query comparison"}\n\n_${data.mode||"compare"} tree · ${branches.length} branch(es)`+
+    `${typeof data.ms==="number"?` · ${(data.ms/1000).toFixed(1)} s`:""}_\n\n`;
+  if(generated&&branches.length)md+="## At a glance\n\n"+cmpGlanceMarkdown(cmpGlanceRows(branches,stats))+"\n";
+  branches.forEach(b=>{
+    const g=b.generation||{};
+    md+=`## ${b.label||b.id}\n\n- confidence: ${b.confidence||"?"}\n`;
+    if(g.model)md+=`- model: ${g.model}${g.served_model&&g.served_model!==g.model?` (served: ${g.served_model})`:""}\n`;
+    if(b.error)md+=`- error: ${b.error}\n`;
+    md+="\n"+(b.answer?b.answer.trim()+"\n\n":"");
+    if(!shared)md+="### Evidence\n\n"+((b.sources||[]).map((s,i)=>ev(s,i,s.cited?" *(cited)*":"")).join("")||"No evidence returned.\n")+"\n";
+  });
+  if(shared){
+    const ref=branches.find(b=>!b.retrieval_error&&(b.sources||[]).length);
+    md+=`## Shared evidence\n\nThe same ${shared.length} chunk(s) in every branch.\n\n`+ref.sources.map((s,i)=>{
+      const by=branches.filter(b=>(b.sources||[]).some(x=>String(x.id||"")===String(s.id||"")&&x.cited)).map(b=>b.label||b.id);
+      return ev(s,i,generated?` — cited by ${by.length?by.join(", "):"no branch"}`:"");
+    }).join("")+"\n";
+  }
+  if((cmp.pairwise||[]).length)md+="## Overlap\n\n"+cmp.pairwise.map(p=>
+    `- ${lab[p.left]||p.left} ↔ ${lab[p.right]||p.right}: overlap@${p.depth} ${p.overlap}/${p.depth}`+
+    `${p.overlap_rate==null?"":` (${(p.overlap_rate*100).toFixed(0)}%)`} · Jaccard ${p.jaccard==null?"—":p.jaccard.toFixed(2)}`).join("\n")+"\n";
+  return md;
+}
+/* the Query picker's models: what :8051 runs first, then each provider's default, then the Models
+   dimension's entries; one per provider|model, each with the effort levels it takes */
+function qmChoices(providers,options,active){
+  const seen=new Set(),out=[];
+  const add=(provider,model,name,label,available,why,efforts,note)=>{
+    const key=provider+"|"+(model||"");
+    if(!provider||seen.has(key))return;
+    seen.add(key);
+    out.push({key,provider,model:model||"",name,label,available:available!==false,why:why||"",
+      efforts:Array.isArray(efforts)?efforts:[],note:note||"",
+      active:!!(active&&active.backend===provider&&(active.model||"")===(model||""))});
+  };
+  if(active&&active.backend)add(active.backend,active.model,active.model||"default model",
+    `${active.backend} · ${active.model||"default model"}`,true,"",active.efforts);
+  (providers||[]).forEach(p=>add(p.name,p.model,p.model||"default model",`${p.label||p.name} · ${p.model||"default model"}`,
+    p.available,p.available===false?(p.api_key_env&&!p.key_present?`missing ${p.api_key_env}`:"unavailable"):"",p.efforts));
+  ((((options||{}).dimensions||{}).model||{}).branches||[]).forEach(b=>
+    add(b.provider,b.model,b.label||b.model,`${b.label||b.model} · ${b.provider}`,b.available,b.unavailable_reason,b.efforts,b.note));
+  return out;
+}
+/* the picker's rail: the choices grouped by provider, in the order they first appear */
+function qmRails(choices,providers){
+  const label=Object.fromEntries((providers||[]).map(p=>[p.name,p.label||p.name]));
+  const rails=[],at={};
+  (choices||[]).forEach(c=>{
+    if(!(c.provider in at)){at[c.provider]=rails.length;rails.push({provider:c.provider,label:label[c.provider]||c.provider,choices:[]})}
+    rails[at[c.provider]].choices.push(c);
+  });
+  return rails;
+}
+/* what an Ask adds for the tab's pick: provider/model when they differ from what :8051 runs,
+   and the effort when one is picked */
+function qmBodyPatch(pick,active){
+  if(!pick)return {};
+  const out={};
+  const same=!!active&&pick.provider===active.backend&&(pick.model||"")===(active.model||"");
+  if(!same){out.provider=pick.provider;if(pick.model)out.model=pick.model}
+  if(pick.effort)out.effort=pick.effort;
+  return out;
+}
+/* Settings' catalog search: name, id, key variable or description */
+function catMatches(p,q){
+  q=String(q||"").trim().toLowerCase();
+  if(!q)return true;
+  return [p.id,p.label,p.description,(p.key||{}).env].some(v=>String(v||"").toLowerCase().includes(q));
+}
 /* cmp:pure-end */
 function compareCandidates(dim){
   if(dim==="model"||dim==="profile")return cmpOptionChoices(state.queryCatalog.compareOptions,dim);
@@ -3896,6 +4181,9 @@ function compareCap(){
 function renderCompareChoices(){
   const dim=$("#q-compare-dim").value,mode=$("#q-compare-mode");
   if(dim==="provider"||dim==="model"){mode.value="query";mode.disabled=true}else mode.disabled=false;
+  $("#q-compare-mode-lock").hidden=!mode.disabled;
+  mode.title=mode.disabled?"Fixed to Generated answers: a model or backend tree compares answers, so every branch generates"
+    :"Evidence only retrieves (free, up to 6 branches); Generated answers also generates (up to 3)";
   const choices=compareCandidates(dim),selected=state.compareSelected[dim];
   const valid=new Set(choices.map(c=>c.key));
   [...selected].forEach(k=>{if(!valid.has(k))selected.delete(k)});
@@ -3994,7 +4282,7 @@ async function loadQueryCatalogs(){
     state.queryProviderActive=null;
     state.queryCatalog.providersError=providersResult.reason.message;
   }
-  renderQueryPresetOptions();qpRender();renderCompareDims();renderCompareChoices();
+  renderQueryPresetOptions();qpRender();renderCompareDims();renderCompareChoices();qmRender();
   const errors=[state.queryCatalog.schemaError,state.queryCatalog.providersError,
     state.queryCatalog.optionsError].filter(Boolean);
   if(errors.length){
@@ -4034,10 +4322,12 @@ function buildQueryBody(q,retrieveOnly){
   const dk=$("#q-densek").value;if(dk)body.dense_top_k=+dk;
   const sk=$("#q-sparsek").value;if(sk)body.sparse_top_k=+sk;
   const mt=$("#q-maxtok").value;if(mt&&!retrieveOnly)body.max_tokens=+mt;
+  if(!retrieveOnly)Object.assign(body,qmBodyPatch(state.qPick,state.queryProviderActive));
   return body;
 }
 function setQueryBusy(on,message){
   state.queryBusy=on;
+  if(!on)qStepsEnd();
   $("#q-busy").style.display=on?"block":"none";
   if(message)$("#q-busy-msg").textContent=message;
   ["#q-ask","#q-search","#q-compare-run"].forEach(id=>$(id).disabled=on);
@@ -4214,7 +4504,10 @@ function cmpGlance(data,branches,stats){
   const foot=[typeof data.ms==="number"?`whole tree ${liveSecs(data.ms)}`:"",
     priced?`est. ${cmpUsd(sum)} for ${priced===branches.length?"all branches":`${priced} of ${branches.length} branches`} (list prices × tokens; not a bill)`:""]
     .filter(Boolean).join(" · ");
-  return `<div class="qcmp-glance-wrap"><table class="qcmp-glance" aria-label="Branches at a glance">
+  return `<div class="qcmp-glance-wrap"><div class="qcmp-glance-tools"><span>Branches at a glance</span>
+    <button class="btn mini" id="qcmp-dl-csv" title="Download this table as a .csv (seconds, raw token counts, est. USD)">${icon("download")}.csv</button>
+    <button class="btn mini" id="qcmp-copy-table" title="Copy this table as a markdown table">${icon("copy")}copy table</button></div>
+    <table class="qcmp-glance" aria-label="Branches at a glance">
     <thead><tr><th scope="col">Branch</th><th scope="col">Model</th><th scope="col">Confidence</th><th scope="col" class="n" title="${CMP_GEN_TITLE}">Generation</th>${
       hasTtft?`<th scope="col" class="n" title="${CMP_TTFT_TITLE}">First token</th>`:""}<th scope="col" class="n">Tokens in / out</th><th scope="col" class="n">Est. cost</th></tr></thead>
     <tbody>${rows}</tbody>${foot?`<tfoot><tr><td colspan="${hasTtft?7:6}">${esc(foot)}</td></tr></tfoot>`:""}</table></div>`;
@@ -4235,8 +4528,8 @@ function cmpSharedEvidence(ids,branches,generated){
     </div>`;
   }).join("");
   const ran=branches.filter(b=>!b.retrieval_error).length;  // a failed retrieval shows its error on its card
-  return `<section class="qcmp-shared" aria-label="Shared evidence"><h5>Shared evidence · the same ${ids.length} chunk(s) in ${
-    ran===branches.length?"every branch":"every branch whose retrieval ran"}</h5>${rows}</section>`;
+  return `<div class="qcmp-shared" role="region" aria-label="Shared evidence"><h5>Shared evidence · the same ${ids.length} chunk(s) in ${
+    ran===branches.length?"every branch":"every branch whose retrieval ran"}</h5>${rows}</div>`;
 }
 function renderComparison(data){
   state.lastCompare=data;
@@ -4291,19 +4584,37 @@ function renderComparison(data){
     return `<span class="qcmp-pair">${esc(labels[p.left]||p.left)} ↔ ${esc(labels[p.right]||p.right)} · overlap@${esc(p.depth)} ${esc(p.overlap)}/${esc(p.depth)} (${rate}) · Jaccard ${jac}</span>`;
   }).join("");
   $("#q-compare-out").innerHTML=`
-    <div class="qcmp-root"><b>${esc(data.mode||"compare")} tree${typeof data.ms==="number"?` <i class="qcmp-ms">· ${esc(liveSecs(data.ms))}</i>`:""}</b><span>${esc(data.q||"")}</span></div>
+    <div class="qcmp-root"><b>${esc(data.mode||"compare")} tree${typeof data.ms==="number"?` <i class="qcmp-ms">· ${esc(liveSecs(data.ms))}</i>`:""}</b><span>${esc(data.q||"")}</span>
+      <span class="qcmp-exports"><button class="btn mini" id="qcmp-dl-md" title="Download the whole tree (answers, evidence, overlap, table) as a .md file">${icon("download")}.md</button>
+      <button class="btn mini" id="qcmp-dl-json" title="Download the raw /compare result as .json, for logs and later analysis">${icon("download")}.json</button></span></div>
     ${state.cmpNote?`<div class="hint qcmp-note">${esc(state.cmpNote)}</div>`:""}
     ${state.cmpAudit?`<div class="hint qcmp-note">${esc(state.cmpAudit)}</div>`:""}
     <div class="qcmp-summary"><span class="pill done">${success.size} successful</span>
       <span class="pill">${common.size} common stable ID(s)</span>${uniquePills}</div>
-    ${generated&&branches.length?cmpGlance(data,branches,stats):""}
     <div class="qcmp-grid">${branchCards||`<div class="empty">No branches returned.</div>`}</div>
     ${shared?cmpSharedEvidence(shared,branches,generated):""}
     ${pairs?`<div class="qcmp-pairs">${pairs}</div>`:""}
+    ${generated&&branches.length?cmpGlance(data,branches,stats):""}
     <div class="hint" style="margin:9px 0 0">${esc(cmp.note||"Raw scores are intentionally not compared across ranking methods.")}</div>`;
   branches.forEach((b,i)=>{
     const el=$("#qcmp-answer-"+i);if(el&&b.answer)renderAnswerBody(el,b.answer);
   });
+  $("#qcmp-dl-md").onclick=()=>downloadText(cmpFileName(data,"md"),cmpTreeMarkdown(data,stats),"text/markdown;charset=utf-8");
+  $("#qcmp-dl-json").onclick=()=>downloadText(cmpFileName(data,"json"),JSON.stringify(data,null,2),"application/json");
+  const csv=$("#qcmp-dl-csv");if(!csv)return;
+  const rows=cmpGlanceRows(branches,stats);
+  csv.onclick=()=>downloadText(cmpFileName(data,"csv"),cmpCsv(rows),"text/csv;charset=utf-8");
+  $("#qcmp-copy-table").onclick=()=>navigator.clipboard.writeText(cmpGlanceMarkdown(rows))
+    .then(()=>toast("table copied as markdown"),e=>toast("could not copy: "+e.message,1));
+}
+/* compare-<question>-<yyyymmdd-hhmm>.<ext>: the stamp keeps repeated runs apart in a log folder */
+function cmpFileName(data,ext){
+  const d=new Date(),p=n=>String(n).padStart(2,"0");
+  return `compare-${slug(data.q)}-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.${ext}`;
+}
+function downloadText(name,text,type){
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 async function runComparison(){
   if(state.queryBusy)return;
@@ -4322,6 +4633,8 @@ async function runComparison(){
   if(dim==="preset"){delete common.preset;delete common.auto_preset}
   if(dim==="reranker")delete common.rerank;
   if(dim==="profile")delete common.profile;         // each branch names its own
+  /* 0.35: the composer's model answers every branch of a non-model tree (a branch takes no effort) */
+  if(dim!=="model")["provider","model"].forEach(k=>{if(k in base)common[k]=base[k]});
   const body={q,mode,include_text:base.include_text,
     branches:branches.map(c=>({id:c.id,label:c.label,...common,...c.patch}))};
   if(mode==="query"&&base.max_tokens)body.max_tokens=base.max_tokens;
@@ -4574,6 +4887,8 @@ function liveRate(text,secs){
 /* sse:pure-end */
 const liveSecs=ms=>(ms/1000).toFixed(ms<10000?2:1)+" s";
 async function runQueryLive(q,body){
+  body={...body,progress:true};
+  qStep("retrieve");
   const live={q,t0:performance.now(),ttft:null,last:null,text:"",sources:[],retrieval:null,raf:0,done:false,replay:null};
   state.live=live;
   let r;
@@ -4588,10 +4903,11 @@ async function runQueryLive(q,body){
     return liveFallback(q,body,live,"/query/stream did not answer with an event stream");
   let final=null,failure=null,broke=null;
   const feed=sseParser((ev,data)=>{
-    if(ev!=="retrieval"&&ev!=="delta"&&ev!=="done"&&ev!=="error")return;   // pings, later additions
+    if(ev!=="retrieval"&&ev!=="delta"&&ev!=="done"&&ev!=="error"&&ev!=="stage")return;   // pings, later additions
     const p=JSON.parse(data);
     if(ev==="retrieval"){live.sources=p.sources||[];live.retrieval=p.retrieval||{};
-      setQueryBusy(true,"generating…");liveRender(live)}
+      setQueryBusy(true,"generating…");qStep("write");liveRender(live)}
+    else if(ev==="stage"){if(p.stage==="checking")qStep("check")}
     else if(ev==="delta"){
       if(typeof p.text!=="string"||!p.text)return;
       const now=performance.now();
@@ -4951,6 +5267,227 @@ function refreshQueryCatalogs(){
   state.catalogsLoaded=false;
   maybeLoadCompareCatalog();
 }
+/* ---- the Query composer's model picker (0.35). What :8051 runs, a per-tab pick sent with each
+   Ask as provider/model/effort (no restart), and Set as default (config.yaml, then a :8051
+   restart). Providers on a rail, one search across all of them, the effort the picked model
+   takes. The pick is remembered per browser and dropped once it is gone or unusable. ---- */
+state.qPick=(()=>{try{return JSON.parse(localStorage.getItem("ledger-qpick")||"null")}catch(e){return null}})();
+function qmIsOpen(){return $("#qm-pop").matches(":popover-open")}
+function qmGlyph(label){return esc(String(label||"?").replace(/^[^A-Za-z0-9]+/,"").charAt(0).toUpperCase()||"?")}
+function qmCurrent(){
+  const cs=state.qmChoices||[],p=state.qPick;
+  const c=p?cs.find(x=>x.provider===p.provider&&x.model===(p.model||"")):cs.find(x=>x.active);
+  return {c:c||null,effort:(p&&p.effort)||null};
+}
+function qmRender(){
+  const active=state.queryProviderActive;
+  const choices=state.qmChoices=qmChoices(state.queryCatalog.providers,state.queryCatalog.compareOptions,active);
+  state.qmRails=qmRails(choices,state.queryCatalog.providers);
+  const p=state.qPick,hit=p&&choices.find(c=>c.provider===p.provider&&c.model===(p.model||""));
+  if(p&&choices.length&&(!hit||!hit.available||(hit.active&&!p.effort)))qmPick(null);   // gone, unusable, or now the default
+  $("#q-model-now").textContent=active&&active.backend?`:8051 runs ${active.backend} · ${active.model||"default"}`:":8051 did not say which model it runs";
+  if(state.qmSaved&&choices.some(c=>c.key===state.qmSaved&&c.active)){state.qmSaved=null;$("#q-model-msg").hidden=true}
+  qmPillRender();
+  if(qmIsOpen())qmRenderPop();
+}
+function qmPillRender(){
+  const {c,effort}=qmCurrent(),pill=$("#qm-pill");
+  const rail=c&&(state.qmRails||[]).find(r=>r.provider===c.provider),who=rail?rail.label:(c?c.provider:"");
+  $("#qm-pill-glyph").innerHTML=c?qmGlyph(who):"?";
+  $("#qm-pill-name").textContent=c?c.name:"model…";
+  const levels=c?c.efforts:[],at=effort?levels.indexOf(effort):-1;
+  $("#qm-pill-meter").innerHTML=at>=0?levels.map((_,k)=>`<i class="${k<=at?"on":""}" style="height:${5+k*2}px"></i>`).join(""):"";
+  pill.classList.toggle("override",!!state.qPick);
+  pill.title=c?`${state.qPick?"This tab answers with":"Answers use"} ${who} · ${c.name}${effort?` · effort ${effort}`:""}`+
+    `${state.qPick?" (not the saved default)":" (the running default)"}`:"Choose a model";
+  pill.setAttribute("aria-label",`Model: ${c?`${who} ${c.name}`:"none"}${effort?`, effort ${effort}`:""}`);
+  $("#q-model-save").disabled=!state.qPick||!c||c.active||!c.available;
+}
+function qmPick(c,effort){
+  state.qPick=c&&!(c.active&&!effort)?{provider:c.provider,model:c.model,effort:effort||null}:null;
+  try{state.qPick?localStorage.setItem("ledger-qpick",JSON.stringify(state.qPick)):localStorage.removeItem("ledger-qpick")}catch(e){}
+  qmPillRender();
+  if(qmIsOpen()){qmRenderList();qmRenderEffort()}
+}
+function qmChoose(c){const {c:cur,effort}=qmCurrent();qmPick(c,cur&&cur.key===c.key?effort:null)}   // a new model drops the old effort
+function qmPlace(){      // below the pill, or above when there is more room there; shorter if neither fits
+  const pop=$("#qm-pop"),r=$("#qm-pill").getBoundingClientRect(),below=innerHeight-r.bottom-16,above=r.top-16;
+  pop.style.maxHeight="";
+  const h=pop.offsetHeight,down=below>=h||below>=above,room=down?below:above;
+  if(h>room)pop.style.maxHeight=Math.max(160,room)+"px";
+  pop.style.left=Math.max(8,Math.min(r.left,innerWidth-pop.offsetWidth-8))+"px";
+  pop.style.top=(down?r.bottom+8:r.top-pop.offsetHeight-8)+"px";
+}
+function qmOpen(){
+  if(qmIsOpen())return;
+  const {c}=qmCurrent();
+  state.qmRail=c?c.provider:(((state.qmRails||[])[0])||{}).provider||"";
+  $("#qm-q").value="";$("#qm-pop").showPopover();$("#qm-pill").setAttribute("aria-expanded","true");
+  qmRenderPop();qmPlace();requestAnimationFrame(()=>$("#qm-q").focus());
+}
+function qmClose(focusPill){
+  if(!qmIsOpen())return;
+  $("#qm-pop").hidePopover();$("#qm-pill").setAttribute("aria-expanded","false");
+  if(focusPill)$("#qm-pill").focus();
+}
+function qmRenderPop(){qmRenderRail();qmRenderList();qmRenderEffort()}
+function qmRenderRail(){
+  const q=$("#qm-q").value.trim();
+  $("#qm-rail").innerHTML=(state.qmRails||[]).map(r=>{
+    const on=r.provider===state.qmRail;
+    return `<button type="button" role="tab" class="qm-railbtn${on&&!q?" on":""}" data-provider="${esc(r.provider)}" aria-selected="${on?"true":"false"}" tabindex="${on?0:-1}" title="${esc(r.label)}" aria-label="${esc(r.label)}"><span class="qm-glyph">${qmGlyph(r.label)}</span></button>`;
+  }).join("");
+}
+function qmRows(){
+  const q=$("#qm-q").value.trim().toLowerCase();
+  if(q)return (state.qmRails||[]).flatMap(r=>r.choices.filter(c=>[c.name,c.model,c.note,r.label,c.provider]
+    .some(v=>String(v||"").toLowerCase().includes(q))).map(c=>({c,r})));
+  const r=(state.qmRails||[]).find(x=>x.provider===state.qmRail);
+  return r?r.choices.map(c=>({c,r})):[];
+}
+function qmRenderList(){
+  const q=$("#qm-q").value.trim(),rows=state.qmRowsNow=qmRows(),{c:cur}=qmCurrent();
+  const rail=(state.qmRails||[]).find(x=>x.provider===state.qmRail);
+  $("#qm-list-h").textContent=q?`${rows.length} ${rows.length===1?"result":"results"}`:(rail?rail.label:"");
+  const first=Math.max(0,rows.findIndex(({c})=>cur&&c.key===cur.key));
+  $("#qm-list").innerHTML=rows.length?rows.map(({c,r},i)=>{
+    const sel=!!cur&&c.key===cur.key;
+    const sub=[q?r.label:"",c.model&&c.model!==c.name?c.model:"",c.note,c.available?"":c.why].filter(Boolean).join(" · ");
+    return `<div class="qm-row${sel?" on":""}${c.available?"":" off"}" role="option" id="qm-opt-${i}" data-i="${i}" aria-selected="${sel?"true":"false"}" aria-disabled="${c.available?"false":"true"}" tabindex="${i===first?0:-1}">
+      ${q?`<span class="qm-glyph sm" aria-hidden="true">${qmGlyph(r.label)}</span>`:""}
+      <span class="qm-row-main"><span class="qm-row-name">${esc(c.name)}</span>${sub?`<span class="qm-row-sub">${esc(sub)}</span>`:""}</span>
+      <span class="qm-row-tags">${c.active?'<span class="pill done">running</span>':""}${c.efforts.length?`<span class="pill" title="Takes effort: ${esc(c.efforts.join(", "))}">effort</span>`:""}${
+        c.available?"":`<button type="button" class="btn mini qm-setup" data-i="${i}" title="Open this provider's card in Settings">set up</button>`}</span>
+    </div>`;
+  }).join(""):`<p class="qm-empty">${q?`No models match "${esc(q)}"`:"No models from :8051"}</p>`;
+  $$("#qm-list .qm-setup").forEach(b=>b.onclick=e=>{e.stopPropagation();const c=rows[+b.dataset.i].c;qmClose();openSettingsProvider(c.provider)});
+}
+function qmRenderEffort(){
+  const {c,effort}=qmCurrent(),box=$("#qm-effort");
+  const levels=c&&c.available?c.efforts:[];
+  if(!levels.length){box.innerHTML=`<span>${c?"This model takes no effort setting.":"Pick a model to set its effort."}</span>`;return}
+  const cur=effort||"";
+  box.innerHTML=`<span class="qm-effort-h">Effort</span><div class="qm-track" role="radiogroup" aria-label="Thinking effort">${
+    ["",...levels].map(l=>`<button type="button" role="radio" aria-checked="${l===cur?"true":"false"}" tabindex="${l===cur?0:-1}" data-effort="${esc(l)}" title="${
+      l?`effort ${esc(l)}`:"the config's own effort (generation.effort)"}">${l?esc(l):"default"}</button>`).join("")}</div>`;
+}
+function qmFocusRow(i){
+  const el=$(`#qm-opt-${i}`);if(!el)return;
+  $$("#qm-list .qm-row").forEach(r=>r.tabIndex=-1);el.tabIndex=0;el.focus();
+}
+function qmWire(){
+  const pill=$("#qm-pill"),pop=$("#qm-pop"),qin=$("#qm-q");
+  pill.onclick=()=>qmIsOpen()?qmClose():qmOpen();
+  document.addEventListener("pointerdown",e=>{if(qmIsOpen()&&!pop.contains(e.target)&&!pill.contains(e.target))qmClose()});
+  addEventListener("resize",()=>qmClose());
+  addEventListener("scroll",()=>{if(qmIsOpen())qmPlace()},{passive:true,capture:true});
+  pop.addEventListener("keydown",e=>{
+    if(e.key!=="Escape")return;
+    e.preventDefault();e.stopPropagation();
+    if(qin.value&&document.activeElement===qin){qin.value="";qmRenderRail();qmRenderList()}else qmClose(true);
+  });
+  qin.oninput=()=>{qmRenderRail();qmRenderList()};
+  qin.onkeydown=e=>{
+    if(e.key==="ArrowDown"){e.preventDefault();qmFocusRow(0)}
+    else if(e.key==="Enter"){e.preventDefault();const r=(state.qmRowsNow||[]).find(x=>x.c.available);if(r)qmChoose(r.c)}
+  };
+  const railGo=provider=>{state.qmRail=provider;qin.value="";qmRenderRail();qmRenderList();
+    const b=$(`#qm-rail [data-provider="${CSS.escape(provider)}"]`);if(b)b.focus()};
+  $("#qm-rail").addEventListener("click",e=>{const b=e.target.closest("[data-provider]");if(b)railGo(b.dataset.provider)});
+  $("#qm-rail").addEventListener("keydown",e=>{
+    const rails=state.qmRails||[],i=rails.findIndex(r=>r.provider===state.qmRail);
+    let n=null;
+    if(e.key==="ArrowDown")n=i+1;else if(e.key==="ArrowUp")n=i-1;else if(e.key==="Home")n=0;else if(e.key==="End")n=rails.length-1;
+    else if(e.key==="ArrowRight"){e.preventDefault();qmFocusRow(0);return}
+    else return;
+    e.preventDefault();if(rails.length)railGo(rails[(n+rails.length)%rails.length].provider);
+  });
+  $("#qm-list").addEventListener("click",e=>{
+    const row=e.target.closest(".qm-row");if(!row)return;
+    const r=(state.qmRowsNow||[])[+row.dataset.i];if(r&&r.c.available)qmChoose(r.c);
+  });
+  $("#qm-list").addEventListener("keydown",e=>{
+    const row=e.target.closest(".qm-row");if(!row||e.target!==row)return;
+    const i=+row.dataset.i,n=(state.qmRowsNow||[]).length;
+    if(e.key==="ArrowDown"){e.preventDefault();qmFocusRow((i+1)%n)}
+    else if(e.key==="ArrowUp"){e.preventDefault();if(i===0)qin.focus();else qmFocusRow(i-1)}
+    else if(e.key==="Home"){e.preventDefault();qmFocusRow(0)}
+    else if(e.key==="End"){e.preventDefault();qmFocusRow(n-1)}
+    else if(e.key==="Enter"||e.key===" "){e.preventDefault();const r=state.qmRowsNow[i];if(r&&r.c.available){qmChoose(r.c);qmFocusRow(i)}}
+    else if(e.key==="ArrowLeft"){e.preventDefault();const b=$("#qm-rail .on")||$("#qm-rail button");if(b)b.focus()}
+  });
+  $("#qm-effort").addEventListener("click",e=>{
+    const b=e.target.closest("[data-effort]");if(!b)return;
+    const {c}=qmCurrent(),lvl=b.dataset.effort;if(c)qmPick(c,lvl||null);
+    const again=$(`#qm-effort [data-effort="${CSS.escape(lvl)}"]`);if(again)again.focus();
+  });
+  $("#qm-effort").addEventListener("keydown",e=>{
+    const bs=$$("#qm-effort [data-effort]"),i=bs.indexOf(document.activeElement);if(i<0)return;
+    let n=null;
+    if(e.key==="ArrowRight"||e.key==="ArrowDown")n=i+1;else if(e.key==="ArrowLeft"||e.key==="ArrowUp")n=i-1;else return;
+    e.preventDefault();bs[(n+bs.length)%bs.length].click();
+  });
+  $("#q-model-save").onclick=qmSave;
+}
+async function qmSave(){
+  const {c}=qmCurrent();if(!c||!state.qPick)return;
+  const msg=$("#q-model-msg"),changes={"generation.provider":c.provider};
+  if(c.model)changes["generation.model"]=c.model;        // none: the server carries the provider's default along
+  $("#q-model-save").disabled=true;
+  try{
+    const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({changes})});
+    state.qmSaved=c.key;
+    msg.hidden=false;
+    msg.innerHTML=`Saved as the default in config.yaml: <b>${esc(c.provider)} · ${esc(c.model||"its default model")}</b>. `+
+      `This tab already answers with it; :8051's own default changes once it restarts. <button class="btn mini" id="q-model-restart">${icon("refresh-cw")}restart :8051 now</button>`+
+      `${r.note?` <span>${esc(r.note)}</span>`:""}`;
+    $("#q-model-restart").onclick=()=>$("#rag-restart").click();
+  }catch(e){toast(e.message,1)}finally{qmPillRender()}
+}
+qmWire();
+/* ---- the live answer's steps (0.35): retrieving, writing, checking citations, each with its
+   time once done. Drawn from /query/stream's own events (progress:true adds the checking stage). ---- */
+const Q_STEPS=["retrieve","write","check"];
+function qStep(name){
+  const box=$("#q-steps"),now=performance.now(),idx=Q_STEPS.indexOf(name);
+  if(name==="retrieve"){state.qSteps={t:now,at:{}};box.hidden=false;$("#q-busy").classList.add("steps")}
+  const st=state.qSteps;if(!st)return;
+  $$("#q-steps li").forEach((li,i)=>{
+    const step=Q_STEPS[i],em=li.querySelector("em");
+    if(i<idx){if(li.dataset.state!=="done"){li.dataset.state="done";em.textContent=liveSecs(now-(st.at[step]??st.t))}}
+    else if(i===idx){li.dataset.state="active";st.at[step]=now;em.textContent=""}
+    else{li.dataset.state="todo";em.textContent=""}
+  });
+}
+function qStepsEnd(){const b=$("#q-steps");if(b)b.hidden=true;$("#q-busy").classList.remove("steps");state.qSteps=null}
+/* ---- the question box's typed placeholder (0.35): while the box is empty and unfocused it types
+   this vault's recent questions; a static example under reduced motion; nothing new without history ---- */
+const Q_PH_STATIC="Ask a question about the active vault…";
+function qPlaceholderExamples(){return qhLoad().map(e=>e&&e.q).filter(Boolean).slice(0,6)}
+function qPlaceholderStart(){
+  clearTimeout(state.qph&&state.qph.timer);
+  const ex=qPlaceholderExamples(),ta=$("#q-text");
+  state.qph=null;ta.placeholder=Q_PH_STATIC;
+  if(!ex.length)return;
+  if(matchMedia("(prefers-reduced-motion: reduce)").matches){ta.placeholder=`e.g. ${ex[0]}`;return}
+  state.qph={ex,i:0,n:0,back:false,timer:setTimeout(qPlaceholderTick,900)};
+}
+function qPlaceholderTick(){
+  const ph=state.qph,ta=$("#q-text");if(!ph)return;
+  if(document.activeElement===ta||ta.value||document.hidden||!$("#tab-query").classList.contains("on")){
+    ta.placeholder=Q_PH_STATIC;ph.n=0;ph.back=false;ph.timer=setTimeout(qPlaceholderTick,1500);return}
+  const full=ph.ex[ph.i%ph.ex.length];
+  if(!ph.back){
+    ph.n++;ta.placeholder=full.slice(0,ph.n);
+    if(ph.n>=full.length){ph.back=true;ph.timer=setTimeout(qPlaceholderTick,2200);return}
+    ph.timer=setTimeout(qPlaceholderTick,45);return;
+  }
+  ph.n=Math.max(0,ph.n-3);ta.placeholder=full.slice(0,ph.n);
+  if(!ph.n){ph.back=false;ph.i++;ph.timer=setTimeout(qPlaceholderTick,380);return}
+  ph.timer=setTimeout(qPlaceholderTick,14);
+}
+function qReadySync(){$("#q-ask").classList.toggle("ready",!!$("#q-text").value.trim())}
+$("#q-text").addEventListener("input",qReadySync);
 /* :8051 answered ready after a restart: the active vault may have changed (a switch made in another
    tab or on the command line), and so may the lists */
 function afterRagRestart(){loadActiveVault();refreshQueryCatalogs()}
@@ -5253,9 +5790,10 @@ function applyTheme(t){
   document.documentElement.dataset.theme=t;
   localStorage.setItem("ledger-theme",t);
   const cur=L.find(x=>x.id===t);
-  themeBtn.innerHTML=icon(cur.mode==="dark"?"moon":"sun")+esc(cur.short||cur.label);   // short: a header that does not wrap
+  themeBtn.innerHTML=icon(cur.mode==="dark"?"moon":"sun");   // the name is in the label: a header that does not wrap
   const nxt=L[(L.findIndex(x=>x.id===t)+1)%L.length];
-  themeBtn.title="Theme: click to switch to "+nxt.label;
+  themeBtn.setAttribute("aria-label",`Theme: ${cur.label}. Switch to ${nxt.label}`);
+  themeBtn.title=`Theme: ${cur.label} · click to switch to ${nxt.label}`;
   renderThemeShelves();
   thmSyncVars();                                      // the designer's placeholders follow the theme in force
 }
@@ -5628,6 +6166,7 @@ function applyDescs(on){
   document.body.classList.toggle("descs",on);
   localStorage.setItem("ledger-descs",on?"1":"0");
   descBtn.classList.toggle("primary",on);
+  descBtn.setAttribute("aria-pressed",on?"true":"false");
   const chk=$("#set-descs");if(chk)chk.checked=on;
 }
 descBtn.onclick=()=>applyDescs(!document.body.classList.contains("descs"));
@@ -5656,6 +6195,9 @@ async function loadSettings(){
        but they are NOT rendered into this grid: the Experimental panel owns
        them, and two live controls for one key would make Save ambiguous. */
     const expKeys=new Set((s.experimental||[]).map(f=>f.key));
+    /* the group hosts sit beside panels that re-render, so their moved inputs are dropped here
+       or a Reload would leave two inputs per setting */
+    ["#gen-fields","#ret-fields","#ocr-fields"].forEach(h=>$(h).innerHTML="");
     $("#set-fields").innerHTML=Object.entries(ed).filter(([key])=>!expKeys.has(key)).map(([key,f])=>{
       state.settingsOrig[key]=String(f.value??"");
       const id="cfg-"+key.replace(/\./g,"-");
@@ -5682,9 +6224,16 @@ async function loadSettings(){
        not copied: one input per setting keeps Save unambiguous. */
     relocateFields(RERANK_FIELD_KEYS,"#rr-fields");
     relocateFields(PROVIDER_FIELD_KEYS,"#pv-fields");
+    /* 0.35: the rest of each server-side group's fields join that group's panel; whatever no
+       group claims stays under Paths & console */
+    const restKeys=pfx=>Object.keys(ed).filter(k=>!expKeys.has(k)&&pfx.some(p=>k.startsWith(p)));
+    relocateFields(restKeys(["generation.","canvas.augment."]),"#gen-fields");
+    relocateFields(restKeys(["retrieval."]),"#ret-fields");
+    relocateFields(restKeys(["pdf."]),"#ocr-fields");
     wireSettingsInteractions(s);
     renderEmbedding(s);
     loadOcr();
+    loadCatalog();
     /* Choosing a provider from the dropdown itself carries its model along,
        exactly as the Use button does. */
     const provSel=fieldEl("generation.provider");
@@ -6358,6 +6907,180 @@ function renderProviders(s){
     <div id="pv-fields" class="grid g2" style="margin-top:8px"></div>`;
 }
 
+/* ---------- Settings groups (0.35): the left bar shows one group at a time, remembered per
+   browser. Hidden panels stay in the DOM, so Save's [data-key] scan still sees every edit. ---------- */
+const SET_GROUPS=["appearance","vaults","providers","retrieval","embedding","ocr","paths","fetch","experimental"];
+function setGroupPick(g){
+  if(!SET_GROUPS.includes(g))g="appearance";
+  try{localStorage.setItem("ledger-settings-group",g)}catch(e){}
+  $$("#tab-settings .set-nav [data-sgroup]").forEach(b=>{
+    const on=b.dataset.sgroup===g;b.classList.toggle("on",on);b.setAttribute("aria-selected",on?"true":"false");b.tabIndex=on?0:-1});
+  $$("#tab-settings .set-main [data-sgroup]").forEach(el=>el.classList.toggle("s-off",el.dataset.sgroup!==g));
+  $$("#tab-settings [data-sgroups]").forEach(el=>el.classList.toggle("s-off",!el.dataset.sgroups.split(" ").includes(g)));
+}
+setGroupPick((()=>{try{return localStorage.getItem("ledger-settings-group")}catch(e){return null}})());
+$("#tab-settings .set-nav").addEventListener("click",e=>{const b=e.target.closest("[data-sgroup]");if(b)setGroupPick(b.dataset.sgroup)});
+$("#tab-settings .set-nav").addEventListener("keydown",e=>{
+  const bs=$$("#tab-settings .set-nav [data-sgroup]"),i=bs.indexOf(document.activeElement);if(i<0)return;
+  let n;
+  if(e.key==="ArrowDown"||e.key==="ArrowRight")n=i+1;else if(e.key==="ArrowUp"||e.key==="ArrowLeft")n=i-1;
+  else if(e.key==="Home")n=0;else if(e.key==="End")n=bs.length-1;else return;
+  e.preventDefault();const b=bs[(n+bs.length)%bs.length];setGroupPick(b.dataset.sgroup);b.focus();
+});
+
+/* ---------- the provider catalog (0.35): a card per built-in provider (and per configured one
+   the catalog does not know). Key → .env (only its last four characters are ever shown), Test →
+   the provider's live /models, Add → its providers: entry in config.yaml. ---------- */
+async function loadCatalog(){
+  const box=$("#set-catalog");if(!box)return;
+  try{renderCatalog(await api("/api/providers/catalog"))}
+  catch(e){box.innerHTML=`<span style="color:var(--red)">Provider catalog: ${esc(e.message)}</span>`}
+}
+function catRow(id){return ((state.catalog||{}).providers||[]).find(p=>p.id===id)}
+function renderCatalog(r){
+  const box=$("#set-catalog"),q=($("#cat-q")||{}).value||"";
+  const open=new Set($$("#set-catalog .cat-card[open]").map(d=>d.dataset.cat));
+  state.catalog=r;
+  const rows=r.providers||[];
+  box.innerHTML=`<h3 style="margin:0 0 4px">Add a provider</h3>
+    <p class="hint" style="margin:0 0 6px">A key goes to <code>.env</code> and is never shown again, only its last four characters. <b>Test</b> lists the provider's live models; <b>Add to config</b> writes its <code>providers:</code> entry into config.yaml, comments kept. :8051 reads providers when it starts.</p>
+    ${state.catNote?`<div class="cat-note" role="status">${state.catNote} <button type="button" class="btn mini" id="cat-restart">${icon("refresh-cw")}restart :8051 now</button></div>`:""}
+    <div class="row cat-search"><input type="search" id="cat-q" placeholder="Search providers, key names, descriptions" aria-label="Search providers" value="${esc(q)}" spellcheck="false" autocomplete="off"></div>
+    ${Object.entries(r.groups||{}).map(([g,label])=>{
+      const cards=rows.filter(p=>p.group===g).map(p=>catCard(p,open.has(p.id))).join("")+(g==="custom"?catNewCard(open.has("_new")):"");
+      return cards?`<div class="cat-group"><div class="cat-gh">${esc(label)}</div>${cards}</div>`:"";
+    }).join("")}`;
+  catFilter();
+  if(state.catOpen){const c=$(`#set-catalog [data-cat="${CSS.escape(state.catOpen)}"]`);state.catOpen=null;if(c)catReveal(c)}
+}
+function catCard(p,open){
+  const k=p.key,cfg=p.config||{},id=esc(p.id),models=(state.catModels||{})[p.id]||[];
+  const keyPill=!k?'<span class="pill">keyless</span>'
+    :k.present?`<span class="pill done" title="${esc(k.env)} is set">key ${k.tail?"••"+esc(k.tail):"set"}</span>`
+    :`<span class="pill${p.api_key_optional?"":" failed"}" title="${esc(k.env)}">${p.api_key_optional?"key optional":"no key"}</span>`;
+  const eff=(p.reasoning_efforts||[]).length?`<span class="pill" title="reasoning_effort: ${esc(p.reasoning_efforts.join(", "))}">effort</span>`:"";
+  return `<details class="cat-card" data-cat="${id}"${k?` data-env="${esc(k.env)}"`:""}${open?" open":""}>
+    <summary><span class="cat-glyph" aria-hidden="true">${qmGlyph(p.label)}</span><span class="cat-name">${esc(p.label)} <code>${id}</code></span>
+      <span class="cat-state">${p.configured?'<span class="pill done">in config</span>':""}${eff}${keyPill}</span></summary>
+    <div class="cat-body">
+      <p class="hint" style="margin:0">${esc(p.description||"")}${p.docs_url?` <a href="${esc(p.docs_url)}" target="_blank" rel="noopener noreferrer">docs ↗</a>`:""}</p>
+      ${p.configured?`<div class="pth">config.yaml: ${esc(cfg.model||"—")} · ${esc(cfg.base_url||p.base_url||"(sdk default)")}${(cfg.models||[]).length?` · picker list: ${esc(cfg.models.join(", "))}`:""}</div>`:""}
+      ${k?`<div class="row"><input type="password" class="cat-key" placeholder="${k.present?"replace":"paste"} ${esc(k.env)}" aria-label="${esc(k.env)}" autocomplete="off" spellcheck="false" style="flex:1">
+        <button type="button" class="btn cat-key-save" title="Write it into .env (gitignored) and apply it to this console now">Save key</button>${k.present?'<button type="button" class="btn cat-key-clear">Remove</button>':""}</div>`:""}
+      <details class="cat-adv"><summary>Advanced: endpoint URL</summary>
+        <input class="cat-url" value="${esc(cfg.base_url||p.base_url||"")}" aria-label="Base URL" spellcheck="false" style="width:100%;margin-top:6px">
+        <div class="hint" style="margin:4px 0 0">Test and Add use this URL. The catalog's: <span class="mono">${esc(p.base_url||"—")}</span></div></details>
+      <div class="row"><button type="button" class="btn cat-test">Test · list models</button><span class="hint cat-msg" role="status" style="margin:0"></span></div>
+      <div class="row"><input class="cat-model" list="cat-dl-${id}" value="${esc(cfg.model||"")}" placeholder="model id (Test lists them)" aria-label="Model id" spellcheck="false" autocomplete="off" style="flex:1">
+        <datalist id="cat-dl-${id}">${models.map(m=>`<option value="${esc(m)}"></option>`).join("")}</datalist>
+        <button type="button" class="btn primary cat-add" title="${p.configured?`Write this as providers.${id}.model, the provider's default model`:"Write this provider's entry into config.yaml"}">${p.configured?"Set model":"Add to config"}</button>
+        ${p.configured?`<button type="button" class="btn cat-pin" title="Add this model to providers.${id}.models, the list the Query picker and Compare offer">Add to picker</button>`:""}</div>
+    </div></details>`;
+}
+function catNewCard(open){
+  return `<details class="cat-card" data-cat="_new"${open?" open":""}>
+    <summary><span class="cat-glyph" aria-hidden="true">+</span><span class="cat-name">Custom endpoint</span><span class="cat-state"><span class="pill">OpenAI or Anthropic protocol</span></span></summary>
+    <div class="cat-body">
+      <p class="hint" style="margin:0">Any server that speaks the OpenAI chat-completions or the Anthropic messages protocol. Its key can be saved once it is added; leave the key variable empty to test a keyless one first.</p>
+      <div class="grid g2">
+        <div><label class="f">id</label><input class="cat-id" placeholder="my_server" aria-label="Provider id" spellcheck="false" autocomplete="off"></div>
+        <div><label class="f">label</label><input class="cat-label" placeholder="My server" aria-label="Label" spellcheck="false"></div>
+        <div><label class="f">protocol</label><select class="cat-kind" aria-label="Protocol"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic-compatible</option></select></div>
+        <div><label class="f">key variable</label><input class="cat-env" placeholder="MY_SERVER_API_KEY (optional)" aria-label="Key variable" spellcheck="false" autocomplete="off"></div>
+      </div>
+      <input class="cat-url" placeholder="base URL, e.g. http://localhost:8080/v1" aria-label="Base URL" spellcheck="false">
+      <div class="row"><button type="button" class="btn cat-test">Test · list models</button><span class="hint cat-msg" role="status" style="margin:0"></span></div>
+      <div class="row"><input class="cat-model" list="cat-dl-_new" placeholder="model id" aria-label="Model id" spellcheck="false" autocomplete="off" style="flex:1">
+        <datalist id="cat-dl-_new"></datalist><button type="button" class="btn primary cat-add">Add to config</button></div>
+    </div></details>`;
+}
+function catFilter(){
+  const q=($("#cat-q")||{}).value||"";
+  $$("#set-catalog .cat-card").forEach(c=>{const p=catRow(c.dataset.cat);c.hidden=!!p&&!catMatches(p,q)});
+  $$("#set-catalog .cat-group").forEach(g=>g.hidden=!g.querySelector(".cat-card:not([hidden])"));
+}
+function catReveal(card){
+  const q=$("#cat-q");if(q&&q.value){q.value="";catFilter()}
+  card.open=true;card.scrollIntoView({block:"center"});
+  const s=card.querySelector("summary");if(s)s.focus({preventScroll:true});
+}
+function catMsg(card,text,bad){const m=card.querySelector(".cat-msg");m.textContent=text;m.style.color=bad?"var(--red)":""}
+function catBody(card){
+  const url=card.querySelector(".cat-url").value.trim();
+  if(card.dataset.cat==="_new"){
+    const b={id:card.querySelector(".cat-id").value.trim(),kind:card.querySelector(".cat-kind").value,base_url:url};
+    const env=card.querySelector(".cat-env").value.trim();if(env)b.api_key_env=env;
+    return b;
+  }
+  const p=catRow(card.dataset.cat)||{},def=(p.config&&p.config.base_url)||p.base_url||"",b={id:card.dataset.cat};
+  if(url&&url!==def)b.base_url=url;
+  return b;
+}
+async function catTest(card){
+  const btn=card.querySelector(".cat-test"),body=catBody(card);
+  btn.disabled=true;catMsg(card,"asking the provider…");
+  try{
+    const r=await api("/api/providers/models",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    (state.catModels=state.catModels||{})[card.dataset.cat]=r.models;
+    card.querySelector("datalist").innerHTML=r.models.map(m=>`<option value="${esc(m)}"></option>`).join("");
+    const url=card.querySelector(".cat-url"),fixed=r.base_url&&r.base_url!==(body.base_url||url.value.trim());
+    if(fixed)url.value=r.base_url;      // the root 404'd and {root}/v1 answered: Add writes that one
+    catMsg(card,`${r.models.length} ${r.models.length===1?"model":"models"} in ${liveSecs(r.ms)}${fixed?` · endpoint is ${r.base_url}`:""}. Pick one below.`);
+  }catch(e){catMsg(card,e.message,1)}
+  finally{btn.disabled=false}
+}
+async function catAdd(card){
+  const model=card.querySelector(".cat-model").value.trim();
+  if(!model){catMsg(card,"Pick a model first: Test lists the provider's models.",1);return}
+  const body={...catBody(card),model},lab=card.querySelector(".cat-label");
+  if(lab&&lab.value.trim())body.label=lab.value.trim();
+  const btn=card.querySelector(".cat-add");btn.disabled=true;
+  try{
+    const r=await api("/api/providers/add",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    state.catNote=`<b>${esc(r.id)}</b> ${esc(r.action)} in config.yaml with model <code>${esc(model)}</code>. :8051 reads providers when it starts.`;
+    state.catOpen=r.id;                  // its card, wherever it now sits (a custom endpoint gets its own)
+    loadSettings();
+  }catch(e){catMsg(card,e.message,1)}
+  finally{btn.disabled=false}
+}
+async function catPin(card){
+  const model=card.querySelector(".cat-model").value.trim();
+  if(!model){catMsg(card,"Pick a model first: Test lists the provider's models.",1);return}
+  try{
+    const r=await api("/api/providers/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:card.dataset.cat,model})});
+    if(!r.added){catMsg(card,`${model} is already in the picker list.`);return}
+    state.catNote=`<code>${esc(model)}</code> added to <b>${esc(r.id)}</b>'s picker list. :8051 reads it when it starts.`;
+    state.catOpen=r.id;loadSettings();
+  }catch(e){catMsg(card,e.message,1)}
+}
+async function catKey(card,clear){
+  const env=card.dataset.env,inp=card.querySelector(".cat-key"),value=clear?"":inp.value.trim();
+  if(!clear&&!value){catMsg(card,`Paste ${env} first.`,1);return}
+  if(clear&&!(await uiConfirm(`Remove ${env} from .env?`,{title:"Remove an API key",okLabel:"Remove",danger:true})))return;
+  try{
+    const r=await api("/api/providers/key",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({env,value})});
+    inp.value="";toast(r.note||"saved",0);state.catOpen=card.dataset.cat;loadSettings();
+  }catch(e){catMsg(card,e.message,1)}
+}
+/* the Query picker's "set up" link: this provider's card, open */
+function openSettingsProvider(id){
+  const here=$("#tab-settings").classList.contains("on");
+  setGroupPick("providers");
+  if(!here){state.catOpen=id;navTo("settings");return}      // loadSettings → renderCatalog opens it
+  const card=$(`#set-catalog [data-cat="${CSS.escape(id)}"]`);if(card)catReveal(card);
+}
+$("#set-catalog").addEventListener("click",e=>{
+  const b=e.target.closest("button");if(!b)return;
+  if(b.id==="cat-restart"){state.catNote=null;$("#rag-restart").click();$(".cat-note")?.remove();return}
+  const card=b.closest(".cat-card");if(!card)return;
+  if(b.classList.contains("cat-test"))catTest(card);
+  else if(b.classList.contains("cat-add"))catAdd(card);
+  else if(b.classList.contains("cat-pin"))catPin(card);
+  else if(b.classList.contains("cat-key-save"))catKey(card,false);
+  else if(b.classList.contains("cat-key-clear"))catKey(card,true);
+});
+$("#set-catalog").addEventListener("input",e=>{if(e.target.id==="cat-q")catFilter()});
+
 /* ---------- vault switcher ---------- */
 async function loadVaults(){
   const box=$("#vault-list");if(!box)return;
@@ -6389,7 +7112,9 @@ async function switchVault(path){
       body:JSON.stringify({path})});
     toast(r.note||"Switched — restart :8051 + :8052");loadVaults();loadSettings();
     loadActiveVault();refreshQueryCatalogs();   // the per-vault memory follows now, the lists with :8051
-  }catch(e){toast(e.message,1)}
+  }catch(e){toast(e.message,1);return}
+  if(await uiConfirm("Restart :8051 + :8052 now, so the switch takes effect?\n\nThe page reconnects and reloads by itself; the query API needs ~1–3 min.",
+    {title:"Apply the vault switch",okLabel:"Restart both"}))restartAll(true);
 }
 $("#vault-add").onclick=async()=>{
   const picked=await pickFolder("","Pick a vault folder (its root)");
@@ -6636,6 +7361,7 @@ function qhRender(){
   const h=qhLoad();
   $("#q-history").innerHTML=`<option value="">history…</option>`+h.map((e,i)=>
     `<option value="${i}">${esc(e.q.slice(0,80))}</option>`).join("");
+  qPlaceholderStart();
 }
 function saveQueryHistory(q){
   const entry={q,preset:$("#q-preset").value,topk:$("#q-topk").value,densek:$("#q-densek").value,
@@ -6656,7 +7382,7 @@ function qhTriState(v){
 $("#q-history").onchange=e=>{
   const h=qhLoad(),i=+e.target.value;if(Number.isNaN(i)||!h[i])return;
   const s=h[i];
-  $("#q-text").value=s.q;
+  $("#q-text").value=s.q;qReadySync();
   const preset=s.preset||"",presetSelect=$("#q-preset");
   if(preset&&![...presetSelect.options].some(o=>o.value===preset))
     presetSelect.insertAdjacentHTML("beforeend",`<option value="${esc(preset)}">${esc(preset)} · history (not in live catalog)</option>`);
@@ -6686,15 +7412,42 @@ async function ragLogTail(n){
     return (r.lines||[]).join("\n")||"(log is empty)";
   }catch(e){return "(could not read the startup log: "+e.message+")"}
 }
-function showRagFailure(title,detail,logText){
+const RAG_FAILURE_HINT=`The last setting you changed is the
+    usual cause — a model id that cannot be downloaded, or an index path that
+    no longer exists. Fix it in Settings and restart again.`;
+function showRagFailure(title,detail,logText,hint){
   const box=$("#rag-restart-out");if(!box)return;
   box.style.display="block";
   box.innerHTML=`<div class="pill failed">${esc(title)}</div>
     ${detail?`<p class="hint" style="margin:8px 0 0">${esc(detail)}</p>`:""}
-    <pre class="log">${esc(logText||"")}</pre>
-    <p class="hint" style="margin:8px 0 0">The last setting you changed is the
-    usual cause — a model id that cannot be downloaded, or an index path that
-    no longer exists. Fix it in Settings and restart again.</p>`;
+    ${logText==null?"":`<pre class="log">${esc(logText)}</pre>`}
+    <p class="hint" style="margin:8px 0 0">${esc(hint||RAG_FAILURE_HINT)}</p>`;
+}
+/* Wait for a relaunched :8051 to report ready; both restart buttons use it.
+   A first model download can legitimately take a while, so the deadline is
+   generous — but a `failed` state ends the wait immediately, because more
+   waiting cannot change it. */
+function watchRagReady(lbl,reset,t0,onReady){
+  const secs=()=>Math.round((Date.now()-t0)/1000);
+  $("#dot-rag").className="dot bad";
+  const DEADLINE=600000;
+  const poll=setInterval(async()=>{
+    lbl.textContent=`loading… ${secs()}s`;
+    let h=null;
+    try{h=await authFetch(state.ragApi+"/health").then(x=>x.json())}catch(e){}
+    if(h&&h.ready){clearInterval(poll);reset();
+      $("#dot-rag").className="dot ok";onReady(secs());return}
+    if(h&&h.state==="failed"){clearInterval(poll);reset();
+      showRagFailure(":8051 started but could not build its pipeline",
+                     h.error||"",await ragLogTail(60));
+      toast("query API failed to start — see the report under the header",1);return}
+    if(Date.now()-t0>DEADLINE){clearInterval(poll);reset();
+      showRagFailure(`:8051 never reported ready (${secs()}s)`,
+                     "The process is not answering /health at all, which "+
+                     "usually means it is crashing on startup and being "+
+                     "relaunched in a loop.",await ragLogTail(80));
+      toast("query API did not come back — see the report under the header",1)}
+  },3000);
 }
 $("#rag-restart").onclick=async()=>{
   if(!(await uiConfirm("Restart the query API (:8051)?\n\nIn-flight queries are dropped; the warm pipeline reloads models + indexes (~1–3 min until ready).",
@@ -6703,38 +7456,88 @@ $("#rag-restart").onclick=async()=>{
   const out=$("#rag-restart-out");if(out){out.style.display="none";out.innerHTML=""}
   const reset=()=>{b.disabled=false;lbl.textContent="restart :8051"};
   const t0=Date.now();
-  const secs=()=>Math.round((Date.now()-t0)/1000);
   lbl.textContent="restarting…";
   try{
     const r=await api("/api/service/restart",{method:"POST"});
     toast(`:${r.port} relaunched${r.new_pid?` (pid ${r.new_pid})`:""} — waiting for ready…`);
-    $("#dot-rag").className="dot bad";
-    /* A first model download can legitimately take a while, so the deadline is
-       generous — but a `failed` state ends the wait immediately, because more
-       waiting cannot change it. */
-    const DEADLINE=600000;
-    const poll=setInterval(async()=>{
-      lbl.textContent=`loading… ${secs()}s`;
-      let h=null;
-      try{h=await authFetch(state.ragApi+"/health").then(x=>x.json())}catch(e){}
-      if(h&&h.ready){clearInterval(poll);reset();
-        $("#dot-rag").className="dot ok";toast(`query API ready ✓ (${secs()}s)`);afterRagRestart();return}
-      if(h&&h.state==="failed"){clearInterval(poll);reset();
-        showRagFailure(":8051 started but could not build its pipeline",
-                       h.error||"",await ragLogTail(60));
-        toast("query API failed to start — see the report under the header",1);return}
-      if(Date.now()-t0>DEADLINE){clearInterval(poll);reset();
-        showRagFailure(`:8051 never reported ready (${secs()}s)`,
-                       "The process is not answering /health at all, which "+
-                       "usually means it is crashing on startup and being "+
-                       "relaunched in a loop.",await ragLogTail(80));
-        toast("query API did not come back — see the report under the header",1)}
-    },3000);
+    watchRagReady(lbl,reset,t0,s=>{toast(`query API ready ✓ (${s}s)`);afterRagRestart()});
   }catch(e){
     showRagFailure("could not restart :8051",e.message,await ragLogTail(40));
     toast(e.message,1);reset();
   }
 };
+
+/* ---------- restart both: :8051 + this console (:8052) ----------
+   POST /api/service/restart-all relaunches :8051, then the console exits and
+   the launcher that started it (`rag console`, or the container entrypoint)
+   starts it again. The page waits for a NEW console — a changed boot_id, not
+   just any answer on :8052 — then for :8051, then reloads, so every tab reads
+   the new vault and config instead of what this page loaded at boot. */
+const RESTART_ALL_DONE="noetrix-restart-all-done";
+let restartAllBusy=false;   // one at a time: a second call while one is open or running is ignored
+async function restartAll(confirmed){
+  if(restartAllBusy)return;
+  restartAllBusy=true;
+  try{await restartAllOnce(confirmed)}finally{restartAllBusy=false}
+}
+async function restartAllOnce(confirmed){
+  if(!confirmed&&!(await uiConfirm("Restart the query API (:8051) AND this console (:8052)?\n\nThis is what a vault switch, or a setting marked \":8051 + :8052\", needs. In-flight queries are dropped; the page reconnects and reloads by itself once both are back (the query API takes ~1–3 min).",
+    {title:"Restart both services",okLabel:"Restart both"})))return;
+  const b=$("#all-restart"),lbl=$("#rag-restart-lbl"),one=$("#rag-restart");   // the menu closes: the split shows progress
+  $("#hrestart-menu").open=false;
+  b.disabled=one.disabled=true;
+  const out=$("#rag-restart-out");if(out){out.style.display="none";out.innerHTML=""}
+  const reset=()=>{b.disabled=one.disabled=false;lbl.textContent="restart :8051"};
+  const t0=Date.now(),secs=()=>Math.round((Date.now()-t0)/1000);
+  lbl.textContent="restarting both…";
+  let r;
+  try{r=await api("/api/service/restart-all",{method:"POST"})}
+  catch(e){
+    // Only a failed :8051 relaunch has a startup log worth showing; the other
+    // refusals (no launcher to relaunch the console, jobs running) restarted nothing.
+    if(e.body&&e.body.console==="not restarted")
+      showRagFailure("could not restart :8051 — the console was not restarted either",
+                     e.message,await ragLogTail(40));
+    toast(e.message,1);reset();return}
+  // The console goes away now: stop the tab's polling, which would only toast its errors.
+  clearInterval(state.timers.tab);clearInterval(state.timers.log);
+  $("#dot-manage").className="dot bad";$("#dot-rag").className="dot bad";
+  toast(`:${r.port} relaunched — the console restarts next…`);
+  const old=r.console.boot_id,DEADLINE=90000;
+  const poll=setInterval(async()=>{
+    lbl.textContent=`console… ${secs()}s`;
+    let c=null;
+    try{c=await api("/api/service/console")}catch(e){}
+    // The console called its exit off (a job was queued meanwhile): it is the old
+    // one still, and waiting cannot change that.
+    if(c&&c.boot_id===old&&c.restart_aborted){clearInterval(poll);reset();
+      $("#dot-manage").className="dot ok";$("#nav button.on")?.click();
+      showRagFailure("the console was not restarted",c.restart_aborted,null,
+        "Nothing is wrong with it: run restart both again once the job is done.");
+      toast("the console was not restarted — see the report under the header",1);return}
+    if(c&&c.boot_id!==old){clearInterval(poll);$("#dot-manage").className="dot ok";
+      // Re-arm the open tab's polling now: if :8051 then fails, the page is not
+      // reloaded and would otherwise stay frozen on what it showed before.
+      $("#nav button.on")?.click();
+      toast("console back — waiting for the query API…");
+      watchRagReady(lbl,reset,t0,s=>{
+        try{sessionStorage.setItem(RESTART_ALL_DONE,String(s))}catch(e){}
+        location.reload()});
+      return}
+    if(Date.now()-t0>DEADLINE){clearInterval(poll);reset();
+      showRagFailure(`the console did not come back (${secs()}s)`,
+        ":8051 was restarted; the console exited for its launcher to relaunch it, and no new console has answered since.",
+        null,"Its own output says why: the `rag console` window on Windows, `docker compose logs rag` in Docker. Reload this page once it is up.");
+      toast("the console did not come back — see the report under the header",1)}
+  },1000);
+}
+$("#all-restart").onclick=()=>{$("#hrestart-menu").open=false;restartAll(false)};
+/* the header's restart menu closes on a click elsewhere or Escape, like any menu */
+document.addEventListener("click",e=>{const m=$("#hrestart-menu");if(m.open&&!m.contains(e.target))m.open=false});
+document.addEventListener("keydown",e=>{const m=$("#hrestart-menu");if(e.key==="Escape"&&m.open){m.open=false;m.querySelector("summary").focus()}});
+try{const s=sessionStorage.getItem(RESTART_ALL_DONE);
+  if(s!==null){sessionStorage.removeItem(RESTART_ALL_DONE);toast(`both services restarted ✓ (query API ready in ${s}s)`)}}
+catch(e){}
 
 /* ---------- releases (header version chip) ----------
    Opened from the header, not a tab: it is about the install, not the corpus.
@@ -7189,6 +7992,7 @@ function osMd(el,text){
   if(window.renderMathInElement)renderMathInElement(el,{delimiters:OS_MATH,throwOnError:false});   // bad TeX shows as source
 }
 osMd($("#os-md"),"");     // the Assembled-page empty state, from the one place that writes it
+$("#os-guide").onclick=()=>openModal("Add or switch an OCR engine",osGuideHtml());
 function osOpen(){
   if(!state.os.eng)osLoadEngines();
   if(!state.os.files){state.os.files=true;osLoadFiles("")}
@@ -7196,6 +8000,30 @@ function osOpen(){
 async function osLoadEngines(){
   try{const r=await api("/api/ocrstudio/engines");state.os.eng=r.engines;state.os.def=r.defaults;osRenderEngines();osRenderEditor()}
   catch(e){$("#os-engines").innerHTML=`<span class="bad">engines not loaded: ${esc(e.message)}</span>`}
+}
+/* The OCR tab's engine guide: how each engine this console knows is switched on, and how an
+   outside engine plugs in. The state line is what the engine probe (GET /api/ocrstudio/engines) found */
+function osGuideHtml(){
+  const eng=state.os.eng||{};
+  const now=Object.keys(eng).length?Object.entries(eng).map(([k,v])=>`<li><b class="mono">${esc(k)}</b>: ${
+    v.available?"available":"not available: "+esc(v.error||"unknown")}</li>`).join(""):"<li>Not probed yet: open the OCR tab's engine list.</li>";
+  return `<div class="os-guide">
+  <p>Engines this console knows, as probed just now:</p><ul>${now}</ul>
+  <p>The OCR tab reads <span class="mono">config.yaml</span> afresh on every probe (the <b>engines</b> refresh button), and an ingest job reads it when it starts, so neither needs a restart. Ingest picks its engine with <span class="mono">pdf.ocr_engine</span> (<span class="mono">auto | tesseract | paddle | vlm | none</span>); a missing engine falls back to auto-detection with a warning.</p>
+  <h4>Tesseract (<span class="mono">tesseract</span>)</h4>
+  <p>The local Tesseract binary. It needs its language data: set <span class="mono">TESSDATA_PREFIX</span> to the tessdata folder (<span class="mono">rag.bat</span> does this) and drop extra <span class="mono">.traineddata</span> files there for more languages. Ingest language: <span class="mono">pdf.ocr_language</span>, e.g. <span class="mono">eng+hye</span>.</p>
+  <h4>PaddleOCR sidecar (<span class="mono">paddle</span>, <span class="mono">paddle-vl</span>)</h4>
+  <p>A separate HTTP service at <span class="mono">pdf.paddle_ocr.base_url</span>, built from <span class="mono">ocr-sidecar/</span> (CPU <span class="mono">Dockerfile</span>, or the GPU one: <span class="mono">docker compose -f docker-compose.gpu.yml up -d</span> there). <span class="mono">pdf.paddle_ocr.pipeline</span> picks <span class="mono">ocr</span> (fast plain text) or <span class="mono">vl</span> (markdown, LaTeX and tables; GPU only). <span class="mono">ocr-sidecar/README.md</span> has the trade-off.</p>
+  <h4>Any vision model (<span class="mono">vlm</span>)</h4>
+  <p>Any server with an OpenAI-compatible <span class="mono">POST {base_url}/chat/completions</span> that takes <span class="mono">image_url</span> content: llama.cpp, LM Studio, vLLM / SGLang, or a hosted vision model behind FreeLLMAPI. Add a named entry under <span class="mono">pdf.vlm_ocr_presets</span> (any <span class="mono">pdf.vlm_ocr</span> key: <span class="mono">base_url</span>, <span class="mono">model</span>, <span class="mono">prompt</span>, <span class="mono">dpi</span>…) and select it with <span class="mono">pdf.vlm_ocr.preset</span> (also in Settings). An explicit <span class="mono">pdf.vlm_ocr.&lt;key&gt;</span> wins over the preset's, so set those to <span class="mono">null</span> to let the preset decide. A key the server needs is named by <span class="mono">pdf.vlm_ocr.api_key_env</span> and read from the environment.</p>
+  <h4>Plugging in an outside engine</h4>
+  <ol>
+    <li><b>It speaks OpenAI vision chat</b>: config only, as a <span class="mono">vlm</span> preset above.</li>
+    <li><b>It is a plain HTTP OCR service</b>: put a small adapter in front of it that speaks the sidecar's contract and point <span class="mono">pdf.paddle_ocr.base_url</span> at it; it then serves as <span class="mono">paddle</span>.
+      <span class="mono">GET /health</span> answers <span class="mono">{"engine_importable": true, "langs": [...], "pipelines": {"vl": {"available": false, "reason": "..."}}}</span> (HTTP 503 when it cannot OCR);
+      <span class="mono">POST /ocr</span> takes <span class="mono">{"image_b64": "&lt;png&gt;", "lang": "en", "pipeline": "ocr"}</span> and returns <span class="mono">{"text": "...", "confidence": 0.93, "boxes": [{"box": [x0, y0, x1, y1], "text": "...", "score": 0.9}]}</span> (<span class="mono">confidence</span> and <span class="mono">boxes</span> optional; boxes draw the line overlay here). The full contract is in <span class="mono">ocr-sidecar/README.md</span>.</li>
+    <li><b>Anything else</b> is a code change: a new entry in <span class="mono">ENGINES</span>, <span class="mono">run()</span> and <span class="mono">status()</span> in <span class="mono">src/ocr_studio/engines.py</span> for this tab, and in <span class="mono">_resolve_ocr_engine</span> (<span class="mono">src/ingestion/pdf_loader.py</span>) for ingest.</li>
+  </ol></div>`;
 }
 function osRenderEngines(){
   $("#os-engines").innerHTML=Object.entries(state.os.eng).map(([k,v])=>`<div title="${esc(v.error||v.label)}"><span class="${v.available?"ok":"bad"}">${icon(v.available?"circle-check":"circle-x",v.available?"available":"unavailable")}</span> ${esc(k)} ${

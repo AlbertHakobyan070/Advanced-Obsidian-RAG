@@ -279,8 +279,14 @@ rather than letting an endpoint drop them without a word. Set it only after
 checking that the endpoint's model accepts images, and not on a router whose
 model can change from one request to the next.
 
+An entry's `reasoning_efforts:` list names the `effort` levels its OpenAI-compatible
+endpoint documents (sent as `reasoning_effort`; a Claude entry needs none, its levels
+follow the model), and `max_tokens_param: max_completion_tokens` is for an endpoint
+that wants that name instead of `max_tokens` (OpenAI's own API). The Settings
+provider catalog writes both for the providers it knows.
+
 An entry's `models:` list (plain ids, or `{id, label, note}`) is what the console's
-Settings tab offers for `generation.model`; any other id can still be typed. It is
+Settings tab and the Query model picker offer; any other id can still be typed. It is
 also `GET /compare/options`' `model` dimension: one query-mode branch per listed
 model, with its `note`, marked unavailable while its provider's key is missing. A
 model comparison therefore needs no hand-built branches. The list lives in the registry entry, never in code: a live `config.yaml`
@@ -367,6 +373,12 @@ and any list that grows with use scrolls inside its card. Tabs:
   comparison tree**, keeps the same knobs (its branches start from them) and fans the
   current question across live-config presets and generation backends or the
   built-in rerank baselines, with evidence-only and generated-answer modes.
+  Under the question box, the **model picker** shows which model answers. It opens a
+  panel with the backends `:8051` reports on a rail, a search across their models and
+  the effort levels the picked model takes; a pick applies to this tab's Asks with no
+  restart (and to a preset, profile or reranker comparison), and **Set as default**
+  writes it to `config.yaml`. While an answer is written, steps show **Retrieving**,
+  **Writing** and **Checking citations** (the last only when the citation audit runs).
 - **Documents** — search, `#tag` filter, **retag** (domain / group label / tags —
   metadata-only, no re-embed), and **delete** from the index.
 - **Vault** — browse the mounted vault tree with each file's index status, stage domain
@@ -453,7 +465,15 @@ and any list that grows with use scrolls inside its card. Tabs:
   the questions filtered by suite, status and split, and one question at a time with its
   gold texts and validator findings, to verify, reject or edit. **Check retrieval** runs
   the question through `/search` with HyDE off.
-- **Settings** — **appearance**, kept in the browser: **dark and light preset shelves**
+- **Settings** — one group at a time, picked from a left bar (Appearance, Vaults, Models &
+  providers, Retrieval & reranking, Embedding, OCR & PDFs, Paths & console, Fetch engines,
+  Experimental); each server-side group holds its own fields and one save bar writes them
+  all. **Models & providers** ends with the **provider catalog**: a card per built-in
+  provider (local servers, the model makers' own APIs, routers and hosts) and one for a
+  custom OpenAI- or Anthropic-compatible endpoint. A card saves the key to `.env`, **Test**
+  lists the provider's live models, **Add to config** writes its `providers:` entry into
+  `config.yaml`, and **Add to picker** adds a model to the Query picker's list.
+  **Appearance**, kept in the browser: **dark and light preset shelves**
   with the built-in themes (the warm Ledger pair + **Material mint** dark/light) and your
   own **saved presets**, each renamed or deleted from its chip; the header's theme button
   cycles through every theme on both shelves. The **theme designer** edits one row per

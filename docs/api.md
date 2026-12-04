@@ -114,6 +114,16 @@ alone can run past `max_tokens`), `retrieve_only`, and `audit_mode` (`off`,
 this answer, beating `generation.audit_mode`; ignored with `retrieve_only`.
 `/answer` and query-mode `/compare` take `audit_mode` too.
 
+`/query`, `/query/stream` and `/answer` also take `effort`: the thinking effort for
+this answer (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), on the
+backend the call uses (`provider`/`model` when given, else the running one). A level
+that backend does not take stops the call before any model runs, as an unknown
+`provider` does: `/query` and `/answer` answer `ERROR` ("Generation configuration
+failed: …", naming the levels it does take) and `/query/stream` ends in `error`. For a
+Claude backend the levels follow the model; for an OpenAI-compatible backend they
+are its `providers:` entry's `reasoning_efforts` list, sent as `reasoning_effort`.
+`GET /providers` lists each backend's levels as `efforts` (empty when it takes none).
+
 !!! warning "`max_tokens` and citations"
     A very small `max_tokens` can truncate the citation footer and drop the
     answer's confidence to `UNKNOWN`. Leave a few hundred tokens of room.
@@ -135,6 +145,7 @@ model writes it. Each event has an SSE `event:` name and one JSON object as its 
 |---|---|---|
 | `retrieval` | Once, after retrieval, before generation. | `{"sources": [...], "retrieval": {...}}`, in the shapes `/query` returns. No source is marked `cited` yet. |
 | `delta` | Zero or more times, as the model writes. | `{"text": "..."}`: the next piece of display text. The server withholds any `<think>` reasoning block (also one split across pieces, or never closed) and the `CONFIDENCE:` line, and drops no other text. Only what may still turn into one of those is held back: a partial tag, or an unfinished line that starts like the label. It is sent as soon as the next piece shows it is ordinary text. `done` stays the authority. |
+| `stage` | Only with `"progress": true` in the body: once, after the last `delta`, when the [citation audit](#citation-audit) starts (never with `audit_mode` off). | `{"stage": "checking"}`. |
 | `done` | Once, last. | The complete object `POST /query` would have returned: `answer`, `confidence`, `citations`, `sources`, `retrieval`, `generation`, `verification`, `audit`. `generation.streamed` is `true` when the text arrived as a stream and `false` when it came in one piece. Render the final answer from this event, and mark it unfinished when `generation.truncated` is `true` (it stopped at max_tokens). |
 | `error` | At most once, in place of `done`. Nothing follows it. | `{"error": "...", "status": ...}`. `error` is the message `/query` puts in its `ERROR` answer. `status` is `400` for a bad request, `409` for route mode without its sidecar, the provider's own HTTP status for a generation failure that has one (`401` bad key, `429`, ...), `500` for anything unexpected, and `null` otherwise. An error the provider reports inside a stream it already opened (Anthropic's `overloaded_error`, for one) has no HTTP status of its own: `null`, with the provider's error type in the message. A Claude stream that ends before the API finished the message, and an OpenAI-compatible endpoint that answers `stream: true` without streaming (whose error names `stream: false` as the fix), end in `error` too, never in a `done` with a cut-off or empty answer. |
 
@@ -367,7 +378,7 @@ path and the lane's caps: `router_k`, `per_target`, `max_targets` and
 | `GET /schema` | Machine-readable capability map: request fields, branch limits, the live preset registry, the [execution profiles](#execution-profiles) (`profiles`), and the endpoint map. `provenance.generated_mode` describes each mode and carries the same `route` coverage. |
 | `GET /config` | Live retrieval defaults, the preset registry, the active reranker, and generation provenance. It omits `retrieval.rerank_pool`, the reranker backend, `retrieval.warm_on_boot`, the citation audit settings and the profiles: read the profiles from `GET /schema`, the cap and backend a call applied from its echo (`rerank_pool`, `reranker_backend`), the configured cap, backend and audit settings from the console's `GET /api/settings`, and `retrieval.warm_on_boot` from `config.yaml`. |
 | `POST /config` | Change retrieval defaults on the **warm** pipeline with no restart. `persist: true` also rewrites `config.yaml` and requires operator authorization. |
-| `GET /providers` | Configured generation backends: protocol, endpoint, default model, the *name* of the environment variable holding each key, and readiness flags. Never returns a secret value. |
+| `GET /providers` | Configured generation backends: protocol, endpoint, default model, the *name* of the environment variable holding each key, readiness flags, and `efforts`, the `effort` levels each takes. `active` adds the running backend's `effort` and `efforts`. Never returns a secret value. |
 | `GET /chunks/{chunk_id}` | Fetch the current evidence record behind a stable id returned by `/search`, `/query` or `/compare`. |
 | `GET /stats` | Corpus size with per-domain and per-file-type breakdown, plus `latency`: p50/p95 per endpoint, total and per stage, over the recent in-memory calls, so a caller can price a call before making it. |
 | `GET /outline` | What the vault holds, for an agent that does not know it: `groups` of the primary sources by `domain` and `course`, each with `file_type`, `chunks` and `pages`, paged over sources (`limit`, `offset`; `total` counts the matches; `domain` filters exactly, `course` as a substring), and `maps`, the generated files, whole and apart. Built when `:8051` starts. See [Start from the outline](agents.md#start-from-the-outline-when-you-do-not-know-the-vault). |
@@ -1122,6 +1133,8 @@ annotations and prompts.
 | `GET /api/fetch-engines` | Each web-fetch package (crawl4ai, scrapling, crawlee, playwright, patchright, markitdown): installed version, `requirements.txt` pin, status, post-install commands, and the environment an update lands in (Python, venv, container). No internet. |
 | `POST /api/fetch-engines/{name}/check` | Latest release on PyPI plus a dry run of the upgrade (uv or pip) listing every package it would change. Installs nothing; a failure comes back readable in `error`. The upgrade itself is the `engine_update` job (`mutating`). |
 | `GET /api/eval/progress`, `GET /api/eval/questions`, `GET /api/eval/questions/{qid}` | The eval review queue: per-suite progress, the filtered question list, and one question with its gold texts and validator findings. See [Eval review queue](#eval-review-queue). |
+| `GET /api/providers/catalog` | The built-in provider catalog (`src/llm/provider_catalog.py`), grouped, each entry with this install's state: `configured` and its `config` (model, base_url, `models`), and `key` (`present`, and the last four characters only). Configured providers the catalog does not know come last, as group `custom`. The catalog holds no model ids. |
+| `POST /api/providers/models` | A provider's live model list (`GET {base_url}/models` with its key): `{id, base_url?, kind?, api_key_env?}`, the last three for an endpoint that is neither configured nor in the catalog. An OpenAI-compatible root that answers 404 is tried once more with `/v1`, and `base_url` in the reply is the one that answered. Writes nothing; `400` when its key is missing, `502` with the provider's error. |
 
 ### Change things — `mutating`
 
@@ -1129,8 +1142,11 @@ annotations and prompts.
 |---|---|
 | `POST /api/settings` | Persist whitelisted config values into `config.yaml` in place, comments preserved. Nothing hot-applies; the response says which service to restart. |
 | `POST /api/engines/set` | Switch one component's engine persistently, after a preflight. See [Engines map](#engines-map). |
-| `POST /api/providers/key` | Set or clear one provider key in `.env`. Only variable names the registry already declares are accepted. Never returns the value; rejects a declared credential-prefix mismatch. |
+| `POST /api/providers/key` | Set or clear one provider key in `.env`. Only variable names the registry or the built-in catalog declare are accepted. Never returns the value; rejects a declared credential-prefix mismatch. |
+| `POST /api/providers/add` | Write a provider's `providers:` entry into `config.yaml` (`{id, model, base_url?, kind?, api_key_env?, label?}`): a catalog entry's facts plus the chosen model, or a custom endpoint's. For a provider already there it sets `model` (and `base_url`) and adds the catalog fields it lacks. Comments are kept and the file is read back before it is written; `:8051` uses it after a restart. |
+| `POST /api/providers/pin` | Add a model to `providers.<id>.models`, the list the Query picker and Compare's Models dimension offer (`{id, model}`; `added: false` when it is already there). |
 | `POST /api/service/restart` | Restart the warm query API. Returns the relaunch generation counter; fails loudly if the supervisor does not actually relaunch. |
+| `POST /api/service/restart-all` | Restart `:8051`, then the console itself — what a vault switch or a `:8051 + :8052` setting needs. The console exits with code 75 and its launcher (`rag console`, or the container's `docker-entrypoint.sh`, which set `NOETRIX_CONSOLE_SUPERVISOR`) relaunches it. Refuses and restarts nothing (400) when no such launcher started it, and (409) while a job is queued or running. Poll `GET /api/service/console` until its `boot_id` changes; if a job is queued while `:8051` restarts, the console stays up instead of orphaning it and that endpoint's `restart_aborted` says so. |
 | `POST /api/jobs`, `.../retry`, `.../cancel` | Queue, retry and cancel jobs. |
 | `POST /api/upload`, `POST /api/ingest_inbox`, `POST /api/ingest_custom` | Stage files and run ingest passes. |
 | `POST /api/import/fetch`, `/convert`, `/promote` | Pull a URL as markdown or printed PDF, convert any upload to markdown, promote a staged result into ingest. |
@@ -1168,11 +1184,12 @@ collection whose fingerprint matches the configured embedder; for the sparse
 lane, the tantivy index must exist; for OCR, the engine must answer now. It
 writes through the same validator as `POST /api/settings`, and a refusal
 writes nothing. It never restarts anything: the response is
-`{written, takes_effect, next_op, warnings}`. `next_op` is the restart to run,
-`POST /api/service/restart`, which restarts `:8051` only; it is `null` when
-nothing needs a restart and also when only `:8052` does, so read
-`takes_effect`. When the console must restart, `warnings` says so: restart it
-by hand. `warnings` also carries the Settings writer's notes, such as a model
+`{written, takes_effect, next_op, warnings}`. `next_op` is the restart to run:
+`POST /api/service/restart` when only `:8051` must restart,
+`POST /api/service/restart-all` when the console (`:8052`) must too, and `null`
+when nothing needs a restart. restart-all works only when the console was
+started by `rag console` or the container entrypoint; `warnings` says so, and
+otherwise restart the console by hand. `warnings` also carries the Settings writer's notes, such as a model
 carried along with a provider. `model` applies to `generation` (the model id)
 and to the reranker's `cross_encoder`.
 

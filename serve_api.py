@@ -89,9 +89,9 @@ from sse_starlette import EventSourceResponse, JSONServerSentEvent
 from starlette.concurrency import run_in_threadpool
 
 from src.generation.citation_audit import AUDIT_MODES
-from src.generation.generator import Generator
+from src.generation.generator import Generator, StageMark
 from src.generation.stream_display import DisplayText
-from src.llm.llm_client import LLMClient
+from src.llm.llm_client import REASONING_EFFORTS, LLMClient, efforts_for
 from src.pipeline import RAGPipeline
 from src.profiles import fill, load_profiles
 from src.retrieval.evidence_pack import build_evidence_pack
@@ -370,6 +370,15 @@ class QueryIn(BaseModel):
     # from config.yaml; a caller cannot inject an arbitrary URL or secret.
     provider: str | None = None
     model: str | None = None
+    # How hard the model thinks, for this call (contract 2.6): a Claude model's effort, or
+    # an OpenAI-compatible entry's reasoning_effort where its `reasoning_efforts` lists it.
+    # One the backend does not take is an error that names the ones it does. Unset = the
+    # config's generation.effort.
+    effort: Literal[REASONING_EFFORTS] | None = None
+    # /query/stream only: also send `stage` events (contract 2.6), e.g. {"stage": "checking"}
+    # while the citation audit runs after the last delta. Off by default, so a client that
+    # reads the 2.1 event list sees exactly that.
+    progress: bool = False
 
 
 class SearchIn(BaseModel):
@@ -604,6 +613,7 @@ class AnswerIn(BaseModel):
     provider: str | None = None
     model: str | None = None
     max_tokens: int | None = Field(default=None, ge=64, le=8192)
+    effort: Literal[REASONING_EFFORTS] | None = None   # as QueryIn.effort
     audit_mode: Literal["off", "deterministic", "gated", "full"] | None = Field(
         default=None, description=_AUDIT_MODE_HELP)
     # No retrieval runs here, so a profile gives /answer its audit_mode alone.
@@ -838,6 +848,9 @@ def _provider_catalog() -> list[dict[str, Any]]:
             "key_present": key_present,
             "key_compatible": key_compatible,
             "available": available,
+            # the levels its default model takes (QueryIn.effort)
+            "efforts": efforts_for(spec.get("kind", "openai"), str(spec.get("model") or ""),
+                                   spec.get("reasoning_efforts")),
         })
     return rows
 
@@ -876,13 +889,17 @@ def _registry_models(name: str, raw: Any) -> tuple[list[dict[str, Any]], list[st
     return models, problems
 
 
-def _generator_for(provider: str | None, model: str | None) -> Generator:
-    """Resolve a configured backend for one request, cached by backend/model."""
+def _generator_for(provider: str | None, model: str | None,
+                   effort: str | None = None) -> Generator:
+    """Resolve a configured backend for one request, cached by backend/model/effort. An
+    effort alone keeps the running backend and model."""
     default = _rag().generator
-    if not provider and not model:
+    if not provider and not model and not effort:
         return default
 
     backend = provider or getattr(default.llm, "backend", default.llm.provider)
+    if effort and not provider and not model:
+        model = default.llm.model
     catalog = {row["name"]: row for row in _provider_catalog()}
     row = catalog.get(backend)
     if row and row["key_present"] and row["key_compatible"] is False:
@@ -895,13 +912,21 @@ def _generator_for(provider: str | None, model: str | None) -> Generator:
             f"Provider {backend!r} is missing its required "
             f"{row['api_key_env']} secret.")
 
-    key = (backend, model or "")
+    key = (backend, model or "", effort or "")
     cache = _STATE.setdefault("generators", {})
     if key not in cache:
         llm = LLMClient.from_provider_override(
-            _STATE["cfg"], backend, model=model, role="generation")
+            _STATE["cfg"], backend, model=model, role="generation", effort=effort)
         cache[key] = Generator.from_config(_STATE["cfg"], llm)
     return cache[key]
+
+
+def _body_generator(body: Any) -> Generator:
+    """_generator_for() for a /query, /query/stream or /answer body; effort goes along only
+    when the call set one."""
+    if body.effort:
+        return _generator_for(body.provider, body.model, body.effort)
+    return _generator_for(body.provider, body.model)
 
 
 def _generation_out(generator: Generator, usage: dict | None = None) -> dict[str, Any]:
@@ -1190,7 +1215,7 @@ def query(body: QueryIn) -> QueryOut:
         info["profile"] = profile
 
     try:
-        generator = _generator_for(body.provider, body.model)
+        generator = _body_generator(body)
     except Exception as e:
         backend = (
             body.provider
@@ -1399,13 +1424,14 @@ def _query_steps(rag: RAGPipeline, body: QueryIn) -> Iterator[JSONServerSentEven
     yield _sse("retrieval", early.model_dump(mode="json", include={"sources", "retrieval"}))
 
     try:
-        generator = _generator_for(body.provider, body.model)
+        generator = _body_generator(body)
     except Exception as e:
         yield _sse("error", {"error": f"Generation configuration failed: {e}", "status": None})
         return
     try:
         ans = yield from _delta_events(generator.generate_stream(
-            body.q, docs, max_tokens=body.max_tokens, **_audit_kwargs(body.audit_mode)))
+            body.q, docs, max_tokens=body.max_tokens, stage_marks=body.progress,
+            **_audit_kwargs(body.audit_mode)))
         ans.retrieval = info
     except Exception as e:
         backend = getattr(generator.llm, "backend", generator.llm.provider)
@@ -1434,6 +1460,11 @@ def _delta_events(stream: Iterator[str]) -> Iterator[JSONServerSentEvent]:
                 if rest := shown.flush():
                     yield _sse("delta", {"text": rest})
                 return stop.value
+            if isinstance(text, StageMark):
+                if rest := shown.flush():
+                    yield _sse("delta", {"text": rest})
+                yield _sse("stage", {"stage": text.stage})
+                continue
             if text := shown.feed(text):
                 yield _sse("delta", {"text": text})
     finally:
@@ -1651,7 +1682,7 @@ def answer(body: AnswerIn) -> QueryOut:
         info["profile"] = profile
 
     try:
-        generator = _generator_for(body.provider, body.model)
+        generator = _body_generator(body)
     except Exception as e:
         return QueryOut(
             answer=f"Generation configuration failed: {e}",
@@ -1750,8 +1781,11 @@ def evidence_pack(body: EvidencePackIn) -> dict:
 @app.get("/providers")
 def providers() -> dict:
     """Configured generation backends and readiness, never secret values."""
+    gen = _rag().generator
+    efforts = getattr(gen.llm, "efforts", None)
     return {
-        "active": _generation_out(_rag().generator),
+        "active": {**_generation_out(gen), "effort": getattr(gen.llm, "effort", None),
+                   "efforts": efforts() if callable(efforts) else []},
         "providers": _provider_catalog(),
         "note": "available means the configured key is present and, when a "
                 "provider declares a key type, its prefix is compatible. "
@@ -2260,6 +2294,8 @@ def _model_branches(cfg: Config) -> tuple[list[dict[str, Any]], list[str]]:
                 "model": model["id"],
                 "available": spec["available"],
                 "unavailable_reason": _unavailable_reason(spec),
+                "efforts": efforts_for(spec["kind"], model["id"],
+                                       (registry.get(name) or {}).get("reasoning_efforts")),
             })
     return branches, problems
 

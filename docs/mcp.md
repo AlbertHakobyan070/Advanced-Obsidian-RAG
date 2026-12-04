@@ -122,10 +122,13 @@ From cheapest to most persistent:
    `available`, `reason`, `swappable` and `switch`, the cheapest way to use it
    (`per_call`, `per_job`, `restart`, `build` or `reembed`).
    `noetrix_set_engine` checks the switch first and writes it only if the check
-   passes; it never restarts anything. Its `next_op` is the restart to run,
-   `POST /api/service/restart`, when `:8051` must restart, and `null` when only
-   the console (`:8052`) must, which no tool can restart: read `takes_effect`,
-   and `warnings` says when to restart the console by hand.
+   passes; it never restarts anything. Its `next_op` is the restart to run:
+   `POST /api/service/restart` when only `:8051` must restart,
+   `POST /api/service/restart-all` when the console (`:8052`) must too, and
+   `null` when nothing must. `noetrix_set_engine` never makes that call itself:
+   make it separately with `noetrix_change` after reading `takes_effect`.
+   `warnings` says when the console needs a restart; restart-all refuses unless
+   the console was started by `rag console` or the container entrypoint.
 
 ### Long jobs
 

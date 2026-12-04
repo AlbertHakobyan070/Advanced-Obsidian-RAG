@@ -108,6 +108,49 @@ supervise_serve_api &
 echo "[rag] starting MCP server (streamable HTTP at /mcp) ..."
 python mcp_server.py --http --host 0.0.0.0 &
 
-echo "[rag] starting management console on :${CONSOLE_PORT} ..."
-# Foreground: its exit stops the container, same as before.
-exec python -m uvicorn manage_api:app --host 0.0.0.0 --port "${CONSOLE_PORT}"
+# The console runs under a supervisor too, for the console's "restart both"
+# button (POST /api/service/restart-all): it restarts :8051, then exits with
+# CONSOLE_RESTART_EXIT, and this loop starts it again. Any other exit still
+# stops the container, as the old `exec` did, with the console's own status.
+# NOETRIX_CONSOLE_SUPERVISOR tells the console something will relaunch it;
+# without it the button refuses rather than just stop the console. 75 must
+# match CONSOLE_RESTART_EXIT in manage_api.py.
+#
+# This shell is now the container's main process (PID 1), which the kernel
+# delivers no signal to unless it has a handler — hence the trap: `docker stop`
+# sends SIGTERM here, and the console must get it, or the stop waits out its
+# grace period and ends in SIGKILL. uvicorn exits 0 on SIGTERM, so the
+# container's exit status stays what it was with `exec`.
+CONSOLE_RESTART_EXIT=75
+
+stop_console() {
+  if [ -n "${console_pid:-}" ]; then
+    kill -TERM "$console_pid" 2>/dev/null || true
+    if wait "$console_pid"; then exit 0; else exit $?; fi
+  fi
+  exit 143
+}
+
+supervise_console() {
+  NOETRIX_CONSOLE_SUPERVISOR=docker-entrypoint
+  export NOETRIX_CONSOLE_SUPERVISOR
+  console_pid=""
+  trap stop_console TERM INT
+  while true; do
+    echo "[rag] starting management console on :${CONSOLE_PORT} ..."
+    python -m uvicorn manage_api:app --host 0.0.0.0 --port "${CONSOLE_PORT}" &
+    console_pid=$!
+    if wait "$console_pid"; then
+      status=0
+    else
+      status=$?
+    fi
+    console_pid=""
+    if [ "$status" -ne "$CONSOLE_RESTART_EXIT" ]; then
+      exit "$status"
+    fi
+    echo "[rag] the console asked to be restarted — relaunching :${CONSOLE_PORT} ..."
+  done
+}
+
+supervise_console

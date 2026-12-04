@@ -382,3 +382,46 @@ def test_the_route_streams_text_event_stream_behind_the_same_guard(served, monke
     refused = TestClient(S.app, base_url="http://rebound.example:8051").post(
         "/query/stream", json={"q": "x"})
     assert refused.status_code == 400 and refused.json()["guard"] == "host"
+
+
+# ------------------------------------------------------------------ 0.35: stage events, effort
+
+def test_progress_adds_a_checking_stage_before_done_and_only_when_asked(served):
+    served(_LLM())
+    asked = _run(S.QueryIn(q="What is alpha?", audit_mode="deterministic", progress=True))
+    assert _shape(asked) == ["retrieval", "delta*", "stage", "done"]
+    assert asked[-2][1] == {"stage": "checking"}
+    assert _shown(asked) == DISPLAY
+    served(_LLM())
+    assert _shape(_run(S.QueryIn(q="What is alpha?", audit_mode="deterministic"))) \
+        == ["retrieval", "delta*", "done"]                     # 2.1 clients see 2.1
+    served(_LLM())
+    assert _shape(_run(S.QueryIn(q="What is alpha?", audit_mode="off", progress=True))) \
+        == ["retrieval", "delta*", "done"]                     # no audit, no checking step
+
+
+def test_an_effort_reaches_the_generator_and_an_unknown_one_is_refused(served, monkeypatch):
+    gen = served(_LLM())
+    seen = []
+    monkeypatch.setattr(S, "_generator_for", lambda provider, model, effort=None: seen.append(effort) or gen)
+    _run(S.QueryIn(q="What is alpha?", effort="high"))
+    _run(S.QueryIn(q="What is alpha?"))
+    assert seen == ["high", None]
+    with pytest.raises(ValueError):
+        S.QueryIn(q="x", effort="turbo")
+
+
+def test_an_effort_alone_keeps_the_running_backend_and_model(monkeypatch):
+    calls = []
+    default = SimpleNamespace(llm=SimpleNamespace(backend="claude", provider="anthropic", model="claude-opus-5-5"))
+    monkeypatch.setitem(S._STATE, "rag", SimpleNamespace(generator=default))
+    monkeypatch.setitem(S._STATE, "generators", {})
+    monkeypatch.setitem(S._STATE, "cfg", object())
+    monkeypatch.setattr(S, "_provider_catalog", lambda: [])
+    monkeypatch.setattr(S.LLMClient, "from_provider_override",
+                        lambda cfg, backend, model=None, role="generation", effort=None:
+                        calls.append((backend, model, effort)) or SimpleNamespace())
+    monkeypatch.setattr(S.Generator, "from_config", lambda cfg, llm: "gen")
+    assert S._generator_for(None, None, "max") == "gen"
+    assert calls == [("claude", "claude-opus-5-5", "max")]
+    assert S._generator_for(None, None) is default

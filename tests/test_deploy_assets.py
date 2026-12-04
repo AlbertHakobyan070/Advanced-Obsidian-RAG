@@ -797,7 +797,7 @@ def test_the_mcp_server_starts_in_the_background_and_is_published_only_on_loopba
     entry = (DOCKER / "docker-entrypoint.sh").read_text(encoding="utf-8")
     launch = "python mcp_server.py --http --host 0.0.0.0 &"
     assert launch in entry.splitlines()
-    assert entry.index(launch) < entry.index("exec python -m uvicorn manage_api:app")   # before the console execs
+    assert entry.index(launch) < entry.index("python -m uvicorn manage_api:app")   # before the console starts
     rag = yaml.safe_load((DOCKER / "docker-compose.yml").read_text(encoding="utf-8"))["services"]["rag"]
     assert "127.0.0.1:${NOETRIX_MCP_PORT:-8053}:8053" in rag["ports"]
     # MCP is optional: a down MCP server must never mark the RAG unhealthy.
