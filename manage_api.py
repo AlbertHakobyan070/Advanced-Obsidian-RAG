@@ -564,10 +564,13 @@ def _build_argv(kind: str, prm: dict) -> list[str]:
     if kind == "route_pointers":
         return [py, "main.py", "route-pointers"]
     if kind == "engine_update":
-        from src.fetch_engines import ENGINES
+        from src.fetch_engines import ENGINES, update_refusal
         name = prm.get("name")
         if name not in ENGINES:
             raise ValueError(f"engine_update name must be one of {list(ENGINES)}, got {name!r}")
+        refusal = update_refusal()
+        if refusal:
+            raise ValueError(f"engine_update refused: {refusal}")
         return [py, "-m", "src.fetch_engines", name]
     if kind == "build_tantivy":
         return [py, "build_tantivy.py"]
@@ -7294,8 +7297,9 @@ def api_schema() -> dict:
                               "note": "upgrades one fetch package in the console's own "
                                       "Python (uv or pip), then its browser installs. Can "
                                       "move transitive packages: run POST "
-                                      "/api/fetch-engines/{name}/check first. In a "
-                                      "container it lasts until the image is rebuilt"},
+                                      "/api/fetch-engines/{name}/check first. Refused in "
+                                      "a container: bump the pin in requirements.txt "
+                                      "and rebuild the image"},
             "build_tantivy": {"permission": "mutating", "params": {},
                               "note": "EXPERIMENTAL: build the tantivy index beside "
                                       "the BM25 pickle (needs the optional tantivy "

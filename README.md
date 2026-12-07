@@ -21,6 +21,18 @@ When your corpus is silent on something, it says so instead of inventing.
 > Anthropic-compatible endpoint — a cloud API, a free-tier proxy, or a model
 > server on your own machine. **Retrieval works with no LLM at all.**
 
+## See it run
+
+[![Noetrix demo: an answer streams in with inline citations, then the evidence behind citation 1 opens on its PDF page](docs/assets/demo/noetrix-demo-preview.webp)](https://github.com/AlbertHakobyan070/Advanced-Obsidian-RAG/releases/download/v0.35.1/noetrix-demo.mp4)
+
+**[Watch the full demo (MP4, with sound)](https://github.com/AlbertHakobyan070/Advanced-Obsidian-RAG/releases/download/v0.35.1/noetrix-demo.mp4).**
+One topic end to end, recorded live from the console and the query API on a demo
+vault: web articles fetched as Markdown and as a printed PDF, previewed, read by
+OCR, ingested, then asked about. The answer is cited and the evidence opened.
+After that the question runs in the comparison tree, and one question the corpus
+cannot answer gets an honest "not in the corpus". Every answer, citation and
+count on screen is a real run.
+
 ---
 
 ## Who this is for

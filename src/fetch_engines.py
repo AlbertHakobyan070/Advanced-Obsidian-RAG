@@ -48,10 +48,27 @@ ENGINES: dict[str, dict] = {
     "markitdown": {"spec": "markitdown[pdf,docx,pptx,xlsx]", "post": ()},
 }
 
-CONTAINER_NOTE = ("Running in a container: an update changes this container only and is "
-                  "gone when the image is rebuilt or the container recreated. The image runs "
-                  "as a non-root user, so pip may refuse or install into the user site. To "
-                  "keep a new version, bump its pin in requirements.txt and rebuild the image.")
+# Update is refused in a container. The image runs as a non-root user that cannot
+# write site-packages or the browsers path, so an install falls back to the user
+# site: it shadows the image's pinned packages, skips their browser and system
+# library installs (a newer Playwright driver then cannot start), and is thrown
+# away when the container is recreated.
+CONTAINER_NOTE = ("Running in a container: Update is off here. The app runs as a non-root "
+                  "user that cannot write its packages or browsers, so an install would land "
+                  "in the user's home folder, override the image's pinned versions without "
+                  "their browser installs, and vanish when the container is recreated. To "
+                  "update, bump the pin in requirements.txt and rebuild the image.")
+
+
+def _in_container() -> bool:
+    """/.dockerenv is Docker's own marker and KUBERNETES_SERVICE_HOST is set in
+    every Kubernetes pod."""
+    return Path("/.dockerenv").exists() or bool(os.environ.get("KUBERNETES_SERVICE_HOST"))
+
+
+def update_refusal() -> str | None:
+    """Why an upgrade must not run here, or None when it may."""
+    return CONTAINER_NOTE if _in_container() else None
 
 _REQ_LINE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([^\s#;]+)")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -86,12 +103,12 @@ def pins(path: Path = REQUIREMENTS) -> dict[str, str]:
 
 
 def environment() -> dict:
-    """Where an update would land. /.dockerenv is Docker's own marker and
-    KUBERNETES_SERVICE_HOST is set in every Kubernetes pod."""
-    container = Path("/.dockerenv").exists() or bool(os.environ.get("KUBERNETES_SERVICE_HOST"))
+    """Where an update would land, and whether one may run here at all."""
+    container = _in_container()
     return {"python": sys.executable, "prefix": sys.prefix,
             "venv": sys.prefix != sys.base_prefix, "container": container,
             "installer": "uv" if shutil.which("uv") else "pip",
+            "update_allowed": not container,
             "note": CONTAINER_NOTE if container else None}
 
 
@@ -210,6 +227,9 @@ def check(name: str) -> dict:
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         raise SystemExit(f"usage: python -m src.fetch_engines <{'|'.join(ENGINES)}>")
+    refusal = update_refusal()
+    if refusal:
+        raise SystemExit(refusal)
     for cmd in update_commands(argv[0]):
         print("$ " + " ".join(cmd), flush=True)
         subprocess.run(cmd, check=True)

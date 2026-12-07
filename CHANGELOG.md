@@ -15,6 +15,41 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.35.1] - 2026-12-07
+
+### Added
+- A demo video. The README and the docs home page now have a "See it run" section. It shows one
+  topic end to end, recorded live from the console and the query API on a demo vault: fetch,
+  preview, OCR, ingest, a cited answer with its evidence, the comparison tree, and a question the
+  corpus cannot answer. The MP4 is attached to this release. The README shows an animated preview
+  and the docs page a poster image, and both live in `docs/assets/demo/`.
+- Four animated background styles in Settings > Appearance > Animated background: aurora
+  curtains (the new default), grain gradient, silk, and soft liquid with a fixed grain layer. The
+  pick is local to the browser and kept beside the sliders. Reset returns to aurora, and a saved
+  style this build no longer ships also falls back to aurora. All four shaders compile when the
+  context is made, so a GPU that rejects one turns the background off with the usual note
+  instead of failing on a later pick. Every style brightens a theme colour by at most 1.24×, the
+  factor the contrast cap tests against, so text keeps 4.5:1 in every style.
+
+### Changed
+- Console corners are continuous squircles (`corner-shape: squircle`, Chromium 139+; other
+  browsers draw the same radii as round arcs). Circles and capsules keep round ends. Radii follow
+  one concentric scale, 7 / 10 / 14 / 32 px (`--r-sm` / `--r` / `--r-lg` / `--r-xl`): panels,
+  stat cards and the modal use the largest, with a softer edge and a faint top sheen.
+- Every theme's background colours (`--liq-1..3`) are more vivid. Chroma is raised in OKLCH at
+  the same hue and lightness, inside sRGB and the contrast rule.
+- The app image installs torch and the requirements with uv 0.11.21 (pinned) instead of pip.
+
+### Fixed
+- Fetch engines: **Update** is refused inside a container. There the non-root user cannot write
+  site-packages or `/ms-playwright`, so pip fell back to `~/.local`. That shadowed the pinned
+  engine packages, skipped their browser installs and broke every Chromium launch until the
+  container was recreated. The rules now:
+  - `POST` of an `engine_update` job answers 400 at queue time and names the lasting fix: bump
+    the pin and rebuild.
+  - `src/fetch_engines.py` reports `update_allowed` and refuses before running anything.
+  - The console disables the button and shows the reason as its tooltip.
+
 ## [0.35.0] - 2026-12-04
 
 ### Added

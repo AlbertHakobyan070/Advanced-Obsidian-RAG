@@ -58,9 +58,14 @@ WORKDIR /app
 # CPU-only PyTorch FIRST. The RAG runs bge-small and the cross-encoder on CPU and
 # there is no GPU in this container (least of all on a Mac). Default torch on x86
 # Linux drags in ~5GB of unused NVIDIA CUDA wheels; the CPU index avoids that.
-# Pip then sees torch as already satisfied, so sentence-transformers cannot swap
+# uv then sees torch as already satisfied, so sentence-transformers cannot swap
 # in the CUDA build.
-RUN pip install --no-cache-dir "torch==${TORCH_VERSION}" \
+#
+# uv, not pip, installs every Python package in this image (pinned, so a rebuild
+# keeps the same resolver). --system: the base image's own Python, no venv.
+# --compile-bytecode: what pip does by default, so the first start stays fast.
+RUN pip install --no-cache-dir "uv==0.11.21"
+RUN uv pip install --system --no-cache --compile-bytecode "torch==${TORCH_VERSION}" \
       --index-url https://download.pytorch.org/whl/cpu
 
 # The rest, layer-cached on the two files that decide it. requirements.txt pins
@@ -70,7 +75,8 @@ RUN pip install --no-cache-dir "torch==${TORCH_VERSION}" \
 # pymupdf4llm pick a broken OCR adaptor (see the note in requirements.txt).
 COPY ${APP_DIR}/requirements.txt /tmp/build/requirements.txt
 COPY ${DEPLOY_DIR}/constraints.txt /tmp/build/constraints.txt
-RUN pip install --no-cache-dir -r /tmp/build/requirements.txt -c /tmp/build/constraints.txt \
+RUN uv pip install --system --no-cache --compile-bytecode \
+      -r /tmp/build/requirements.txt -c /tmp/build/constraints.txt \
  && rm -rf /tmp/build
 
 # Headless Chromium for the fetch->pdf lane (playwright itself comes from

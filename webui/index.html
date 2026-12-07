@@ -36,13 +36,17 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --td-line:rgba(58,51,42,.5); --row-sel:rgba(232,163,61,.06); --row-hover:rgba(237,230,218,.03);
   --bar-border:rgba(232,163,61,.35); --glow:rgba(232,163,61,.05);
   /* the liquid background's three colours (the page background is --bg itself) */
-  --liq-1:#473213; --liq-2:#592723; --liq-3:#2A3743;
+  --liq-1:#4B3001; --liq-2:#75040C; --liq-3:#1E384F;
   --disp:"Fraunces",Georgia,serif; --body:"Inter",system-ui,sans-serif; --mono:"IBM Plex Mono",ui-monospace,monospace;
-  --r-sm:4px; --r:6px; --r-lg:8px; --r-pill:999px;
+  /* concentric radii: outer = inner + the padding between them (a panel's 18px padding and
+     1px border: --r-xl 32 ~ --r-lg 14 + 19). Corners are continuous squircles (see the end of this block). */
+  --r-sm:7px; --r:10px; --r-lg:14px; --r-xl:32px; --r-pill:999px;
   /* fixed or derived, so never in THEME_VARS: Export writes computed values, which would
      freeze a colour-mix into a literal */
   --eyebrow-size:10.5px; --eyebrow-track:.1em;
   --scrim:color-mix(in srgb,var(--bg) 72%,transparent);
+  --edge:color-mix(in srgb,var(--line) 62%,transparent);
+  --sheen:inset 0 1px 0 color-mix(in srgb,#fff 4.5%,transparent);
 }
 /* ————— daylight ledger: parchment paper, dark ink, same amber ————— */
 [data-theme="light"]{
@@ -52,7 +56,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#FFF8EC; --log-bg:#EFE9DB; --skel-mid:#E2D8C4;
   --td-line:rgba(90,78,60,.25); --row-sel:rgba(178,110,16,.08); --row-hover:rgba(46,38,25,.04);
   --bar-border:rgba(178,110,16,.45); --glow:rgba(178,110,16,.06);
-  --liq-1:#FFFFFF; --liq-2:#F6DCB5; --liq-3:#D4E1ED;
+  --liq-1:#FFFFFF; --liq-2:#FFE0B1; --liq-3:#D8ECFE;
 }
 /* ————— Material mint (dark): deep sea-glass panels, mint ink accents —
    after the AnuPpuccin extended-dark "Material mint" flavor ————— */
@@ -63,7 +67,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#0C1411; --log-bg:#0B110E; --skel-mid:#22322A;
   --td-line:rgba(42,58,50,.5); --row-sel:rgba(99,214,164,.07); --row-hover:rgba(217,231,223,.03);
   --bar-border:rgba(99,214,164,.35); --glow:rgba(99,214,164,.05);
-  --liq-1:#1D3F31; --liq-2:#293C43; --liq-3:#2F3D25;
+  --liq-1:#02422E; --liq-2:#143E4C; --liq-3:#26410C;
 }
 /* ————— Material mint (light): cool mint paper, deep-teal ink ————— */
 [data-theme="mint-light"]{
@@ -73,7 +77,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#F4FBF7; --log-bg:#E3F0E8; --skel-mid:#D3E5DB;
   --td-line:rgba(90,115,103,.25); --row-sel:rgba(31,138,99,.08); --row-hover:rgba(33,48,42,.04);
   --bar-border:rgba(31,138,99,.45); --glow:rgba(31,138,99,.06);
-  --liq-1:#FFFFFF; --liq-2:#E0F7ED; --liq-3:#EBF4F7;
+  --liq-1:#FFFFFF; --liq-2:#DDFFF0; --liq-3:#ECFAFF;
 }
 /* ————— Sanzo Wada dark themes: "A Dictionary of Color Combinations", vol. 1 —————
    Each [data-theme="wada-N"] is the book's combination No. N. Its colours are used verbatim for
@@ -95,7 +99,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#06121A; --log-bg:#06121A; --skel-mid:#1A3242;
   --td-line:rgba(39,59,73,0.5); --row-sel:rgba(243,116,32,0.08); --row-hover:rgba(236,237,220,0.035);
   --bar-border:rgba(243,116,32,0.38); --glow:rgba(243,116,32,0.06);
-  --liq-1:#4F260A; --liq-2:#2B341C; --liq-3:#11334C;
+  --liq-1:#522401; --liq-2:#273700; --liq-3:#013353;
 }
 /* No. 149: Olive Ocher #d6b43e · Orange #f37420 · Deep Slate Green #112f2c */
 [data-theme="wada-149"]{
@@ -105,7 +109,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#061212; --log-bg:#061212; --skel-mid:#1C3330;
   --td-line:rgba(41,60,58,0.5); --row-sel:rgba(214,180,62,0.08); --row-hover:rgba(240,234,215,0.035);
   --bar-border:rgba(214,180,62,0.38); --glow:rgba(214,180,62,0.06);
-  --liq-1:#382F10; --liq-2:#4E250A; --liq-3:#112F2C;
+  --liq-1:#3A2E01; --liq-2:#522200; --liq-3:#163734;
 }
 /* No. 155: Jasper Red #eb5324 · Benzol Green #00978d · Deep Indigo #051230 */
 [data-theme="wada-155"]{
@@ -115,7 +119,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#030C1F; --log-bg:#030C1F; --skel-mid:#1E2B46;
   --td-line:rgba(45,57,82,0.5); --row-sel:rgba(235,83,36,0.08); --row-hover:rgba(219,231,223,0.035);
   --bar-border:rgba(235,83,36,0.38); --glow:rgba(235,83,36,0.06);
-  --liq-1:#4B1B0C; --liq-2:#00302D; --liq-3:#022F37;
+  --liq-1:#521300; --liq-2:#00302D; --liq-3:#012F37;
 }
 /* No. 189: Lemon Yellow #f8ed43 · Deep Slate Olive #253122 · Venice Green #62c6bf */
 [data-theme="wada-189"]{
@@ -125,7 +129,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#0E120C; --log-bg:#0E120C; --skel-mid:#293227;
   --td-line:rgba(52,59,50,0.5); --row-sel:rgba(248,237,67,0.08); --row-hover:rgba(244,240,216,0.035);
   --bar-border:rgba(248,237,67,0.38); --glow:rgba(248,237,67,0.06);
-  --liq-1:#33310E; --liq-2:#1A3432; --liq-3:#253122;
+  --liq-1:#343100; --liq-2:#023734; --liq-3:#1C3416;
 }
 /* No. 192: Cream Yellow #fdbf68 · Vandyke Brown #4b3317 · Deep Violet / Plumbeous #70727c */
 [data-theme="wada-192"]{
@@ -135,7 +139,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#160F07; --log-bg:#160F07; --skel-mid:#3A2C1C;
   --td-line:rgba(67,55,41,0.5); --row-sel:rgba(253,191,104,0.08); --row-hover:rgba(244,235,219,0.035);
   --bar-border:rgba(253,191,104,0.38); --glow:rgba(253,191,104,0.06);
-  --liq-1:#3C2D19; --liq-2:#2F2F34; --liq-3:#402C14;
+  --liq-1:#432A02; --liq-2:#2F2E38; --liq-3:#462902;
 }
 /* No. 232: Carmine #cc1236 · Pinkish Cinnamon #eeb480 · Deep Indigo #051230 */
 [data-theme="wada-232"]{
@@ -145,7 +149,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#030C1F; --log-bg:#030C1F; --skel-mid:#232F49;
   --td-line:rgba(45,57,82,0.5); --row-sel:rgba(238,180,128,0.08); --row-hover:rgba(242,234,222,0.035);
   --bar-border:rgba(238,180,128,0.38); --glow:rgba(238,180,128,0.06);
-  --liq-1:#3C2E21; --liq-2:#64091B; --liq-3:#5D1232;
+  --liq-1:#452A0E; --liq-2:#670019; --liq-3:#630032;
 }
 /* No. 255: Raw Sienna #bb7125 · Pyrite Yellow #cab356 · Calamine BLue #78cdd0 · Black #111314 */
 [data-theme="wada-255"]{
@@ -155,7 +159,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#0B0C0D; --log-bg:#0B0C0D; --skel-mid:#2E3030;
   --td-line:rgba(55,57,58,0.5); --row-sel:rgba(120,205,208,0.08); --row-hover:rgba(231,236,230,0.035);
   --bar-border:rgba(120,205,208,0.38); --glow:rgba(120,205,208,0.06);
-  --liq-1:#1F3536; --liq-2:#472B0E; --liq-3:#383118;
+  --liq-1:#00383B; --liq-2:#4B2900; --liq-3:#3C3001;
 }
 /* No. 340: Peach Red #f15a30 · Sea Green #00b49b · Neutral Gray #b6bfc1 · Black #111314 */
 [data-theme="wada-340"]{
@@ -165,7 +169,7 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   --btn-primary-ink:#0B0C0D; --log-bg:#0B0C0D; --skel-mid:#2E3030;
   --td-line:rgba(55,57,58,0.5); --row-sel:rgba(0,180,155,0.08); --row-hover:rgba(237,235,228,0.035);
   --bar-border:rgba(0,180,155,0.38); --glow:rgba(0,180,155,0.06);
-  --liq-1:#003830; --liq-2:#572011; --liq-3:#2F3132;
+  --liq-1:#003830; --liq-2:#601500; --liq-3:#2F3132;
 }
 /* ————— description mode: inline explainers, toggled from the header ————— */
 .desc{display:none;border-left:3px solid var(--amber-dim);background:var(--panel-2);
@@ -201,7 +205,7 @@ header{border-bottom:1px solid var(--line);padding:18px 0 14px;margin-bottom:0}
 .hctrl .st{font:12px var(--mono);color:var(--ink-dim);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .hctrl .btn{height:30px;display:inline-flex;align-items:center}
 .hid{display:flex;flex-direction:column;gap:1px;min-width:0}
-.hstat{gap:12px;padding:0 10px;height:30px;border:1px solid var(--line);border-radius:var(--r-lg)}
+.hstat{gap:12px;padding:0 10px;height:30px;border:1px solid var(--edge);border-radius:var(--r-lg)}
 .hstat>span{display:inline-flex;align-items:center}
 .hicon{width:30px;justify-content:center;padding:0}
 .hsplit{display:inline-flex;position:relative}
@@ -210,7 +214,7 @@ header{border-bottom:1px solid var(--line);padding:18px 0 14px;margin-bottom:0}
 .hmenu>summary::-webkit-details-marker{display:none}
 .hmenu[open]>summary{border-color:var(--amber-dim)}
 .hmenu-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:30;padding:6px;background:var(--panel);
-  border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 18%,transparent);white-space:nowrap}
+  border:1px solid var(--edge);border-radius:var(--r-lg);box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 18%,transparent);white-space:nowrap}
 #ver-chip{font-family:var(--mono)}
 #ver-chip.warn{color:var(--amber);border-color:var(--amber-dim)}
 .rel-notes h4{margin:14px 0 4px}
@@ -224,7 +228,7 @@ header{border-bottom:1px solid var(--line);padding:18px 0 14px;margin-bottom:0}
 .wordmark em{font-style:normal;color:var(--amber)}
 .sub{color:var(--ink-dim);font-size:12.5px}
 .statuses{margin-left:auto;display:flex;gap:14px;font:12px var(--mono)}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ink-faint);margin-right:6px;vertical-align:1px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ink-faint);margin-right:6px;vertical-align:1px;corner-shape:round}
 .dot.ok{background:var(--green)} .dot.bad{background:var(--red)}
 
 /* tabs */
@@ -244,13 +248,13 @@ section{display:none} section.on{display:block;animation:rise .25s ease}
 [hidden]{display:none!important}
 
 /* panels + primitives */
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin-bottom:18px}
+.panel{background:var(--panel);border:1px solid var(--edge);border-radius:var(--r-xl);box-shadow:var(--sheen);padding:18px 20px;margin-bottom:18px}
 .panel h2{margin:0 0 4px;font-size:17px}
 .panel .hint{color:var(--ink-dim);font-size:12.5px;margin:0 0 14px}
 .grid{display:grid;gap:18px}
 .g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
 @media(max-width:860px){.g2,.g3,.g4{grid-template-columns:1fr}}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.stat{background:var(--panel);border:1px solid var(--edge);border-radius:var(--r-xl);box-shadow:var(--sheen);padding:14px 16px}
 .stat .k{font:var(--eyebrow-size) var(--mono);color:var(--ink-dim);text-transform:uppercase;letter-spacing:var(--eyebrow-track)}
 .stat .v{font-family:var(--disp);font-size:26px;margin-top:4px}
 .stat .v small{font-size:13px;color:var(--ink-dim);font-family:var(--body)}
@@ -275,7 +279,7 @@ th{font:var(--eyebrow-size) var(--mono);color:var(--ink-dim);text-transform:uppe
 td{padding:9px 10px;border-bottom:1px solid var(--td-line);vertical-align:top}
 tr.sel td{background:var(--row-sel)}
 tbody tr:hover td{background:var(--row-hover)}
-.pill{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:var(--r-pill);border:1px solid var(--line);color:var(--ink-dim)}
+.pill{display:inline-block;font:11px var(--mono);padding:2px 8px;border-radius:var(--r-pill);border:1px solid var(--line);color:var(--ink-dim);corner-shape:round}
 .pill.run{color:var(--amber);border-color:var(--amber-dim)}
 .pill.done{color:var(--green);border-color:var(--green)}
 .pill.failed,.pill.cancelled{color:var(--red);border-color:var(--red)}
@@ -356,22 +360,22 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 .diagram-cap{color:var(--ink-dim);font-size:12px;margin-top:10px;line-height:1.7}
 .diagram-cap b{color:var(--amber);font-weight:500;font-family:var(--mono);font-size:11px}
 .infocards{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px;margin-top:10px}
-.infocard{grid-column:span 3;min-width:0;background:var(--panel-2);border:1px solid var(--line);
+.infocard{grid-column:span 3;min-width:0;background:var(--panel-2);border:1px solid var(--edge);
   border-radius:var(--r-lg);padding:14px;display:flex;flex-direction:column;gap:10px;
   overflow:hidden;position:relative}
 .infocard:nth-child(n+9){grid-column:span 4}   /* one card per nav tab: two rows of four, then a row of three */
 .infocard:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--amber-dim)}
 .ic-top{display:flex;align-items:center;justify-content:flex-start;gap:10px}
-.ic-icon{width:34px;height:34px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);
+.ic-icon{width:34px;height:34px;border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel);
   color:var(--amber);display:grid;place-items:center;flex:0 0 auto}
 .ic-icon svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .ic-type{font:9.5px var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);color:var(--ink-faint);
-  border:1px solid var(--line);border-radius:var(--r-pill);padding:3px 7px;white-space:nowrap}
+  border:1px solid var(--line);border-radius:var(--r-pill);padding:3px 7px;white-space:nowrap;corner-shape:round}
 .infocard h3{margin:0;font-size:15px;color:var(--ink);padding:0;border:0}
 .infocard p{margin:0;color:var(--ink-dim);font-size:12.5px;line-height:1.5;min-height:38px}
 .ic-features{display:flex;flex-wrap:wrap;gap:5px;margin-top:auto;padding-top:2px}
 .ic-features span{font:10px var(--mono);color:var(--ink-dim);background:var(--panel);
-  border:1px solid var(--line);border-radius:var(--r-pill);padding:3px 7px}
+  border:1px solid var(--line);border-radius:var(--r-pill);padding:3px 7px;corner-shape:round}
 .info-section-head,.panel-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:4px}
 .info-section-head .hint,.panel-head .hint{max-width:690px;margin:0;text-align:right}
 @media(max-width:1120px){.infocard{grid-column:span 6}.infocard:nth-child(n+9){grid-column:span 4}}
@@ -403,7 +407,7 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 .dg-card p{margin:0 0 6px}
 .dg-chips{display:flex;flex-wrap:wrap;gap:6px}
 .dg-chip{font:600 9.5px var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);border:1px solid var(--line);
-  border-radius:var(--r-pill);padding:3px 8px;color:var(--ink-dim);background:var(--panel);white-space:nowrap}
+  border-radius:var(--r-pill);padding:3px 8px;color:var(--ink-dim);background:var(--panel);white-space:nowrap;corner-shape:round}
 .dg-chip.on{color:var(--green);border-color:var(--green)}
 .dg-chip.off{color:var(--ink-dim);border-color:var(--ink-faint)}
 .dg-chip.mode,.dg-chip.core,.dg-chip.auto{color:var(--blue);border-color:var(--blue)}
@@ -422,7 +426,7 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 /* Settings left bar (0.35): one group at a time */
 #tab-settings .set-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:18px;align-items:start}
 #tab-settings .set-nav{position:sticky;top:12px;display:flex;flex-direction:column;gap:2px;padding:8px;
-  border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+  border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel)}
 #tab-settings .set-nav-h{font:var(--eyebrow-size) var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);
   color:var(--ink-faint);padding:10px 10px 4px}
 #tab-settings .set-nav button{all:unset;box-sizing:border-box;cursor:pointer;padding:8px 10px;border-radius:var(--r);
@@ -433,7 +437,7 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 #tab-settings .set-main{min-width:0}
 #tab-settings .s-off{display:none!important}
 #tab-settings .set-savebar{position:sticky;bottom:10px;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  padding:10px 14px;margin-bottom:18px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);
+  padding:10px 14px;margin-bottom:18px;border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel);
   box-shadow:0 6px 18px color-mix(in srgb,var(--ink) 10%,transparent)}
 @media (max-width:900px){#tab-settings .set-layout{grid-template-columns:1fr}
   #tab-settings .set-nav{position:static;flex-direction:row;flex-wrap:wrap}#tab-settings .set-nav-h{display:none}}
@@ -441,7 +445,7 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 #set-catalog .cat-search{margin:8px 0 10px}
 #set-catalog .cat-search input{flex:1}
 #set-catalog .cat-gh{font:var(--eyebrow-size) var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);color:var(--ink-faint);margin:14px 0 6px}
-#set-catalog .cat-card{border:1px solid var(--line);border-radius:var(--r-lg);margin-bottom:6px;background:var(--panel)}
+#set-catalog .cat-card{border:1px solid var(--edge);border-radius:var(--r-lg);margin-bottom:6px;background:var(--panel)}
 #set-catalog .cat-card[open]{border-color:var(--amber-dim)}
 #set-catalog .cat-card>summary{display:flex;align-items:center;gap:9px;padding:8px 10px;cursor:pointer;list-style:none}
 #set-catalog .cat-card>summary::-webkit-details-marker{display:none}
@@ -508,7 +512,7 @@ button.btn.icon.on{border-color:var(--amber);color:var(--amber)}
 #modal{position:fixed;inset:0;background:var(--scrim);display:none;z-index:20;
   align-items:center;justify-content:center;padding:30px}
 #modal.on{display:flex}
-#modal .box{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
+#modal .box{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-xl);
   width:min(1060px,96vw);max-height:92vh;display:flex;flex-direction:column}
 #modal .mhead{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
 #modal .mhead b{font-family:var(--disp);font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -567,7 +571,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 .jc-files{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 6px}
 .chip{display:inline-block;font:11.5px var(--mono);color:var(--ink-dim);background:var(--panel);
   border:1px solid var(--line);border-radius:var(--r-pill);padding:2px 9px;max-width:100%;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;corner-shape:round}
 .jc-cfg{font:12px var(--body);color:var(--ink-dim)}
 /* plan-preview summary card (replaces the plain-comment .note look) */
 #cg-preview{border-left:3px solid var(--amber-dim);background:var(--panel-2);
@@ -581,8 +585,8 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qw-head{display:flex;align-items:center;justify-content:space-between;gap:16px;
   padding:17px 20px 14px;border-bottom:1px solid var(--line)}
 #tab-query .qw-title{display:flex;align-items:center;gap:11px;min-width:0}
-#tab-query .qw-mark{width:38px;height:38px;border-radius:var(--r-lg);display:grid;place-items:center;
-  color:var(--amber);background:var(--panel-2);border:1px solid var(--line);flex:0 0 auto}
+#tab-query .qw-mark{width:38px;height:38px;border-radius:var(--r);display:grid;place-items:center;
+  color:var(--amber);background:var(--panel-2);border:1px solid var(--edge);flex:0 0 auto}
 #tab-query .qw-mark svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #tab-query .qw-title h2{margin:0;font-size:17px}
 #tab-query .qw-title p{margin:2px 0 0;color:var(--ink-dim);font-size:12px}
@@ -601,7 +605,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query #q-history-clear{height:37px;display:inline-flex;align-items:center;gap:7px;padding:0 12px}
 #tab-query #q-history-clear svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-#tab-query .q-composer{margin:12px 20px 0;border:1px solid var(--line);border-radius:var(--r-lg);
+#tab-query .q-composer{margin:12px 20px 0;border:1px solid var(--edge);border-radius:var(--r);
   background:var(--panel-2);display:grid;grid-template-columns:minmax(0,1fr) 255px;overflow:hidden;
   transition:border-color .15s,box-shadow .15s}
 #tab-query .q-composer:focus-within{border-color:var(--amber);box-shadow:0 0 0 2px color-mix(in srgb,var(--amber) 12%,transparent)}
@@ -619,7 +623,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 /* the composer's model picker (0.35): a pill that opens a provider rail + model list + effort track */
 #tab-query .qm-wrap{position:relative;min-width:0}
 #tab-query .qm-pill{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:300px;padding:0 10px 0 4px;
-  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);color:var(--ink);font-size:12px;cursor:pointer}
+  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);color:var(--ink);font-size:12px;cursor:pointer;corner-shape:round}
 #tab-query .qm-pill:hover,#tab-query .qm-pill[aria-expanded="true"]{border-color:var(--amber-dim)}
 #tab-query .qm-pill.override{border-color:var(--amber)}
 #tab-query .qm-pill:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
@@ -635,13 +639,13 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 /* a popover in the top layer: the panels keep an identity transform after their rise animation,
    which would make them the box a position:fixed child is placed in (and their overflow clips) */
 #tab-query .qm-pop{position:fixed;inset:auto;margin:0;padding:0;color:inherit;width:min(31rem,calc(100vw - 2rem));height:min(25rem,70vh);
-  border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);overflow:hidden;
+  border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel);overflow:hidden;
   box-shadow:0 14px 40px color-mix(in srgb,var(--ink) 16%,transparent);animation:qm-pop .18s ease}
 #tab-query .qm-pop:popover-open{display:flex}
 @keyframes qm-pop{from{opacity:0;transform:translateY(-4px)}}
 #tab-query .qm-rail{flex:none;width:50px;display:flex;flex-direction:column;gap:6px;padding:8px 6px;
   background:var(--panel-2);border-right:1px solid var(--line);overflow-y:auto;scrollbar-width:none}
-#tab-query .qm-railbtn{all:unset;box-sizing:border-box;display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:var(--r-lg);cursor:pointer}
+#tab-query .qm-railbtn{all:unset;box-sizing:border-box;display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:var(--r);cursor:pointer}
 #tab-query .qm-railbtn .qm-glyph{width:26px;height:26px;font-size:12px;color:var(--ink-dim)}
 #tab-query .qm-railbtn:hover .qm-glyph{color:var(--ink)}
 #tab-query .qm-railbtn.on{background:var(--panel)}
@@ -652,7 +656,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qm-search input{flex:1;min-width:0;border:0;background:transparent;outline:none;box-shadow:none;padding:2px 0;font-size:13px;color:var(--ink)}
 #tab-query .qm-list-h{padding:8px 12px 4px;font:10.5px var(--mono);color:var(--ink-faint)}
 #tab-query .qm-list{flex:1;min-height:0;overflow-y:auto;padding:0 6px 6px;scrollbar-width:thin}
-#tab-query .qm-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:var(--r-lg);cursor:pointer}
+#tab-query .qm-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:var(--r);cursor:pointer}
 #tab-query .qm-row:hover,#tab-query .qm-row:focus-visible{background:color-mix(in srgb,var(--ink) 6%,transparent);outline:none}
 #tab-query .qm-row:focus-visible{box-shadow:inset 0 0 0 1px var(--amber)}
 #tab-query .qm-row.on{background:color-mix(in srgb,var(--amber) 12%,transparent)}
@@ -666,8 +670,8 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qm-foot{border-top:1px solid var(--line);padding:8px 10px;display:flex;flex-direction:column;gap:8px}
 #tab-query .qm-effort{display:flex;align-items:center;gap:8px;min-height:26px;font-size:11px;color:var(--ink-faint)}
 #tab-query .qm-effort-h{font:10.5px var(--mono)}
-#tab-query .qm-track{flex:1;display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2)}
-#tab-query .qm-track button{all:unset;flex:1;text-align:center;padding:4px 6px;border-radius:var(--r-pill);font-size:11px;color:var(--ink-dim);cursor:pointer}
+#tab-query .qm-track{flex:1;display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2);corner-shape:round}
+#tab-query .qm-track button{all:unset;flex:1;text-align:center;padding:4px 6px;border-radius:var(--r-pill);font-size:11px;color:var(--ink-dim);cursor:pointer;corner-shape:round}
 #tab-query .qm-track button:hover{color:var(--ink)}
 #tab-query .qm-track button[aria-checked="true"]{background:var(--panel);color:var(--ink);box-shadow:inset 0 0 0 1px var(--amber-dim)}
 #tab-query .qm-track button:focus-visible{outline:2px solid var(--amber)}
@@ -677,7 +681,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query #q-busy.steps #q-busy-msg{display:none}
 #tab-query .q-steps{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:0;list-style:none}
 #tab-query .q-steps li{display:flex;align-items:center;gap:5px;color:var(--ink-faint)}
-#tab-query .q-steps li i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.45}
+#tab-query .q-steps li i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.45;corner-shape:round}
 #tab-query .q-steps li[data-state="active"]{color:var(--ink)}
 #tab-query .q-steps li[data-state="active"] i{background:var(--amber);opacity:1;animation:q-step 1s ease-in-out infinite}
 #tab-query .q-steps li[data-state="done"]{color:var(--ink-dim)}
@@ -691,9 +695,9 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .q-actions{border-left:1px solid var(--line);background:var(--panel);
   padding:10px;display:grid;grid-template-rows:1fr 1fr;gap:8px}
 #tab-query .q-run{width:100%;min-height:64px;padding:10px 11px;display:grid;grid-template-columns:34px 1fr 16px;
-  align-items:center;gap:9px;text-align:left;border-radius:var(--r-lg)}
-#tab-query .q-run-icon{width:32px;height:32px;border-radius:var(--r-lg);display:grid;place-items:center;
-  color:var(--amber);background:var(--panel-2);border:1px solid var(--line)}
+  align-items:center;gap:9px;text-align:left;border-radius:var(--r-sm)}
+#tab-query .q-run-icon{width:32px;height:32px;border-radius:var(--r-sm);display:grid;place-items:center;
+  color:var(--amber);background:var(--panel-2);border:1px solid var(--edge)}
 #tab-query .q-run.primary .q-run-icon{color:var(--btn-primary-ink);background:color-mix(in srgb,var(--btn-primary-ink) 12%,transparent);
   border-color:color-mix(in srgb,var(--btn-primary-ink) 20%,transparent)}
 #tab-query .q-run-icon svg,#tab-query .q-run-arrow{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -704,11 +708,11 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 
 #tab-query .fsets{margin:12px 20px 20px;padding:0;border:0;background:none;display:grid;
   grid-template-columns:1.08fr .9fr 1.12fr;gap:10px;align-items:start}
-#tab-query .fset{border:1px solid var(--line);border-radius:var(--r-lg);padding:13px;
+#tab-query .fset{border:1px solid var(--edge);border-radius:var(--r);padding:13px;
   background:var(--panel-2);display:flex;flex-direction:column;gap:11px}
 #tab-query .fset-head{display:flex;align-items:center;gap:9px}
-#tab-query .fset-icon{width:29px;height:29px;border-radius:var(--r-lg);display:grid;place-items:center;
-  background:var(--panel);border:1px solid var(--line);color:var(--amber);flex:0 0 auto}
+#tab-query .fset-icon{width:29px;height:29px;border-radius:var(--r);display:grid;place-items:center;
+  background:var(--panel);border:1px solid var(--edge);color:var(--amber);flex:0 0 auto}
 #tab-query .fset-icon svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #tab-query .fset-copy{min-width:0}
 #tab-query .fset-t{margin:0;font:var(--eyebrow-size) var(--mono);color:var(--ink);text-transform:uppercase;letter-spacing:var(--eyebrow-track)}
@@ -721,7 +725,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
    level with the two-row grids beside them instead of stretching the row of cards. */
 #tab-query .q-lanes{display:grid;grid-template-columns:1fr;gap:4px}
 #tab-query .q-toggle{display:grid;grid-template-columns:minmax(0,1fr) 96px;align-items:center;column-gap:8px;
-  padding:4px 4px 4px 9px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+  padding:4px 4px 4px 9px;border:1px solid var(--edge);border-radius:var(--r);background:var(--panel)}
 #tab-query .q-toggle:hover{border-color:var(--amber-dim)}
 #tab-query .q-toggle>div{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tab-query .q-toggle select{width:96px;height:24px;min-width:0;padding:2px 6px;font-size:10.5px}
@@ -729,7 +733,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .q-toggle small{display:inline;font-size:9.5px;color:var(--ink-faint);margin-left:6px}
 #tab-query .q-context-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #tab-query .q-context-grid .q-field:last-child{grid-column:1/-1}
-#tab-query .q-compare{margin:0 20px 20px;border:1px solid var(--line);border-radius:var(--r-lg);
+#tab-query .q-compare{margin:0 20px 20px;border:1px solid var(--edge);border-radius:var(--r);
   background:var(--panel-2);padding:13px}
 /* Query modes: Answer / Compare / Graph share the composer above and switch
    below it. The strip is a centred segmented control: one pill track, the
@@ -738,9 +742,9 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
    hides a pane, and is a class rather than `hidden` because `hidden` belongs
    to the experimental gate. */
 #tab-query .q-subs{display:flex;gap:2px;width:fit-content;max-width:calc(100% - 40px);margin:14px auto 12px;padding:3px;
-  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2)}
+  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2);corner-shape:round}
 #tab-query .q-subs .qsub{min-width:96px;height:30px;padding:0 18px;border:0;border-radius:var(--r-pill);
-  background:transparent;color:var(--ink-dim);font-weight:500;transition:background-color .15s,color .15s}
+  background:transparent;color:var(--ink-dim);font-weight:500;transition:background-color .15s,color .15s;corner-shape:round}
 #tab-query .q-subs .qsub:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 7%,transparent)}
 #tab-query .q-subs .qsub.on{background:var(--amber);color:var(--btn-primary-ink);font-weight:600}
 #tab-query .q-subs .qsub:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
@@ -765,21 +769,21 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-choices{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 #tab-query .qcmp-problems{flex:1 1 100%;margin:4px 0 0;font-size:12px;color:var(--red)}
 #tab-query .qcmp-choice{display:flex;align-items:center;gap:6px;max-width:100%;padding:5px 8px;
-  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);font-size:11px;color:var(--ink-dim)}
+  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);font-size:11px;color:var(--ink-dim);corner-shape:round}
 #tab-query .qcmp-choice:has(input:checked){border-color:var(--amber-dim);color:var(--ink)}
 #tab-query .qcmp-choice:has(input:disabled){opacity:.48}
 #tab-query .qcmp-choice input{width:13px;height:13px;margin:0;accent-color:var(--amber)}
 #tab-query .qcmp-choice small{color:var(--ink-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #tab-query .qcmp-root{position:relative;margin:13px auto 18px;max-width:660px;padding:9px 12px;
-  border:1px solid var(--amber-dim);border-radius:var(--r-lg);background:var(--panel);text-align:center}
+  border:1px solid var(--amber-dim);border-radius:var(--r);background:var(--panel);text-align:center}
 #tab-query .qcmp-root:after{content:"";position:absolute;left:50%;top:100%;height:19px;border-left:1px solid var(--amber-dim)}
 #tab-query .qcmp-root b{display:block;font:600 var(--eyebrow-size) var(--mono);color:var(--amber);text-transform:uppercase;letter-spacing:var(--eyebrow-track)}
 #tab-query .qcmp-root span{display:block;margin-top:3px;font-size:12px;color:var(--ink);word-break:break-word}
 #tab-query .qcmp-summary{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 #tab-query .qcmp-grid{position:relative;display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:10px}
 #tab-query .qcmp-grid:before{content:"";position:absolute;left:5%;right:5%;top:-10px;border-top:1px solid var(--amber-dim)}
-#tab-query .qcmp-branch{position:relative;min-width:0;border:1px solid var(--line);border-top:3px solid var(--amber-dim);
-  border-radius:var(--r-lg);background:var(--panel);padding:10px}
+#tab-query .qcmp-branch{position:relative;min-width:0;border:1px solid var(--edge);border-top:3px solid var(--amber-dim);
+  border-radius:var(--r);background:var(--panel);padding:10px}
 #tab-query .qcmp-branch:before{content:"";position:absolute;left:50%;bottom:100%;height:10px;border-left:1px solid var(--amber-dim)}
 #tab-query .qcmp-branch h4{margin:0;font-size:12.5px}
 #tab-query .qcmp-prov{font:10px var(--mono);color:var(--ink-faint);margin-top:4px;word-break:break-word}
@@ -804,7 +808,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
    depth indentation, edge labels on the connector, and cycle markers. ---- */
 #tab-query .qg-knobs{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;margin-top:10px}
 #tab-query .qg-stats{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px}
-#tab-query .qg-tree{margin-top:8px;border:1px solid var(--line);border-radius:var(--r-lg);
+#tab-query .qg-tree{margin-top:8px;border:1px solid var(--edge);border-radius:var(--r);
   background:var(--panel-2);padding:8px 10px;max-height:460px;overflow:auto}
 #tab-query .qg-node{position:relative;padding:5px 0 5px 12px;border-left:1px solid var(--line)}
 #tab-query .qg-node.d0{border-left:2px solid var(--amber-dim);padding-left:10px}
@@ -835,7 +839,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-btitle code{display:block;margin-top:2px;font:11px var(--mono);color:var(--ink-dim);word-break:break-all}
 #tab-query .qcmp-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
 #tab-query .qcmp-chip{padding:2px 8px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel-2);
-  font:10.5px var(--mono);color:var(--ink-dim);white-space:nowrap}
+  font:10.5px var(--mono);color:var(--ink-dim);white-space:nowrap;corner-shape:round}
 #tab-query .qcmp-chip b{font-weight:500;color:var(--ink)}
 #tab-query .qcmp-note{margin:0 0 10px}
 #tab-query .qcmp-root .qcmp-ms{font-style:normal;text-transform:none;letter-spacing:0}
@@ -843,7 +847,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-glance-tools{display:flex;align-items:center;gap:6px;padding:7px 11px;border-bottom:1px solid var(--line)}
 #tab-query .qcmp-glance-tools span{margin-right:auto;font:600 var(--eyebrow-size) var(--mono);letter-spacing:var(--eyebrow-track);
   text-transform:uppercase;color:var(--ink-faint)}
-#tab-query .qcmp-glance-wrap{overflow-x:auto;margin:12px 0 0;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+#tab-query .qcmp-glance-wrap{overflow-x:auto;margin:12px 0 0;border:1px solid var(--edge);border-radius:var(--r);background:var(--panel)}
 #tab-query .qcmp-glance{width:100%;border-collapse:collapse;font-size:12px}
 #tab-query .qcmp-glance th,#tab-query .qcmp-glance td{padding:7px 11px;text-align:left;white-space:nowrap;
   border-bottom:1px solid var(--td-line);color:var(--ink)}
@@ -852,7 +856,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .qcmp-glance tbody th{font:600 12px var(--body);text-transform:none;letter-spacing:0}
 #tab-query .qcmp-glance .n{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
 #tab-query .qcmp-glance tfoot td{border-bottom:0;font-size:11px;color:var(--ink-dim);white-space:normal}
-#tab-query .qcmp-shared{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+#tab-query .qcmp-shared{margin-top:12px;padding:10px 12px;border:1px solid var(--edge);border-radius:var(--r);background:var(--panel)}
 #tab-query .qcmp-shared h5{margin:0 0 4px;font:600 var(--eyebrow-size) var(--mono);letter-spacing:var(--eyebrow-track);
   text-transform:uppercase;color:var(--amber)}
 #tab-query .qcmp-wait{display:flex;align-items:center;gap:6px;margin-top:12px;font-size:12px;color:var(--ink-dim)}
@@ -1000,7 +1004,7 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-ocr .os-pg.needs_ocr{border-color:var(--red)}
 #tab-ocr .os-pg.sparse{border-color:var(--amber-dim)}
 #tab-ocr .os-pg.done{background:color-mix(in srgb,var(--green) 24%,var(--panel-2));color:var(--ink)}
-#tab-ocr .os-pg.has i{position:absolute;right:3px;top:3px;width:5px;height:5px;border-radius:50%;background:var(--blue)}
+#tab-ocr .os-pg.has i{position:absolute;right:3px;top:3px;width:5px;height:5px;border-radius:50%;background:var(--blue);corner-shape:round}
 #tab-ocr .os-pg[aria-current="true"]{outline:2px solid var(--amber);outline-offset:1px;color:var(--ink)}
 #tab-ocr .os-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 #tab-ocr .os-ops{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
@@ -1144,7 +1148,7 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
 /* an empty state names the next step: icon tile, one sentence, one button */
 .es{display:flex;flex-direction:column;align-items:center;gap:10px;padding:24px 14px;text-align:center;color:var(--ink-dim);font-size:13px}
 .es p{margin:0;max-width:38ch;line-height:1.5}
-.es-tile{width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--line);border-radius:var(--r-lg);
+.es-tile{width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--edge);border-radius:var(--r-lg);
   background:var(--panel-2);color:var(--amber)}
 .es-tile svg.i{width:19px;height:19px}
 #tab-ocr .os-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
@@ -1162,13 +1166,13 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
 /* theme chips: each chip is a button and the group around it draws the pill, so a custom preset's
    rename and delete are buttons of their own (a button cannot hold another) */
 .thm-grp{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:var(--r-pill);
-  background:var(--panel-2);color:var(--ink-dim);transition:border-color .15s ease}
+  background:var(--panel-2);color:var(--ink-dim);transition:border-color .15s ease;corner-shape:round}
 .thm-grp:hover{border-color:var(--amber-dim);color:var(--ink)}
 .thm-grp.on{border-color:var(--amber);color:var(--amber)}
 .thm-chip,.thm-op{appearance:none;display:inline-flex;align-items:center;border:0;background:none;color:inherit;
-  font:12.5px var(--body);cursor:pointer;border-radius:var(--r-pill)}
+  font:12.5px var(--body);cursor:pointer;border-radius:var(--r-pill);corner-shape:round}
 .thm-chip{gap:7px;padding:4px 10px 4px 6px}
-.thm-chip .sw{width:16px;height:16px;border-radius:50%;border:1px solid var(--line);flex:none}
+.thm-chip .sw{width:16px;height:16px;border-radius:50%;border:1px solid var(--line);flex:none;corner-shape:round}
 .thm-op{padding:4px 5px;color:var(--ink-faint)}
 .thm-op:last-child{padding-right:9px}
 .thm-op:hover,.thm-op:focus-visible{color:var(--amber)}
@@ -1201,9 +1205,9 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
   white-space:nowrap;user-select:none}
 .exp-switch input{position:absolute;left:0;top:50%;width:36px;height:20px;margin:-10px 0 0;opacity:0;cursor:pointer}
 .exp-track{position:relative;flex:none;width:36px;height:20px;border:1px solid var(--line);border-radius:var(--r-pill);
-  background:var(--panel);transition:background-color .15s ease,border-color .15s ease}
+  background:var(--panel);transition:background-color .15s ease,border-color .15s ease;corner-shape:round}
 .exp-track::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;
-  background:var(--ink-faint);transition:transform .15s ease,background-color .15s ease}
+  background:var(--ink-faint);transition:transform .15s ease,background-color .15s ease;corner-shape:round}
 .exp-switch:hover .exp-track{border-color:var(--amber-dim)}
 .exp-switch input:checked+.exp-track{background:var(--amber);border-color:var(--amber)}
 .exp-switch input:checked+.exp-track::after{transform:translateX(16px);background:var(--btn-primary-ink)}
@@ -1229,7 +1233,7 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
 #tab-graph .gx-alt,#tab-graph .gx-tag{appearance:none;display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:26px;
   padding:3px 10px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);color:var(--ink);
   font:12px/1.35 var(--body);text-align:left;overflow-wrap:anywhere;cursor:pointer;
-  transition:border-color .15s ease,color .15s ease,background-color .15s ease}
+  transition:border-color .15s ease,color .15s ease,background-color .15s ease;corner-shape:round}
 #tab-graph .gx-tag{font:11.5px/1.35 var(--mono);color:var(--ink-dim)}
 #tab-graph .gx-alt:hover,#tab-graph .gx-tag:hover{border-color:var(--amber)}
 #tab-graph .gx-tag[aria-pressed="true"]{border-color:var(--amber);color:var(--amber);background:var(--row-sel)}
@@ -1245,7 +1249,7 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
   letter-spacing:var(--eyebrow-track);color:var(--ink-dim)}
 #tab-graph .gx-out summary:hover{color:var(--amber)}
 #tab-graph .gx-out pre.log{max-height:180px;margin:4px 0 0;padding:7px 9px;font-size:11.5px}
-#tab-graph .gx-emb{margin-top:12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel-2);padding:0 11px}
+#tab-graph .gx-emb{margin-top:12px;border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel-2);padding:0 11px}
 #tab-graph .gx-emb>summary{display:flex;align-items:baseline;gap:8px;margin:0 -11px;padding:10px 11px;cursor:pointer;
   list-style:none;user-select:none;border-radius:var(--r-lg)}
 #tab-graph .gx-emb>summary::-webkit-details-marker{display:none}
@@ -1275,6 +1279,10 @@ button.btn:has(>svg.i){display:inline-flex;align-items:center;justify-content:ce
 #liquid-bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;display:block;
   opacity:0;transition:opacity .6s ease}
 html.liquid #liquid-bg{opacity:1}
+/* the Liquid style's fixed grain, blended in soft-light over the canvas (after it in the DOM, same layer) */
+#liquid-grain{position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:0;mix-blend-mode:soft-light;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+html.liq-grain #liquid-grain{opacity:.45}
 html.liquid body{background-color:transparent;background-image:none}
 /* Settings > Appearance: the answer + background controls (browser-local) */
 .liq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 18px;margin-top:10px}
@@ -1284,12 +1292,12 @@ html.liquid body{background-color:transparent;background-image:none}
 input.liq-range{-webkit-appearance:none;appearance:none;width:100%;height:18px;padding:0;margin:0;border:0;
   background:none;cursor:pointer}
 input.liq-range::-webkit-slider-runnable-track{height:4px;border-radius:var(--r-pill);
-  background:linear-gradient(to right,var(--amber) var(--fill,50%),var(--line) 0)}
+  background:linear-gradient(to right,var(--amber) var(--fill,50%),var(--line) 0);corner-shape:round}
 input.liq-range::-moz-range-track{height:4px;border-radius:var(--r-pill);
-  background:linear-gradient(to right,var(--amber) var(--fill,50%),var(--line) 0)}
+  background:linear-gradient(to right,var(--amber) var(--fill,50%),var(--line) 0);corner-shape:round}
 input.liq-range::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;
-  background:var(--amber);border:2px solid var(--panel)}
-input.liq-range::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:var(--amber);border:2px solid var(--panel)}
+  background:var(--amber);border:2px solid var(--panel);corner-shape:round}
+input.liq-range::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:var(--amber);border:2px solid var(--panel);corner-shape:round}
 input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;border-radius:var(--r-sm)}
 #liq-note:empty{display:none}
 /* Query: the live answer. The caret blinks only while text is arriving */
@@ -1299,7 +1307,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 @keyframes qblink{50%{opacity:0}}
 .q-meter{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:10px;font:11.5px var(--mono);color:var(--ink-dim)}
 .q-meter b{font-weight:500;color:var(--ink)}
-.q-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px;vertical-align:1px}
+.q-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px;vertical-align:1px;corner-shape:round}
 .q-live-err{margin:0 0 12px;padding:10px 14px;border:1px solid var(--line);border-left:3px solid var(--red);
   border-radius:0 var(--r) var(--r) 0;background:var(--panel-2);color:var(--ink);font-size:13px}
 .q-live-err b{color:var(--red)} .q-live-err .i{color:var(--red);margin-right:6px}
@@ -1317,11 +1325,14 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 .info-foot .if-bad{flex-basis:100%;margin:0;color:var(--red)}
 @media(prefers-reduced-motion:reduce){#liquid-bg{transition:none} .q-caret{animation:none}}
 /* ---- /design system ---- */
+/* iOS-like continuous corners: every rounded box is a squircle (Chromium 139+; other
+   browsers draw the same radii as round arcs). Circles and capsules opt back to round. */
+*,*::before,*::after{corner-shape:squircle}
 </style>
 </head>
 <body>
 <!-- The liquid background (liqInit). Decorative: hidden from assistive tech, never takes a click. -->
-<canvas id="liquid-bg" aria-hidden="true"></canvas>
+<canvas id="liquid-bg" aria-hidden="true"></canvas><div id="liquid-grain" aria-hidden="true"></div>
 <!-- Icon sprite (Lucide, ISC licence): <svg class="i"><use href="#i-name"/></svg>. The symbols
      carry geometry only; svg.i sets the stroke, so an icon takes the colour of its text. -->
 <svg class="sprite" aria-hidden="true" focusable="false">
@@ -2102,12 +2113,13 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <label class="chk" title="On: Ask streams the answer from /query/stream as it is written, then shows the final cited answer, and a comparison with generated answers streams each branch into its own column from /compare/stream. Off: Ask waits for /query and Compare for /compare."><input type="checkbox" id="set-live">Live output</label>
       <span class="hint" style="margin:0">a query API without the stream routes answers through <span class="mono">/query</span> (typed out) and <span class="mono">/compare</span></span>
     </div>
-    <label class="f" style="margin-top:14px">Liquid background</label>
+    <label class="f" style="margin-top:14px">Animated background</label>
     <div class="row" style="margin-top:6px">
+      <select id="liq-style" aria-label="Background style" title="The background's look. Every style uses the theme's own colours and the sliders below."><option value="aurora">Aurora curtains</option><option value="grain">Grain gradient</option><option value="silk">Silk</option><option value="liquid">Liquid</option></select>
       <label class="chk" title="Hold the background on one still frame"><input type="checkbox" id="liq-paused">pause motion</label>
-      <button class="btn" id="liq-reset" title="Back to the default speed, circulation, intensity and softness">reset background</button>
+      <button class="btn" id="liq-reset" title="Back to the default style (aurora curtains), speed, circulation, intensity and softness">reset background</button>
     </div>
-    <div class="liq-grid" role="group" aria-label="Liquid background">
+    <div class="liq-grid" role="group" aria-label="Animated background">
       <label class="liq-sl"><span>Speed <output id="liq-speed-out" for="liq-speed"></output></span><input type="range" class="liq-range" id="liq-speed" min="0" max="100" step="1"></label>
       <label class="liq-sl"><span>Circulation <output id="liq-circulation-out" for="liq-circulation"></output></span><input type="range" class="liq-range" id="liq-circulation" min="0" max="100" step="1"></label>
       <label class="liq-sl"><span>Intensity <output id="liq-intensity-out" for="liq-intensity"></output></span><input type="range" class="liq-range" id="liq-intensity" min="0" max="100" step="1"></label>
@@ -5942,42 +5954,86 @@ thmRenderVars();
 injectCustomThemes();
 applyTheme(document.documentElement.dataset.theme||"dark");
 
-/* ---------- liquid background ----------
-   One fixed canvas (#liquid-bg) under every panel: a domain-warped noise field in the theme's
-   own colours, --bg plus --liq-1..3. WebGL draws it at a fraction of the viewport (the browser's
-   upscale is the softness), about 30 frames a second. It stops while the tab is hidden, holds
-   one still frame when paused or when the system asks for reduced motion, and caps its own
-   strength so body text on the bare page (--ink, --ink-dim) keeps 4.5:1, or what the theme
-   itself manages when that is less. Panels stay solid. Without WebGL the static glow stays and
-   Settings > Appearance says why. The controls are browser-local ("ledger-liquid"). */
+/* ---------- animated background ----------
+   One fixed canvas (#liquid-bg) under every panel, drawn in the theme's own colours: --bg plus
+   --liq-1..3. Four styles share one shader interface: aurora curtains (the default), a grain
+   gradient, silk and a soft liquid (the liquid adds a fixed soft-light grain layer, #liquid-grain).
+   WebGL draws each at a fraction of the viewport (Softness widens or narrows that fraction around
+   the style's own), about 30 frames a second. It stops while the tab is hidden, holds one still
+   frame when paused or when the system asks for reduced motion, and caps its own strength so body
+   text on the bare page (--ink, --ink-dim) keeps 4.5:1, or what the theme itself manages when that
+   is less. Panels stay solid. Without WebGL the static glow stays and Settings > Appearance says
+   why. The controls are browser-local ("ledger-liquid"). */
 const REDUCE_MOTION=matchMedia("(prefers-reduced-motion: reduce)");
 const LIQ_KEY="ledger-liquid";
-const LIQ_DEFAULTS={speed:30,circulation:55,intensity:70,softness:50,paused:false};
-const liq={cv:null,gl:null,u:null,raf:0,last:0,t:0,cur:null,tgt:null,cap:1,set:null,lost:false,err:""};
+const LIQ_DEFAULTS={style:"aurora",speed:30,circulation:55,intensity:70,softness:50,paused:false};
+const liq={cv:null,gl:null,p:null,raf:0,last:0,t:0,cur:null,tgt:null,cap:1,set:null,lost:false,err:""};
 const LIQ_VS="attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
-const LIQ_FS=`#ifdef GL_FRAGMENT_PRECISION_HIGH
+/* the most any style brightens a theme colour; liqCap tests the colours at exactly this */
+const LIQ_PEAK=1.24;
+const LIQ_HEAD=`#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
 uniform vec2 R;uniform float T,W,K;uniform vec3 B,C1,C2,C3;
+const float PK=${LIQ_PEAK.toFixed(2)};
 float h(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float n(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.-2.*f);
   return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.,1.)),u.x),u.y);}
-float fbm(vec2 p){float s=0.,a=.5;mat2 m=mat2(1.6,1.2,-1.2,1.6);
-  for(int i=0;i<5;i++){s+=a*n(p);p=m*p;a*=.5;}return s;}
+/* every style ends here: blend from the page colour by at most K, plus 1/255 dither against banding */
+vec3 out3(vec3 c,float m){return mix(B,c,K*clamp(m,0.,1.))+(h(gl_FragCoord.xy+fract(T*7.))-.5)/255.;}
+`;
+/* scale: the style's fraction of the viewport at Softness 50 */
+const LIQ_STYLES={
+  aurora:{label:"Aurora curtains",scale:1/3,fs:`
 void main(){
-  vec2 p=(gl_FragCoord.xy-.5*R)/R.y*1.7;
-  vec2 q=vec2(fbm(p+vec2(0.,.12*T)),fbm(p+vec2(5.2,1.3)-.10*T));
-  vec2 s=vec2(fbm(p+W*q+vec2(1.7,9.2)+.08*T),fbm(p+W*q+vec2(8.3,2.8)-.06*T));
-  float f=fbm(p+W*s);
-  vec3 c=mix(C1,C2,smoothstep(.25,.75,f));
-  c=mix(c,C3,smoothstep(.35,.95,length(q)*.85));
-  c=mix(B,c,K*smoothstep(.2,.9,f*.7+s.x*.45));
-  c+=(h(gl_FragCoord.xy+fract(T*7.))-.5)/255.;
-  gl_FragColor=vec4(c,1.);
-}`;
-function liqLoad(){try{return {...LIQ_DEFAULTS,...JSON.parse(localStorage.getItem(LIQ_KEY)||"{}")}}catch(e){return {...LIQ_DEFAULTS}}}
+  /* three tall curtains, one per theme colour, hanging from the top with faint vertical streaks */
+  vec2 p=gl_FragCoord.xy/R;float ar=R.x/R.y;p.x*=ar;float t=T*.5,a=0.;vec3 col=vec3(0.);
+  for(int i=0;i<3;i++){float fi=float(i);
+    float x0=ar*(.22+.28*fi)+.05*W*sin(p.y*2.2+t*.5+fi*2.)+.05*sin(p.y*5.+t*.9+fi);
+    float d=(p.x-x0)/(.08+.03*sin(t*.3+fi*1.7));
+    float v=exp(-d*d)*smoothstep(.05,.75,p.y)*(.72+.28*sin(p.x*70.+fi*3.+2.*sin(p.y*3.+t)));
+    col+=(i==0?C1:i==1?C2:C3)*v;a+=v;}
+  gl_FragColor=vec4(out3(col/max(a,1e-4)*PK,min(a,1.)),1.);}`},
+  grain:{label:"Grain gradient",scale:.75,fs:`
+void main(){
+  /* broad colour bands; a fixed per-pixel grain shows only where one colour turns into the next */
+  vec2 p=(gl_FragCoord.xy-.5*R)/R.y;float t=T*.6;
+  vec2 u=mat2(.8,-.6,.6,.8)*p;
+  float f=.5+.24*sin(2.1*u.x+.45*W*sin(1.7*u.y+.35*t)+.2*t)+.22*sin(2.6*u.y-.35*W*sin(1.3*u.x-.3*t));
+  float v=f+.10*(h(floor(gl_FragCoord.xy))-.5);
+  vec3 c=mix(C1,C2,smoothstep(.36,.62,v));c=mix(c,C3,smoothstep(.62,.88,v));
+  c*=1.+(PK-1.)*smoothstep(.45,.95,v);
+  gl_FragColor=vec4(out3(c,smoothstep(.10,.42,v)),1.);}`},
+  silk:{label:"Silk",scale:.5,fs:`
+float F(vec2 u,float t){float a=.5+.5*sin(7.5*u.x+.35*W*sin(2.3*u.y+t)+1.6*sin(2.6*u.y-.6*t+2.2*u.x));return pow(a,2.2);}
+void main(){
+  /* diagonal satin bands, lit along each ridge from a normal taken off neighbouring samples */
+  vec2 p=(gl_FragCoord.xy-.5*R)/R.y*1.4;float t=T*.4;
+  vec2 u=mat2(.86,-.5,.5,.86)*p;
+  float s=F(u,t),sx=F(u+vec2(.006,0.),t),sy=F(u+vec2(0.,.006),t);
+  vec3 nr=normalize(vec3((s-sx)*40.,(s-sy)*40.,1.));
+  float sh=pow(max(dot(nr,normalize(vec3(-.45,.55,.7))),0.),10.);
+  vec3 c=mix(C1,C2,smoothstep(.1,.7,s));c=mix(c,C3,.6*smoothstep(.5,1.,.5+.5*sin(u.y*1.3+t*.2)));
+  c*=.55+(PK-.55)*sh;
+  gl_FragColor=vec4(out3(c,.45+.55*smoothstep(0.,.5,s)),1.);}`},
+  liquid:{label:"Liquid",scale:1/6,grain:true,fs:`
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n(p);p=mat2(1.6,1.2,-1.2,1.6)*p;a*=.5;}return s/.97;}
+void main(){
+  /* a soft, warped noise liquid drawn small so the browser's upscale melts it; grain sits on top */
+  vec2 p=gl_FragCoord.xy/R.y*2.;float t=T*.3;
+  vec2 q=vec2(fbm(p+t*.1),fbm(p+vec2(5.2,1.3)-t*.08));
+  float f=fbm(p+.4*W*q);
+  vec3 c=mix(C1,C2,smoothstep(.3,.7,f));c=mix(c,C3,smoothstep(.5,.8,q.x));
+  c*=1.+(PK-1.)*smoothstep(.5,.9,f);
+  gl_FragColor=vec4(out3(c,smoothstep(.2,.6,f)),1.);}`}
+};
+function liqLoad(){
+  let set;try{set={...LIQ_DEFAULTS,...JSON.parse(localStorage.getItem(LIQ_KEY)||"{}")}}catch(e){return {...LIQ_DEFAULTS}}
+  if(!LIQ_STYLES[set.style])set.style=LIQ_DEFAULTS.style;  // a style this build no longer ships
+  return set;
+}
 function liqSave(){localStorage.setItem(LIQ_KEY,JSON.stringify(liq.set))}
 const liqLin=v=>{v/=255;return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4)};
 const liqLum=c=>.2126*liqLin(c[0])+.7152*liqLin(c[1])+.0722*liqLin(c[2]);
@@ -5993,7 +6049,9 @@ function liqCap(c){
   let cap=1;
   for(const ink of c.inks){
     const need=Math.min(4.5,liqContrast(ink,c.bg));
-    for(const col of [c.a,c.b,c.c]){
+    // every style brightens a colour by up to LIQ_PEAK, so test the colours at that peak
+    const lit=col=>col.map(v=>Math.min(255,v*LIQ_PEAK));
+    for(const col of [c.a,c.b,c.c].map(lit)){
       for(let i=1;i<=100&&i/100<=cap;i++){
         if(liqContrast(ink,liqMix(c.bg,col,i/100))<need-1e-6){cap=(i-1)/100;break}
       }
@@ -6006,25 +6064,30 @@ function liqInitGl(cv){
   if(!gl)throw new Error("this browser gives the page no WebGL context");
   const sh=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
     if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error("shader: "+gl.getShaderInfoLog(s));return s};
-  const pr=gl.createProgram();
-  gl.attachShader(pr,sh(gl.VERTEX_SHADER,LIQ_VS));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,LIQ_FS));
-  gl.linkProgram(pr);
-  if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw new Error("shader: "+gl.getProgramInfoLog(pr));
-  gl.useProgram(pr);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
-  const at=gl.getAttribLocation(pr,"p");gl.enableVertexAttribArray(at);gl.vertexAttribPointer(at,2,gl.FLOAT,false,0,0);
-  const u={};["R","T","W","K","B","C1","C2","C3"].forEach(k=>u[k]=gl.getUniformLocation(pr,k));
-  return {gl,u};
+  /* every style is built up front, so a shader this GPU rejects fails here, not on a later pick */
+  const vs=sh(gl.VERTEX_SHADER,LIQ_VS),p={};
+  for(const [key,style] of Object.entries(LIQ_STYLES)){
+    const pr=gl.createProgram();
+    gl.attachShader(pr,vs);gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,LIQ_HEAD+style.fs));
+    gl.linkProgram(pr);
+    if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw new Error(key+" shader: "+gl.getProgramInfoLog(pr));
+    const u={};["R","T","W","K","B","C1","C2","C3"].forEach(k=>u[k]=gl.getUniformLocation(pr,k));
+    p[key]={pr,u,at:gl.getAttribLocation(pr,"p")};
+  }
+  return {gl,p};
 }
 function liqStrength(){return Math.min(liq.set.intensity/100,liq.cap)}
 function liqSize(){
-  const scale=1/(3+9*liq.set.softness/100);               // 1/3 … 1/12 of the CSS size
+  // Softness 0 … 100 draws at 1.5x … 0.5x the style's own fraction of the CSS size (never above 1)
+  const scale=Math.min(1,LIQ_STYLES[liq.set.style].scale*(1.5-liq.set.softness/100));
   const w=Math.max(16,Math.round(innerWidth*scale)),h=Math.max(16,Math.round(innerHeight*scale));
   if(liq.cv.width!==w||liq.cv.height!==h){liq.cv.width=w;liq.cv.height=h}
 }
 function liqDraw(){
-  const {gl,u,cur}=liq,v=a=>a.map(x=>x/255);
+  const {gl,cur}=liq,{pr,u,at}=liq.p[liq.set.style],v=a=>a.map(x=>x/255);
+  gl.useProgram(pr);gl.enableVertexAttribArray(at);gl.vertexAttribPointer(at,2,gl.FLOAT,false,0,0);
   gl.viewport(0,0,liq.cv.width,liq.cv.height);
   gl.uniform2f(u.R,liq.cv.width,liq.cv.height);gl.uniform1f(u.T,liq.t);
   gl.uniform1f(u.W,.6+3.4*liq.set.circulation/100);gl.uniform1f(u.K,liqStrength());
@@ -6048,6 +6111,7 @@ function liqFrame(now){
 function liqSync(){
   const k=liq.gl&&!liq.lost?liqStrength():0;
   document.documentElement.classList.toggle("liquid",k>0);
+  document.documentElement.classList.toggle("liq-grain",k>0&&!!LIQ_STYLES[liq.set.style].grain);
   const run=k>0&&!liq.set.paused&&!REDUCE_MOTION.matches&&!document.hidden;
   if(run&&!liq.raf){liq.last=0;liq.raf=requestAnimationFrame(liqFrame)}
   if(!run&&liq.raf){cancelAnimationFrame(liq.raf);liq.raf=0}
@@ -6074,6 +6138,8 @@ function liqNote(){
       .filter(Boolean).join(" ");
 }
 function liqControls(){
+  const sty=$("#liq-style");sty.value=liq.set.style;
+  sty.onchange=()=>{liq.set.style=sty.value;liqSave();liqSync()};
   ["speed","circulation","intensity","softness"].forEach(k=>{
     const el=$("#liq-"+k),out=$("#liq-"+k+"-out"),fill=()=>el.style.setProperty("--fill",el.value+"%");
     el.value=liq.set[k];out.value=liq.set[k];fill();
@@ -6085,11 +6151,11 @@ function liqControls(){
 $("#liq-reset").onclick=()=>{liq.set={...LIQ_DEFAULTS};liqSave();liqControls();liqSync()};
 function liqInit(){
   liq.set=liqLoad();liq.cv=$("#liquid-bg");liqControls();
-  try{const g=liqInitGl(liq.cv);liq.gl=g.gl;liq.u=g.u}
+  try{const g=liqInitGl(liq.cv);liq.gl=g.gl;liq.p=g.p}
   catch(e){liq.err=e.message;console.warn("liquid background off: "+e.message);liqNote();return}
   liq.cv.addEventListener("webglcontextlost",e=>{e.preventDefault();liq.lost=true;liqSync()});
   liq.cv.addEventListener("webglcontextrestored",()=>{
-    try{const g=liqInitGl(liq.cv);liq.gl=g.gl;liq.u=g.u;liq.lost=false}
+    try{const g=liqInitGl(liq.cv);liq.gl=g.gl;liq.p=g.p;liq.lost=false}
     catch(e){liq.err=e.message;liq.gl=null;console.warn("liquid background off: "+e.message)}
     liqTheme()});
   REDUCE_MOTION.addEventListener("change",liqSync);
@@ -6745,11 +6811,14 @@ function feRow(e){
       <div class="pth">installed ${esc(e.installed||"—")} · pin ${esc(e.pin||"—")} · latest ${esc(r?(r.latest||"?"):"—")}${e.note?" · "+esc(e.note):""}</div>
       ${detail?`<div class="hint" style="margin:3px 0 0">${detail}</div>`:""}</div>
     <button class="btn fe-check" data-name="${esc(e.name)}" title="Latest on PyPI + a dry run of the upgrade. Installs nothing.">Check</button>
-    <button class="btn fe-update" data-name="${esc(e.name)}" title="Review the dry run, then queue the upgrade as a job">Update</button></div>`;
+    ${(state.fe.env||{}).update_allowed===false
+      ?`<button class="btn fe-update" disabled title="${esc(state.fe.env.note||"")}">Update</button>`
+      :`<button class="btn fe-update" data-name="${esc(e.name)}" title="Review the dry run, then queue the upgrade as a job">Update</button>`}</div>`;
 }
 function renderFe(){
   const env=state.fe.env||{};
-  $("#fe-env").textContent=(env.container?"container · ":env.venv?"venv · ":"system Python · ")+(env.python||"?")+" · "+(env.installer||"?");
+  $("#fe-env").textContent=(env.container?"container · ":env.venv?"venv · ":"system Python · ")+(env.python||"?")+" · "+(env.installer||"?")
+    +(env.update_allowed===false?" · Update is off in a container: bump the pin in requirements.txt and rebuild the image":"");
   $("#fe-list").innerHTML=state.fe.list.map(feRow).join("")||`<div class="empty">No fetch engines listed.</div>`;
   $$("#fe-list .fe-check").forEach(b=>b.onclick=()=>feCheck(b.dataset.name,b));
   $$("#fe-list .fe-update").forEach(b=>b.onclick=()=>feUpdate(b.dataset.name,b));

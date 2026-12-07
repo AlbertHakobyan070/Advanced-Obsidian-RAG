@@ -66,10 +66,37 @@ def test_get_shape(client, fake_versions, monkeypatch):
 def test_container_is_detected_and_carries_the_rebuild_note(monkeypatch):
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
     env = fe.environment()
-    assert env["container"] is True and "image is rebuilt" in env["note"]
+    assert env["container"] is True and env["update_allowed"] is False
+    assert "requirements.txt" in env["note"] and "rebuild the image" in env["note"]
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST")
     monkeypatch.setattr(fe.Path, "exists", lambda self: False)
-    assert fe.environment() == {**fe.environment(), "container": False, "note": None}
+    assert fe.environment() == {**fe.environment(), "container": False, "note": None,
+                                "update_allowed": True}
+
+
+def test_engine_update_is_refused_in_a_container(management_module, monkeypatch):
+    """In the image the app user cannot write site-packages or /ms-playwright, so
+    pip fell back to ~/.local: the new packages shadowed the image's pins, the new
+    Playwright driver could not start, and a container recreate threw it all away.
+    The job is refused at queue time instead, naming the way that lasts."""
+    m = management_module
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    with pytest.raises(ValueError, match="requirements.txt"):
+        m._build_argv("engine_update", {"name": "crawlee"})
+    monkeypatch.setattr(m, "_JOBS", {})
+    monkeypatch.setattr(m, "_ORDER", [])
+    r = m.jobs_create(m.JobIn(kind="engine_update", params={"name": "crawlee"}))
+    assert r.status_code == 400 and "container" in json.loads(r.body)["error"]
+    assert m._JOBS == {}
+
+
+def test_main_refuses_in_a_container_before_running_anything(monkeypatch):
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    ran = []
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(SystemExit, match="rebuild the image"):
+        fe.main(["crawl4ai"])
+    assert ran == []
 
 
 UV_OUT = """Resolved 40 packages in 812ms
@@ -213,3 +240,13 @@ def test_dry_run_parsing_strips_uvs_colour_codes(fake_versions):
            " \x1b[31m-\x1b[39m \x1b[1mscrapling\x1b[0m\x1b[2m==0.4.15\x1b[0m\n"
            " \x1b[32m+\x1b[39m \x1b[1mscrapling\x1b[0m\x1b[2m==0.5\x1b[0m")
     assert fe.parse_dry_run(out) == [{"package": "scrapling", "from": "0.4.15", "to": "0.5"}]
+
+
+def test_console_disables_update_when_the_server_says_it_is_off():
+    """The page greys Update out (the note as its tooltip) instead of queueing a job
+    the server would refuse."""
+    from pathlib import Path
+    html = (Path(fe.ROOT) / "webui" / "index.html").read_text(encoding="utf-8")
+    row = html[html.index("function feRow("):html.index("function renderFe(")]
+    assert "update_allowed===false" in row and "disabled" in row
+    assert "state.fe.env.note" in row

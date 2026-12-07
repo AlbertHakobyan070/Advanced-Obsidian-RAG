@@ -20,6 +20,21 @@ rather than inventing an answer.
     - **Read the live shape from `GET /stats`** — no copied total stays accurate
       as a corpus grows.
 
+## See it run
+
+<video controls preload="none" width="100%"
+       poster="assets/demo/noetrix-demo-poster.png"
+       src="https://github.com/AlbertHakobyan070/Advanced-Obsidian-RAG/releases/download/v0.35.1/noetrix-demo.mp4">
+  <a href="https://github.com/AlbertHakobyan070/Advanced-Obsidian-RAG/releases/download/v0.35.1/noetrix-demo.mp4">Download the demo (MP4)</a>
+</video>
+
+One topic end to end, recorded live from the console and the query API on a demo
+vault: web articles fetched as Markdown and as a printed PDF, previewed, read by
+OCR, ingested, then asked about. The answer is cited and the evidence opened.
+After that the question runs in the comparison tree, and one question the corpus
+cannot answer gets an honest "not in the corpus". Every answer, citation and
+count on screen is a real run.
+
 ## Why a purpose-built pipeline
 
 A general chatbot answers from the open web. It cannot tell you what *your*

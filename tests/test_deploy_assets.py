@@ -655,6 +655,22 @@ def test_dockerfiles_pin_their_base_and_drop_root(path):
     assert not re.match(r"^[A-Za-z_][\w-]*$", users[-1]), f"{path.name}: USER {users[-1]!r} is a name, not a uid"
 
 
+def test_the_app_image_installs_python_packages_with_a_pinned_uv():
+    """uv, not pip, installs the app image's packages, and uv itself is pinned so a
+    rebuild cannot pick up a different resolver."""
+    text = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in text.splitlines()]
+    runs = " ".join(ln for ln in lines if ln and not ln.startswith("#")).replace("\\ ", "")
+    runs = [r.strip() for r in re.split(r"\b(?=RUN |COPY |ENV |ARG |FROM |USER |WORKDIR )", runs)]
+    assert not [ln for ln in runs if re.search(r"(^|\s)pip install\b", ln)
+                and "uv pip install" not in ln and not re.search(r'"?uv==', ln)], \
+        "a plain pip install is left in the app Dockerfile"
+    assert any(re.search(r'pip install --no-cache-dir "?uv==\d+\.\d+\.\d+"?', ln) for ln in runs)
+    installs = [ln for ln in runs if "uv pip install" in ln]
+    assert len(installs) == 2 and all("--system" in ln for ln in installs)
+    assert any("torch==" in ln for ln in installs) and any("requirements.txt" in ln for ln in installs)
+
+
 def test_the_app_image_copies_a_list_not_the_whole_context():
     lines = (DOCKER / "Dockerfile").read_text(encoding="utf-8").splitlines()
     copies = [ln for ln in lines if ln.strip().upper().startswith("COPY ")]
