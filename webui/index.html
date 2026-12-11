@@ -284,6 +284,14 @@ tbody tr:hover td{background:var(--row-hover)}
 .pill.done{color:var(--green);border-color:var(--green)}
 .pill.failed,.pill.cancelled{color:var(--red);border-color:var(--red)}
 .pill.live{color:var(--blue);border-color:var(--blue)}
+/* document versioning: state badges, theme variables only */
+.pill.vs-unchanged{color:var(--green);border-color:var(--green)}
+.pill.vs-modified,.pill.vs-moved{color:var(--amber);border-color:var(--amber-dim)}
+.pill.vs-new{color:var(--blue);border-color:var(--blue)}
+.pill.vs-missing{color:var(--red);border-color:var(--red)}
+.pill.vs-unknown{color:var(--ink-dim)}
+#tab-vault .ver-keep,#d-rows .ver-keep{width:64px}
+#ver-msg.bad{color:var(--red)}
 .empty{color:var(--ink-faint);font-size:13px;padding:26px 10px;text-align:center;font-style:italic}
 
 /* spine-bar ledger (signature element) */
@@ -1324,6 +1332,28 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 .info-foot a{display:inline-flex;align-items:center;gap:5px;font-size:13px}
 .info-foot .if-bad{flex-basis:100%;margin:0;color:var(--red)}
 @media(prefers-reduced-motion:reduce){#liquid-bg{transition:none} .q-caret{animation:none}}
+/* knowledge maps: the escalation dialog (a wider .ui-dlg), the notice cards above the toasts, the
+   Graph tab's "Knowledge maps" list and its read-only inspector */
+.km-dlg{width:min(560px,calc(100vw - 32px))}
+.km-dlg .km-facts{font:12px var(--mono);color:var(--ink-dim);margin:8px 0 0}
+.km-dlg .km-err{margin:12px 0 0;color:var(--red);font-size:13px}
+.km-dlg .km-err:empty{display:none}
+.km-dlg .km-hit{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
+#km-cards{display:flex;flex-direction:column;gap:8px}
+.km-card{background:var(--panel-2);border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:var(--r);
+  padding:10px 14px;font-size:13px;width:360px;max-width:calc(100vw - 44px);animation:rise .2s ease}
+.km-card.ok{border-left-color:var(--green)}
+.km-card.bad{border-left-color:var(--red)}
+.km-card .km-t{font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.km-card.ok .km-t svg.i{color:var(--green)} .km-card.bad .km-t svg.i{color:var(--red)}
+.km-card .km-s{margin-top:4px;color:var(--ink-dim);font:12px var(--mono);overflow-wrap:anywhere}
+.km-card ol{margin:6px 0 0;padding-left:20px;color:var(--ink-dim);line-height:1.5}
+.km-card .row{margin-top:8px;gap:6px}
+#tab-graph .gx-km .gx-list{max-height:30vh}
+#tab-graph .gx-km:empty{display:none}
+#tab-graph .gx-ed .gx-read{font:12.5px/1.5 var(--body);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;
+  max-height:46vh;overflow:auto;padding:8px 10px;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r)}
+@media(prefers-reduced-motion:reduce){.km-card{animation:none}}
 /* ---- /design system ---- */
 /* iOS-like continuous corners: every rounded box is a squircle (Chromium 139+; other
    browsers draw the same radii as round arcs). Circles and capsules opt back to round. */
@@ -1469,6 +1499,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <div class="row" style="margin-top:8px">
         <select id="fx-format" title="Output format. md = markdown via markitdown (text lane). pdf = print of the fully rendered page via headless Chromium — LaTeX/tables/code preserved; ingests through the PDF lane with page numbers.">
           <option value="md">output: → .md (markdown)</option><option value="pdf">output: → .pdf (printed page)</option></select>
+        <span id="fx-fmt-note" class="hint" style="margin:0" role="status"></span>
         <select id="fx-backend" title="Fetch backend for the .md path. auto = best installed (crawl4ai → scrapling → requests); requests always works; crawlee runs only when picked. The .pdf path always renders in Chromium.">
           <option value="auto">backend: auto</option><option value="requests">backend: requests</option><option value="crawl4ai">backend: crawl4ai</option><option value="scrapling">backend: scrapling</option><option value="crawlee">backend: crawlee</option></select>
         <button class="btn primary" id="fx-fetch">Fetch</button>
@@ -1520,6 +1551,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <option value="rebuild_bm25">rebuild_bm25</option>
       <option value="route_pointers">route-pointers</option>
       <option value="recalibrate">recalibrate_courses</option>
+      <option value="map">map (knowledge map)</option>
     </select>
     <div class="hint" id="job-kind-hint" style="margin:6px 0 0"></div>
 
@@ -1581,6 +1613,21 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div id="jf-recalibrate" class="jform" style="display:none">
       <label class="chk" style="margin-top:10px"><input type="checkbox" id="p-recal-dry" checked>dry run (report only)</label>
       <div class="note">Wet run updates Chroma metadata in place — queue a BM25 rebuild after (the sparse pickle carries its own metadata copy).</div>
+    </div>
+
+    <div id="jf-map" class="jform" style="display:none">
+      <div class="grid g2">
+        <div style="grid-column:1/-1"><label class="f" for="p-map-pdf">PDF</label><input id="p-map-pdf" style="width:100%" placeholder="Books/Some Book.pdf (inside the vault, or a full path)" title="The PDF to map: a path inside the vault, or a full path to a file inside the vault"></div>
+        <div><label class="f" for="p-map-pages">Pages</label><input id="p-map-pages" placeholder="e.g. 1-55" title="A page range, first-last. Give pages or a chapter, not both."></div>
+        <div><label class="f" for="p-map-chapter">Chapter</label><input id="p-map-chapter" placeholder="a title from the PDF's outline" title="A chapter title as the PDF's outline names it. Give pages or a chapter, not both."></div>
+        <div><label class="f" for="p-map-title">Title</label><input id="p-map-title" placeholder="optional: the book's title"></div>
+        <div><label class="f" for="p-map-template">Template</label>
+          <select id="p-map-template"><option value="">auto</option><option>concept</option><option>comparison</option><option>procedure</option><option>outline</option></select></div>
+        <div style="align-self:end" class="row">
+          <label class="chk"><input type="checkbox" id="p-map-dry">dry run (plan only)</label>
+        </div>
+      </div>
+      <div class="note">The map is built outside the vault and shows up in the Graph tab under <b>Knowledge maps</b>. Nothing is added to the index.</div>
     </div>
 
     <div class="row" style="margin-top:14px">
@@ -1718,6 +1765,58 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <div id="v-results" style="font-size:12.5px;line-height:2;max-height:260px;overflow:auto;margin-top:8px"></div>
     </div>
   </div>
+  <!-- Document versioning (manage_api /api/versions/*): off by default, turned on with versioning.enabled -->
+  <div class="panel" id="ver-panel" style="margin-top:16px">
+    <div class="panel-head"><div><span class="kicker">Document versioning</span><h2>Changes since indexing</h2></div></div>
+    <div id="ver-msg" class="hint" role="status" aria-live="polite"></div>
+    <p class="hint" id="ver-off" hidden>Versioning is off — turn on <span class="mono">versioning.enabled</span> in Settings.</p>
+    <div id="ver-on" hidden>
+      <div id="ver-counts" class="hint" style="margin:0 0 10px"></div>
+      <div class="row">
+        <label class="f" for="ver-scope" style="margin:0">Scan</label>
+        <select id="ver-scope"><option value="all">whole vault</option><option value="monitored">monitored scopes</option><option value="folder">this folder</option></select>
+        <label class="chk"><input type="checkbox" id="ver-indexed-only">indexed only</label>
+        <input id="ver-label" placeholder="label (optional)" aria-label="Scan label" style="width:150px">
+        <button class="btn primary" id="ver-scan">Scan now</button>
+        <span style="flex:1"></span>
+        <label class="f" for="ver-keep-default" style="margin:0">Default history depth</label>
+        <input type="number" min="0" step="1" id="ver-keep-default" style="width:70px" title="Previous versions kept per document (0 = none). Writes versioning.keep_history.">
+        <button class="btn" id="ver-keep-save">Save</button>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label class="f" for="ver-state" style="margin:0">Show</label>
+        <select id="ver-state"><option value="changed">all changed</option><option>modified</option><option>new</option><option>missing</option><option>moved</option><option>unknown</option><option>unchanged</option></select>
+        <label class="chk"><input type="checkbox" id="ver-pathonly">only this folder</label>
+        <button class="btn" id="ver-refresh">Refresh</button>
+        <span class="hint" id="ver-count" style="margin:0"></span>
+      </div>
+      <div class="tscroll scrollbox" style="--sb-h:42vh;margin-top:10px">
+      <table>
+        <thead><tr><th style="width:26px"><input type="checkbox" id="ver-all" aria-label="Select all rows shown"></th><th>File</th><th>State</th><th>Modified (indexed → now)</th><th>Size (indexed → now)</th><th>Basis</th><th>Lane</th><th style="text-align:right">Chunks</th><th>History</th><th>Keep</th></tr></thead>
+        <tbody id="ver-rows"><tr><td colspan="10" class="empty">Nothing loaded yet.</td></tr></tbody>
+      </table>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="ver-plan" disabled>Plan selected</button>
+        <button class="btn primary" id="ver-update" disabled>Update selected</button>
+        <button class="btn primary" id="ver-update-all">Update all modified</button>
+        <label class="chk" title="Without this an unknown file is refused: nothing proves which bytes were indexed."><input type="checkbox" id="ver-allow-unknown">allow unknown</label>
+        <span style="flex:1"></span>
+        <button class="btn" id="ver-adopt" disabled>Adopt selected (verify)</button>
+        <button class="btn" id="ver-adopt-all">Adopt all unknown</button>
+      </div>
+      <div id="ver-plan-out" style="margin-top:12px"></div>
+      <div class="panel-head" style="margin-top:20px"><div><span class="kicker">Snapshots</span><h2>Compare two scans</h2></div></div>
+      <div class="row">
+        <label class="f" for="ver-cmp-a" style="margin:0">A</label><select id="ver-cmp-a"></select>
+        <label class="f" for="ver-cmp-b" style="margin:0">B</label><select id="ver-cmp-b"></select>
+        <button class="btn" id="ver-cmp">Compare</button>
+      </div>
+      <div id="ver-cmp-out" style="margin-top:10px"></div>
+      <div class="panel-head" style="margin-top:20px"><div><span class="kicker">Per document</span><h2>History</h2></div></div>
+      <div id="ver-hist"><p class="hint">Pick a document's History button above or on the Documents tab.</p></div>
+    </div>
+  </div>
 </section>
 
 <!-- ============================= OCR STUDIO ============================= -->
@@ -1820,6 +1919,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <div class="panel-head"><div><span class="kicker">Vault canvases</span><h2>Canvases</h2></div></div>
       <p class="hint">Every <span class="mono">.canvas</span> in the vault. Edits stay in this tab until you press Save.</p>
       <div class="row"><input id="gx-filter" placeholder="filter…" style="flex:1;min-width:0" aria-label="Filter canvases"><button class="btn" id="gx-rescan" title="Walk the vault again" aria-label="Rescan the vault for canvases"><svg class="i" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button></div>
+      <div class="gx-km" id="gx-km"></div>
       <div class="gx-list" id="gx-list"><div class="skel"></div></div>
       <details id="gx-emb" class="gx-emb">
         <summary><span class="gx-caret" aria-hidden="true">▸</span><span><b>Graph embedder</b><small>which model seeds graph mode's search</small></span></summary>
@@ -2089,6 +2189,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <button type="button" role="tab" data-sgroup="embedding">Embedding</button>
     <button type="button" role="tab" data-sgroup="ocr">OCR &amp; PDFs</button>
     <button type="button" role="tab" data-sgroup="paths">Paths &amp; console</button>
+    <button type="button" role="tab" data-sgroup="versioning">Versioning</button>
     <button type="button" role="tab" data-sgroup="fetch">Fetch engines</button>
     <button type="button" role="tab" data-sgroup="experimental">Experimental</button>
   </nav>
@@ -2192,6 +2293,11 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div id="set-ocr"></div>
     <div id="ocr-fields" class="grid g2" style="margin-top:12px"></div>
   </div>
+  <div class="panel" data-sgroup="versioning">
+    <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Versioning</h2></div></div>
+    <p class="hint">Detect which indexed documents changed since indexing and update them at chunk level, keeping their previous versions. Off by default. Scanning and updating live in the Vault tab.</p>
+    <div id="ver-fields" class="grid g2" style="margin-top:12px"></div>
+  </div>
   <div class="panel" data-sgroup="paths">
     <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Paths &amp; console</h2></div><p class="hint">persisted to <span class="mono" id="set-cfgpath">config.yaml</span></p></div>
     <p class="hint">Saved values are written into config.yaml in place (comments preserved). <b>Nothing hot-applies</b> — the save response tells you which services to restart. Point these at a different vault / index pair to run this console against another RAG.</p>
@@ -2199,7 +2305,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div id="set-fields" class="grid g2" style="margin-top:10px"><div class="skel"></div></div>
   </div>
   <!-- one Save for every server-side group: it writes the edits made in any of them -->
-  <div class="set-savebar" data-sgroups="providers retrieval embedding ocr paths">
+  <div class="set-savebar" data-sgroups="providers retrieval embedding ocr paths versioning">
     <button class="btn primary" id="set-save">Save changes</button>
     <button class="btn" id="set-reload" title="Discard edits and re-read current values">Reload</button>
     <span id="set-msg" class="hint" style="margin:0"></span>
@@ -3020,6 +3126,7 @@ $("#nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)
   if(b.dataset.tab==="eval")evOpen();
   if(b.dataset.tab==="jobs"){loadJobs();state.timers.tab=setInterval(loadJobs,2000)}
   if(b.dataset.tab==="vault"&&!state.vaultLoaded){state.vaultLoaded=true;loadVaultRoot()}
+  if(b.dataset.tab==="vault")verOpen();
   if(b.dataset.tab==="info")dgLoad();
   if(b.dataset.tab==="ocr")osOpen();
   if(b.dataset.tab==="graph")gxOpen();
@@ -3186,6 +3293,7 @@ async function loadInbox(){
       // →md conversion is for pdf + office/web docs (docx/pptx/xlsx/html); code
       // and notebooks have their own lanes and gain nothing from markitdown.
       const conv=(k==="pdf"||k==="other")?`<button class="btn icon ibx-conv" data-name="${esc(f.name)}" title="Convert to markdown via markitdown into _converted (optional OCR pages from the Fetch & convert panel)">→md</button>`:"";
+      const kmap=k==="pdf"?`<button class="btn ibx-map" data-name="${esc(f.name)}" title="Build a knowledge map of this PDF (shown in the Graph tab)">map</button>`:"";
       // ⚙ row fields per kind: domain+tags for all routable; chunking for pdf/md;
       // OCR+pages for pdf; destination for all. Laid out on a self-wrapping grid.
       const meta=routable?`
@@ -3210,7 +3318,7 @@ async function loadInbox(){
         </td></tr>`:"";
       return `<tr><td>${esc(f.name)}${hasCfg?` <span class="pill" style="font-size:10px" title="has its own settings">${icon("settings","has its own settings")}</span>`:""}</td>
         <td style="text-align:right" class="mono">${gb(f.bytes)}</td>
-        <td>${sel}</td><td style="text-align:right;white-space:nowrap">${cog}${eye}${scan}${conv}
+        <td>${sel}</td><td style="text-align:right;white-space:nowrap">${cog}${eye}${scan}${conv}${kmap}
         <button class="btn icon ibx-del" data-name="${esc(f.name)}" title="Remove this file from the inbox (disk only — the index is untouched)" aria-label="${esc("Remove "+f.name+" from the inbox")}">${icon("x")}</button></td></tr>${cfgRow}`;
     }).join(""):`<tr><td class="empty">Inbox is empty.</td></tr>`;
     $$(".ibx-route").forEach(s=>s.onchange=()=>{state.route[s.dataset.name]=s.value;renderPlan()});
@@ -3242,6 +3350,7 @@ async function loadInbox(){
         body:JSON.stringify({files:[b.dataset.name],ocr_pages:ocr})});
         toast(`Convert job ${r.job.id} queued — output appears in _converted`);}
       catch(e){toast(e.message,1)}});
+    $$(".ibx-map").forEach(b=>b.onclick=()=>kmDialog(b.dataset.name,"inbox"));
     renderPlan();
   }catch(e){/* settings tab may load before config; quiet */}
 }
@@ -3408,11 +3517,30 @@ $("#fx-format").onchange();
 $("#fx-fetch").onclick=async()=>{
   const urls=$("#fx-urls").value.split("\n").map(u=>u.trim()).filter(Boolean);
   if(!urls.length){toast("Paste at least one http(s) link first.",1);return}
+  let id;
   try{const r=await api("/api/import/fetch",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({urls,backend:$("#fx-backend").value,format:$("#fx-format").value})});
-    toast(`Fetch job ${r.job.id} queued — watch Jobs; outputs land in _converted`);}
-  catch(e){toast(e.message,1)}
+    id=r.job.id;toast(`Fetch job ${id} queued — outputs land in _converted`);}
+  catch(e){toast(e.message,1);return}
+  /* follow the job, then refresh the list below and say how it ended */
+  try{
+    let j;
+    do{await new Promise(res=>setTimeout(res,2000));j=await api("/api/jobs/"+encodeURIComponent(id))}
+    while(j.status==="queued"||j.status==="running");
+    loadConverted();
+    if(j.status==="done")toast("Fetched — it's in the list below");
+    else toast(`Fetch ${j.status}: ${await jobLastLine(id)}`,1);
+  }catch(e){toast(`Fetch job ${id}: its status could not be read (${e.message})`,1)}
 };
+/* A list of links that are all PDFs fetches best as .pdf: the file is kept as it is, so it can be mapped */
+const isPdfUrl=u=>/\.pdf$/i.test(String(u).trim().replace(/\?.*$/,""));   // the test web_import.fetch_urls makes
+const allPdfUrls=text=>{const l=String(text).split("\n").map(u=>u.trim()).filter(Boolean);return l.length>0&&l.every(isPdfUrl)};
+$("#fx-urls").addEventListener("input",()=>{
+  if($("#fx-format").value!=="md"||!allPdfUrls($("#fx-urls").value))return;
+  $("#fx-format").value="pdf";$("#fx-format").onchange();
+  $("#fx-fmt-note").textContent="PDF links are kept as PDF so they can be mapped";
+});
+$("#fx-format").addEventListener("change",()=>{if($("#fx-format").value==="md")$("#fx-fmt-note").textContent=""});
 async function loadConverted(){
   try{const r=await api("/api/import/converted");
     $("#fx-converted").innerHTML=r.files.length?r.files.map(f=>
@@ -3422,6 +3550,7 @@ async function loadConverted(){
        <button class="btn icon fx-view" data-name="${esc(f.name)}" title="Preview (PDFs show page numbers for OCR / --pages picking)" aria-label="${esc("Preview "+f.name)}">${icon("eye")}</button>
        ${(f.ext||"")===".pdf"?`<button class="btn icon fx-scan" data-name="${esc(f.name)}" title="Which pages need OCR? Reports the textless page ranges so you don't scroll the book yourself" aria-label="${esc("Which pages of "+f.name+" need OCR")}">${icon("scan-search")}</button>`:""}
        <button class="btn icon fx-dl" data-name="${esc(f.name)}" title="Download the raw file — keep it without ingesting" aria-label="${esc("Download "+f.name)}">${icon("download")}</button>
+       ${(f.ext||"")===".pdf"?`<button class="btn fx-map" data-name="${esc(f.name)}" title="Build a knowledge map of this PDF (shown in the Graph tab)">map</button>`:""}
        <button class="btn fx-promote" data-name="${esc(f.name)}" title="Move into the inbox uploads list for ingestion">promote</button>
        <button class="btn icon fx-del" data-name="${esc(f.name)}" title="Delete this staged conversion" aria-label="${esc("Delete "+f.name)}">${icon("x")}</button></td></tr>`).join("")
       :`<tr><td class="empty">Nothing staged.</td></tr>`;
@@ -3436,6 +3565,7 @@ async function loadConverted(){
       document.body.appendChild(a);a.click();a.remove();
       if(href!==u)setTimeout(()=>URL.revokeObjectURL(href),2000);});
     $$(".fx-scan").forEach(b=>b.onclick=()=>ocrScan(b.dataset.name,"converted"));
+    $$(".fx-map").forEach(b=>b.onclick=()=>kmDialog(b.dataset.name,"converted"));
     $$(".fx-promote").forEach(b=>b.onclick=async()=>{
       try{const r=await api("/api/import/promote",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({names:[b.dataset.name]})});
@@ -3448,6 +3578,214 @@ async function loadConverted(){
         body:JSON.stringify({names:[b.dataset.name],folder:"converted"})});toast("Deleted "+b.dataset.name);loadConverted()}
       catch(e){toast(e.message,1)}});
   }catch(e){/* quiet before config */}
+}
+
+/* ---------- knowledge maps: the "map" dialog and the tracker ----------
+   /api/km/inspect|escalate (manage_api). The "map" button on a fetched or inbox PDF opens kmDialog;
+   Start queues the jobs (read + index + map, or the map alone) and kmTrack follows them from every
+   tab. The followed list lives in localStorage (KM_KEY), so a reload keeps following it; one 3 s poll
+   runs while any is unfinished. Dismissing a card removes its entry for good. */
+const KM_KEY="noetrix.km.escalations";
+const KM_STEP={ingest_pdfs:"Indexing the document",index_append:"Indexing the document",map:"Building the map"};
+/* the map job's progress line "[7/13] extract u07" reads "Step: extract 7/13"; a bare counter "Step 7/13" */
+function kmStepText(p){
+  if(!p)return "";
+  const m=/\[(\d+)\/(\d+)\]\s+([A-Za-z][\w-]*)/.exec(p.line||"");
+  return m?`Step: ${m[3]} ${m[1]}/${m[2]}`:`Step ${p.done}/${p.total}`;
+}
+/* the last FAILED:/ERROR: line of a log, else its last non-empty line */
+function lastMeaningfulLine(text){
+  const l=String(text||"").split("\n").map(s=>s.trim()).filter(Boolean);
+  return [...l].reverse().find(s=>/^(FAILED|ERROR):/.test(s))||l[l.length-1]||"";
+}
+async function jobLastLine(id){
+  try{const r=await api(`/api/jobs/${encodeURIComponent(id)}/log?tail=200`);return lastMeaningfulLine(r.data)||"(its log is empty)"}
+  catch(e){return `(its log could not be read: ${e.message})`}
+}
+const kmDur=s=>s<60?`${s}s`:`${Math.floor(s/60)}m ${String(s%60).padStart(2,"0")}s`;
+/* Open a job's log in the Jobs tab, as clicking its row there does */
+function kmShowJob(id){
+  navTo("jobs");
+  state.job=id;state.jobOffset=0;$("#j-log").textContent="";$("#j-title").textContent="Log — "+id;
+  clearInterval(state.timers.log);tailLog();state.timers.log=setInterval(tailLog,1000);loadJobs();
+}
+let kmDlgN=0;
+async function kmDialog(name,where){
+  const d=document.createElement("dialog"),id="km-dlg-"+(++kmDlgN);
+  d.className="ui-dlg km-dlg";d.setAttribute("aria-labelledby",id+"-t");
+  d.innerHTML=`<span class="kicker">Knowledge map</span><h2 id="${id}-t"></h2>
+    <div class="km-body"><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
+  d.querySelector("h2").textContent=name;
+  const body=d.querySelector(".km-body");
+  const close=`<button type="button" class="btn" data-km="close">Close</button>`;
+  d.addEventListener("keydown",e=>e.stopPropagation());       // the page's shortcuts never act behind it
+  d.addEventListener("close",()=>d.remove());
+  let start=null,err=null;                                       // set once the inspect answer allows a start
+  d.addEventListener("click",async e=>{
+    const t=e.target.closest("[data-km],[data-km-open],[data-km-job]");if(!t||t.disabled)return;
+    if(t.dataset.kmOpen){d.close();kmOpenMap(t.dataset.kmOpen);return}
+    if(t.dataset.kmJob){d.close();kmShowJob(t.dataset.kmJob);return}
+    if(t.dataset.km==="close")d.close();
+    else if(t.dataset.km==="start"&&start)start(false);
+    else if(t.dataset.km==="rebuild"&&start){
+      if(await uiConfirm(`Build the map of ${err.dataset.label||name} again?\n\nThe current map is removed now, then built again (about as long as the first time).`,
+        {title:"Rebuild the map",okLabel:"Rebuild",danger:true}))start(true)}
+  });
+  d.addEventListener("keydown",e=>{if(start&&e.key==="Enter"&&e.target.matches("input:not([type=checkbox])")){e.preventDefault();start(false)}});
+  document.body.append(d);d.showModal();
+  let r;
+  try{r=await api("/api/km/inspect?"+new URLSearchParams({name,where}))}
+  catch(e){if(d.open)body.innerHTML=`<div class="km-err" role="alert">This file could not be read: ${esc(e.message)}</div><div class="ui-dlg-acts">${close}</div>`;return}
+  if(!d.open)return;                                            // closed while the answer was on its way
+  const note=`<p class="ui-dlg-msg">${esc(r.source_note)}</p>`;
+  const mapped=(r.mapped||[]).length?`<div class="note"><b>Already mapped:</b>${r.mapped.map(m=>`<div class="km-hit"><span>${esc(m.label)}</span>
+      <button type="button" class="btn mini" data-km-open="${esc(m.path)}">Open in Graph tab</button></div>`).join("")}</div>`:"";
+  if(!r.source){body.innerHTML=`${note}<div class="ui-dlg-acts">${close}</div>`;return}
+  if(r.busy){
+    body.innerHTML=`${note}<div class="note">A map is already being built for this document (job ${esc(r.busy.job_id)}, ${esc(r.busy.status)}).</div>
+      <div class="ui-dlg-acts"><button type="button" class="btn" data-km-job="${esc(r.busy.job_id)}">Open Jobs tab</button>${close}</div>`;
+    return}
+  const idx=r.can_index?{on:true,dis:false,why:""}
+    :r.indexed?{on:true,dis:true,why:"Already in the index."}
+    :{on:false,dis:true,why:"Not available: only a PDF that is in the vault can be added to the index."};
+  body.innerHTML=`${note}<p class="km-facts">${fmt(r.pages)} pages · ${gb(r.bytes)}</p>${mapped}
+    <div class="grid g2" style="gap:10px">
+      <div><label class="f" for="${id}-pages">Pages</label><input id="${id}-pages" style="width:100%" value="1-${esc(r.pages)}" autocomplete="off" spellcheck="false"></div>
+      <div><label class="f" for="${id}-title">Title</label><input id="${id}-title" style="width:100%" value="${esc(r.title)}" autocomplete="off"></div>
+    </div>
+    <label class="chk" style="margin-top:12px"><input type="checkbox" id="${id}-index"${idx.on?" checked":""}${idx.dis?" disabled":""}>Also add it to the index so the Query tab can answer from it</label>
+    ${idx.why?`<p class="hint" style="margin:4px 0 0">${esc(idx.why)}</p>`:""}
+    <p class="hint" style="margin:10px 0 0">Takes about 2–4 minutes for ~50 pages; you'll get a notification here.</p>
+    <div class="km-err" role="alert"></div>
+    <div class="ui-dlg-acts"><button type="button" class="btn" data-km="close">Cancel</button><button type="button" class="btn primary" data-km="start">Start</button></div>`;
+  err=body.querySelector(".km-err");const go=body.querySelector('[data-km="start"]');
+  d.querySelector(`#${id}-pages`).focus();
+  start=async replace=>{
+    if(go.disabled)return;
+    const pages=d.querySelector(`#${id}-pages`).value.trim(),m=/^(\d+)-(\d+)$/.exec(pages);
+    if(!m||+m[1]<1||+m[1]>+m[2]||+m[2]>r.pages){err.textContent=`Pages must look like 1-${r.pages}: a first and a last page within 1–${r.pages}.`;return}
+    err.textContent="";go.disabled=true;go.textContent="Starting…";
+    try{
+      const res=await api("/api/km/escalate",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({name,where,pages,title:d.querySelector(`#${id}-title`).value.trim()||undefined,
+          index:!idx.dis&&d.querySelector(`#${id}-index`).checked,replace:replace||undefined})});
+      d.close();kmTrack(res);toast(`Building the knowledge map — ${res.label}`);
+    }catch(e){
+      if(!d.open){toast(`The knowledge map of ${name} was not started: ${e.message}`,1);return}   // closed while it was sent
+      go.disabled=false;go.textContent="Start";
+      const b=e.body||{};
+      if(e.status===409&&b.already_mapped){
+        err.innerHTML=`${esc(e.message)}<div class="row" style="margin-top:8px"><button type="button" class="btn mini" data-km-open="${esc(b.already_mapped.path)}">Open in Graph tab</button>
+          <button type="button" class="btn mini danger" data-km="rebuild">Rebuild</button></div>`;
+        err.dataset.label=b.already_mapped.label||"";
+      }else if(e.status===409&&b.busy){
+        err.innerHTML=`${esc(e.message)} <button type="button" class="btn mini" data-km-job="${esc(b.busy.job_id)}">Open Jobs tab</button>`;
+      }else err.textContent=e.message;
+    }
+  };
+}
+
+/* -- the tracker: one card per followed map, stacked above the toasts -- */
+function kmList(){
+  let v;try{v=JSON.parse(localStorage.getItem(KM_KEY)||"[]")}catch(e){v=[]}   // unreadable = nothing followed
+  return Array.isArray(v)?v:[];
+}
+const kmSave=list=>localStorage.setItem(KM_KEY,JSON.stringify(list));
+/* patch one entry, read fresh: another tab or a dismiss may have changed the list meanwhile */
+function kmSet(mapJob,patch){kmSave(kmList().map(x=>x.map_job===mapJob?{...x,...patch}:x))}
+const kmLive={};                     // map_job -> {text, job}: the running card's current step, not persisted
+function kmTrack(r){
+  const list=kmList().filter(x=>x.map_job!==r.map_job.id);
+  list.push({map_job:r.map_job.id,jobs:r.jobs.map(j=>j.id),title:r.title,label:r.label,folder:r.folder,pages:r.pages,
+    source_rel:(r.source||{}).rel||"",started:Date.now(),state:"running",view:r.view||[],
+    indexed:r.jobs.some(j=>j.kind==="index_append"),rag:"",err:"",bad_job:""});
+  kmSave(list);kmRender();kmPoll();
+}
+function kmCards(){
+  let c=$("#km-cards");if(c)return c;
+  c=document.createElement("div");c.id="km-cards";c.setAttribute("role","status");c.setAttribute("aria-live","polite");
+  $("#toast").prepend(c);                              // the toasts stack under the cards, never on top of them
+  c.addEventListener("click",e=>{
+    const b=e.target.closest("[data-kmc]");if(!b)return;
+    const id=b.closest("[data-km-card]").dataset.kmCard,x=kmList().find(y=>y.map_job===id);
+    if(b.dataset.kmc==="dismiss"){kmSave(kmList().filter(y=>y.map_job!==id));kmRender();kmPoll();return}
+    if(!x)return;
+    if(b.dataset.kmc==="open"){            // the card's job is done once its map is on screen
+      kmOpenMap(x.folder);kmSave(kmList().filter(y=>y.map_job!==id));kmRender();kmPoll()}
+    else if(b.dataset.kmc==="jobs")kmShowJob(x.bad_job||x.map_job);
+    else if(b.dataset.kmc==="details")kmShowJob((kmLive[id]||{}).job||x.map_job);
+  });
+  return c;
+}
+function kmCardHtml(x){
+  const id=esc(x.map_job),label=esc(x.label||x.title||"");
+  if(x.state==="running")return `<div class="km-card" data-km-card="${id}"><div class="km-t">${GX_REEL}Building knowledge map — ${label}</div>
+    <div class="km-s" aria-live="off"><span class="km-step">${esc((kmLive[x.map_job]||{}).text||"Starting…")}</span> · <span class="km-time">${kmDur(Math.round((Date.now()-x.started)/1000))}</span></div>
+    <div class="row"><button type="button" class="btn mini" data-kmc="details">Details</button></div></div>`;
+  if(x.state==="failed")return `<div class="km-card bad" data-km-card="${id}"><div class="km-t">${icon("circle-x")} Knowledge map failed — ${label}</div>
+    <div class="km-s">${esc(x.err)}</div>
+    <div class="row"><button type="button" class="btn mini" data-kmc="jobs">Open Jobs tab</button><button type="button" class="btn mini" data-kmc="dismiss">Dismiss</button></div></div>`;
+  const wait=x.indexed&&x.rag!=="ready";              // the Query step waits until :8051 has reloaded
+  const steps=(x.view||[]).map(s=>String(s).replace(/^\s*\d+[.)]\s*/,"")).filter(s=>!wait||!/query tab/i.test(s));
+  return `<div class="km-card ok" data-km-card="${id}"><div class="km-t">${icon("circle-check")} Knowledge map ready — ${label}</div>
+    ${steps.length?`<ol>${steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol>`:""}
+    ${wait?`<div class="km-s">${x.rag==="failed"?`Query tab: the search service did not come back (${esc(x.rag_err||"no reason given")}). Settings has its restart button and log.`:"Query tab: reloading the search index…"}</div>`:""}
+    <div class="row"><button type="button" class="btn mini primary" data-kmc="open">Open in Graph tab</button><button type="button" class="btn mini" data-kmc="dismiss">Dismiss</button></div></div>`;
+}
+function kmRender(){kmCards().innerHTML=kmList().map(kmCardHtml).join("")}
+/* the running card's step and clock, in place: a rebuilt card would steal focus and re-announce */
+function kmProgress(x,text,job){
+  kmLive[x.map_job]={text,job};
+  const c=document.querySelector(`#km-cards [data-km-card="${CSS.escape(x.map_job)}"]`);if(!c)return;
+  const s=c.querySelector(".km-step"),t=c.querySelector(".km-time");
+  if(s)s.textContent=text;if(t)t.textContent=kmDur(Math.round((Date.now()-x.started)/1000));
+}
+const KM_RAG_DEADLINE=600000;        // as long as the header's restart waits for :8051
+let kmTimer=0,kmBusy=false;
+const kmPending=x=>x.state==="running"||(x.state==="done"&&x.indexed&&!x.rag);
+function kmPoll(){
+  const need=kmList().some(kmPending);
+  if(need&&!kmTimer){kmTimer=setInterval(kmTick,3000);kmTick()}
+  else if(!need&&kmTimer){clearInterval(kmTimer);kmTimer=0}
+}
+async function kmTick(){
+  if(kmBusy)return;kmBusy=true;
+  try{for(const x of kmList()){
+    if(x.state==="running")await kmCheck(x);
+    else if(kmPending(x))await kmCheckRag(x);
+  }}finally{kmBusy=false;kmPoll()}
+}
+async function kmCheck(x){
+  let jobs;
+  try{jobs=await Promise.all(x.jobs.map(id=>api("/api/jobs/"+encodeURIComponent(id))))}
+  catch(e){
+    if(e.status===404){
+      kmSet(x.map_job,{state:"failed",err:`The console no longer knows one of its jobs (${e.message}); it may have been restarted.`});
+      toast(`Knowledge map failed — ${x.label}`,1);kmRender();return}
+    kmProgress(x,`The job status could not be read: ${e.message}`);return}
+  const bad=jobs.find(j=>["failed","cancelled","interrupted"].includes(j.status))||jobs.find(j=>j.status==="skipped");
+  if(bad){
+    const line=await jobLastLine(bad.id);
+    kmSet(x.map_job,{state:"failed",bad_job:bad.id,err:`${KM_STEP[bad.kind]||bad.kind}: ${bad.status}. ${line}`});
+    toast(`Knowledge map failed — ${x.label}`,1);kmRender();return}
+  if(jobs.every(j=>j.status==="done")){
+    kmSet(x.map_job,{state:"done",done_at:Date.now()});
+    toast(`Knowledge map ready — ${x.label}`);kmRender();
+    if(state.gx.maps)gxKmLoad();                       // the Graph tab's list, when it has been shown
+    return}
+  const cur=jobs.find(j=>j.status==="running")||jobs.find(j=>j.status==="queued");
+  if(!cur)return;
+  kmProgress(x,cur.status==="queued"?`Waiting in the job queue${cur.queue_position?` (position ${cur.queue_position})`:""}…`
+    :cur.kind==="map"?(kmStepText(cur.progress)||"Building the map…"):`${KM_STEP[cur.kind]||cur.kind}…`,cur.id);
+}
+/* the probe watchRagReady uses; no answer is expected while :8051 restarts, so only the deadline ends the wait */
+async function kmCheckRag(x){
+  let h=null;
+  try{h=await authFetch(state.ragApi+"/health").then(r=>r.json())}catch(e){}
+  if(h&&h.ready){kmSet(x.map_job,{rag:"ready"});kmRender();afterRagRestart()}   // as the header's restart does
+  else if(h&&h.state==="failed"){kmSet(x.map_job,{rag:"failed",rag_err:h.error||""});kmRender()}
+  else if(Date.now()-(x.done_at||x.started)>KM_RAG_DEADLINE){
+    kmSet(x.map_job,{rag:"failed",rag_err:`${state.ragApi} did not answer for ${KM_RAG_DEADLINE/60000} minutes`});kmRender()}
 }
 
 /* ---------- ingest: quick actions + custom job ---------- */
@@ -3473,6 +3811,7 @@ const JOB_KIND_HINTS={
   rebuild_bm25:"Re-derive the sparse BM25 index from ALL chunk JSONLs (no embedding model involved). The fix for an ✗ drifted Index-health card.",
   route_pointers:"Build the map→source pointers that route mode uses (no store write). :8051 loads them at startup: restart it afterwards (automatic when auto restart is on).",
   recalibrate:"Re-run path-based course detection over existing metadata (no re-embed). Dry-run reports; wet run updates ChromaDB and needs a BM25 rebuild after.",
+  map:"Build a knowledge map of one PDF's page range or chapter: a graph of its ideas, each backed by quotes and page numbers. It is kept outside the vault and opens read-only in the Graph tab under Knowledge maps; nothing is indexed. Dry run plans the work without building the map.",
 };
 $("#job-kind").onchange=()=>{const k=$("#job-kind").value;
   $$(".jform").forEach(f=>f.style.display="none");
@@ -3498,6 +3837,14 @@ $("#btn-queue").onclick=async()=>{
     force_tags:$("#p-canvas-tags").value.trim()||undefined};
   if(k==="index_append")params={file:$("#p-append-file").value};
   if(k==="recalibrate")params={dry_run:$("#p-recal-dry").checked};
+  if(k==="map"){
+    const pages=$("#p-map-pages").value.trim(),chapter=$("#p-map-chapter").value.trim();
+    if(!!pages===!!chapter){toast("Give pages or a chapter, one of the two.",1);return}
+    if(pages&&!/^\d+-\d+$/.test(pages)){toast("Pages must look like 1-55.",1);return}
+    params={pdf:$("#p-map-pdf").value.trim(),pages:pages||undefined,chapter:chapter||undefined,
+      title:$("#p-map-title").value.trim()||undefined,template:$("#p-map-template").value||undefined,
+      dry_run:$("#p-map-dry").checked||undefined};
+  }
   try{const r=await api("/api/jobs",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({kind:k,params})});
     $("#queue-msg").textContent="queued "+r.job.id;toast("Job "+r.job.id+" queued")}
@@ -3638,7 +3985,7 @@ async function loadDocs(reset=true){
     const rows=r.rows.map(d=>`
       <tr data-sf="${esc(d.source_file)}" class="${state.selDocs.has(d.source_file)?"sel":""}">
         <td><input type="checkbox" class="d-chk" ${state.selDocs.has(d.source_file)?"checked":""}></td>
-        <td>${esc(d.filename)}<br><span class="mono" style="font-size:11px;color:var(--ink-faint)">${esc(d.source_file)}</span></td>
+        <td>${esc(d.filename)}<br><span class="mono" style="font-size:11px;color:var(--ink-faint)">${esc(d.source_file)}</span>${d.version?verDocCell(d):""}</td>
         <td>${esc(d.course||"—")}</td><td><span class="pill">${esc(d.domain||"unknown")}</span>${
           (d.tags||[]).map(t=>` <span class="pill" style="font-size:10px">#${esc(t)}</span>`).join("")
         }</td>
@@ -3656,6 +4003,8 @@ $("#d-q").addEventListener("keydown",e=>{if(e.key==="Enter")loadDocs(true)});
 ["#d-domain","#d-tag","#d-jsonl"].forEach(s=>$(s).addEventListener("change",()=>loadDocs(true)));
 $("#d-more").onclick=()=>{state.docsOffset+=50;loadDocs(false)};
 $("#d-rows").addEventListener("click",async e=>{
+  if(e.target.closest(".ver-keep,.ver-hist-btn")){                 // the versioning controls are not a row click
+    const hb=e.target.closest(".ver-hist-btn");if(hb)verOpenHistory(hb.dataset.sf);return}
   const tr=e.target.closest("tr");if(!tr||!tr.dataset.sf)return;
   const sf=tr.dataset.sf;
   if(e.target.classList.contains("d-chk")){
@@ -3673,6 +4022,7 @@ $("#d-rows").addEventListener("click",async e=>{
       r.chunks.map(t=>`<div class="src"><div class="txt">${esc(t)}</div></div>`).join("");
   }catch(e){pv.innerHTML=`<span style="color:var(--red)">${esc(e.message)}</span>`}
 });
+$("#d-rows").addEventListener("change",e=>{const k=e.target.closest(".ver-keep");if(k)verSaveKeep(k)});
 $("#d-retag").onclick=async()=>{
   const n=state.selDocs.size;if(!n)return;
   const step=(i,blank)=>({title:`Retag ${n} document(s) · ${i} of 4`,placeholder:blank,okLabel:i<4?"Next":"Retag"});
@@ -3767,7 +4117,7 @@ function vFileRow(f){
     ?`<span class="pill" style="color:var(--green);border-color:currentColor">✓ ${fmt(f.chunks)}</span>${f.domain?` <span class="pill">${esc(f.domain)}</span>`:""}${(f.tags||[]).map(t=>` <span class="pill" style="font-size:10px">#${esc(t)}</span>`).join("")}`
     :`<span class="pill" style="opacity:.45">not indexed</span>`;
   const chk=f.in_rag?`<input type="checkbox" class="v-chk" data-sf="${esc(f.source_file)}" data-name="${esc(f.name)}" ${state.vaultSel.has(f.source_file)?"checked":""}> `:`<span style="display:inline-block;width:20px"></span>`;
-  return `<div style="padding-left:4px;white-space:nowrap">${chk}<span title="${esc(f.path)}">${esc(f.name)}</span> ${badge}</div>`;
+  return `<div style="padding-left:4px;white-space:nowrap">${chk}<span title="${esc(f.path)}">${esc(f.name)}</span> ${badge}${f.version?" "+verBadge(f.version):""}</div>`;
 }
 function vRenderLevel(d){
   return d.dirs.map(x=>`<div class="v-dir" data-path="${esc(x.path)}" style="cursor:pointer;white-space:nowrap"><span class="v-tw">▸</span> <b>${esc(x.name)}</b></div><div class="v-kids" style="display:none;padding-left:18px;border-left:1px solid var(--line)"></div>`).join("")
@@ -3784,6 +4134,7 @@ $("#v-tree").addEventListener("click",async e=>{
   if(chk){chk.checked?state.vaultSel.set(chk.dataset.sf,chk.dataset.name):state.vaultSel.delete(chk.dataset.sf);vSync();return}
   const dir=e.target.closest(".v-dir");if(!dir)return;
   const kids=dir.nextElementSibling,tw=dir.querySelector(".v-tw");
+  verSetFolder(dir.dataset.path);
   if(kids.style.display==="none"){
     kids.style.display="block";tw.textContent="▾";
     if(!kids.dataset.loaded){kids.innerHTML=`<div class="skel" style="width:60%"></div>`;
@@ -3845,6 +4196,213 @@ $("#v-go").onclick=async()=>{
   }catch(e){toast(e.message,1)}
 };
 $("#v-q").addEventListener("keydown",e=>{if(e.key==="Enter")$("#v-go").click()});
+
+/* ---------- document versioning (manage_api /api/versions/*) ----------
+   Off by default: GET /api/versions/status answers enabled:false and every POST 400s naming
+   versioning.enabled, which is shown as it came. Every failure lands in #ver-msg and a toast. */
+state.ver={enabled:false,sel:new Set(),folder:"",rows:[],scans:[]};
+const VER_STATES=["modified","new","missing","moved","unknown","unchanged"];
+const verTime=s=>s?String(s).replace("T"," ").slice(0,16):"—";
+const verPost=(path,body)=>api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+function verFail(what,e){const m=$("#ver-msg"),t=`${what}: ${e.message||e}`;m.textContent=t;m.classList.add("bad");toast(t,1)}
+function verInfo(t){const m=$("#ver-msg");m.textContent=t;m.classList.remove("bad")}
+function verBadge(v){
+  const st=/^[a-z_]+$/.test(v.state||"")?v.state:"unknown";
+  const tip=[v.basis&&`basis: ${v.basis}`,v.indexed_at&&`indexed ${verTime(v.indexed_at)}`,v.touched_since_ingest&&"touched since ingest"].filter(Boolean).join(" · ");
+  return `<span class="pill vs-${st}" title="${esc(tip)}">${esc(v.state||"unknown")}</span>${
+    v.touched_since_ingest?` <span class="pill" title="The file is newer than every chunk file holding its rows">touched</span>`:""}`;
+}
+/* Documents tab: state + basis, the history depth input and a History button */
+function verDocCell(d){
+  const v=d.version;
+  return `<div class="row" style="gap:6px;margin-top:4px;flex-wrap:nowrap">${verBadge(v)}${v.basis?` <span class="hint" style="margin:0">${v.basis==="adopted"?"unverified":esc(v.basis)}</span>`:""}
+    <input type="number" min="0" step="1" class="ver-keep" data-sf="${esc(d.source_file)}" value="${v.keep_history==null?"":esc(v.keep_history)}" placeholder="default" title="Previous versions kept for this document (blank = default)" aria-label="History depth for ${esc(d.source_file)}">
+    <button type="button" class="btn mini ver-hist-btn" data-sf="${esc(d.source_file)}">History${v.history?` (${esc(v.history)})`:""}</button></div>`;
+}
+function verSetFolder(p){
+  state.ver.folder=p||"";
+  const o=$('#ver-scope option[value="folder"]');if(o)o.textContent=state.ver.folder?`this folder (${state.ver.folder})`:"this folder (whole vault)";
+}
+/* a document's own history depth; blank = the default */
+async function verSaveKeep(inp){
+  const raw=inp.value.trim(),keep=raw===""?null:Number(raw);
+  if(keep!==null&&(!Number.isInteger(keep)||keep<0)){verFail("history depth","a whole number, 0 or more (blank = default)");return}
+  try{const r=await verPost("/api/versions/keep",{source_files:[inp.dataset.sf],keep});
+    toast(`History depth ${keep===null?"reset to the default":keep}${r.pruned?` · ${fmt(r.pruned)} old version(s) pruned`:""}`);
+    if(inp.closest("#ver-rows"))verChanges()}
+  catch(e){verFail("history depth",e)}
+}
+async function verOpen(){
+  try{
+    const s=await api("/api/versions/status");
+    state.ver.enabled=!!s.enabled;
+    $("#ver-off").hidden=state.ver.enabled;$("#ver-on").hidden=!state.ver.enabled;
+    if(!state.ver.enabled){verInfo("");return}
+    verSetFolder(state.ver.folder);
+    verCounts(s);
+    $("#ver-keep-default").value=s.keep_history??"";
+    state.ver.scans=s.scans||[];
+    const opts=state.ver.scans.map(x=>`<option value="${esc(x.file)}">${esc(verTime(x.created))}${x.label?" · "+esc(x.label):""}</option>`).join("");
+    for(const id of ["#ver-cmp-a","#ver-cmp-b"]){const cur=$(id).value;$(id).innerHTML=opts||`<option value="">no scans yet</option>`;if(cur)$(id).value=cur}
+    if(state.ver.scans.length>1&&$("#ver-cmp-a").value===$("#ver-cmp-b").value)$("#ver-cmp-a").selectedIndex=1;
+    verInfo("");
+    verChanges();
+  }catch(e){$("#ver-off").hidden=true;$("#ver-on").hidden=true;verFail("versioning status",e)}
+}
+function verCounts(s){
+  const ls=s.last_scan,box=$("#ver-counts");
+  if(!ls){box.textContent="No scan yet — press Scan now.";return}
+  const c=ls.counts||{};
+  const parts=VER_STATES.filter(k=>c[k]).map(k=>`${fmt(c[k])} ${k}`);
+  const mo=Array.isArray(s.maps_outdated)?s.maps_outdated.length:(s.maps_outdated||0);
+  box.textContent=(parts.length?parts.join(" · "):"nothing indexed or on disk")+` · scanned ${verTime(ls.created)}`+
+    (ls.label?` · ${ls.label}`:"")+(ls.scope?` · scope ${ls.scope}`:"")+(mo?` · ${fmt(mo)} knowledge map(s) outdated`:"");
+}
+async function verChanges(){
+  const q=new URLSearchParams({scan:"latest",state:$("#ver-state").value});
+  if($("#ver-pathonly").checked&&state.ver.folder)q.set("path",state.ver.folder);
+  const tb=$("#ver-rows");
+  try{
+    const r=await api("/api/versions/changes?"+q);
+    state.ver.rows=r.rows||[];
+    const live=new Set(state.ver.rows.map(x=>x.source_file));
+    state.ver.sel=new Set([...state.ver.sel].filter(x=>live.has(x)));
+    $("#ver-count").textContent=r.scan?`${fmt(state.ver.rows.length)} row(s) from the newest scan`:"No scan yet.";
+    tb.innerHTML=state.ver.rows.map(w=>{
+      const ix=w.indexed||{},cu=w.current||{};
+      return `<tr data-sf="${esc(w.source_file)}" class="${state.ver.sel.has(w.source_file)?"sel":""}">
+        <td><input type="checkbox" class="ver-chk" ${state.ver.sel.has(w.source_file)?"checked":""} aria-label="Select ${esc(w.source_file)}"></td>
+        <td title="${esc(w.why_not||"")}">${esc(w.source_file)}${w.moved_to?`<br><span class="hint" style="margin:0">moved to ${esc(w.moved_to)} — use main.py relocate</span>`:""}</td>
+        <td>${verBadge({state:w.state,touched_since_ingest:w.touched_since_ingest,basis:ix.basis,indexed_at:ix.indexed_at})}</td>
+        <td class="mono" style="font-size:11px">${verTime(ix.mtime)} → ${verTime(cu.mtime)}</td>
+        <td class="mono" style="font-size:11px">${w.indexed?fmt(ix.size):"—"} → ${cu.size==null?"—":fmt(cu.size)}</td>
+        <td>${ix.basis==="adopted"?"unverified":esc(ix.basis||"—")}</td><td>${esc(w.lane||"—")}</td>
+        <td style="text-align:right" class="mono">${w.chunks==null?"—":fmt(w.chunks)}</td>
+        <td><button type="button" class="btn mini ver-hist-btn" data-sf="${esc(w.source_file)}" aria-label="History of ${esc(w.source_file)}">${fmt(w.history||0)}</button></td>
+        <td><input type="number" min="0" step="1" class="ver-keep" data-sf="${esc(w.source_file)}" value="${w.keep_history==null?"":esc(w.keep_history)}" placeholder="default" aria-label="History depth for ${esc(w.source_file)}"></td></tr>`}).join("")
+      ||`<tr><td colspan="10" class="empty">${r.scan?"No documents in this state.":"Scan to see changes."}</td></tr>`;
+    verSync();
+  }catch(e){state.ver.rows=[];tb.innerHTML=`<tr><td colspan="10" style="color:var(--red)">${esc(e.message)}</td></tr>`;verFail("changes",e)}
+}
+function verSync(){
+  const n=state.ver.sel.size;
+  $("#ver-plan").disabled=$("#ver-update").disabled=$("#ver-adopt").disabled=!n;
+  $("#ver-plan").textContent=n?`Plan selected (${n})`:"Plan selected";
+  $("#ver-all").checked=!!state.ver.rows.length&&n===state.ver.rows.length;
+}
+/* follow a queued job until it ends, then refresh the panel */
+async function verFollow(job,what){
+  verInfo(`${what}: job ${job.id} queued — follow it in the Jobs tab`);
+  for(;;){
+    await new Promise(r=>setTimeout(r,1500));
+    let j;
+    try{j=(await api("/api/jobs")).jobs.find(x=>x.id===job.id)}catch(e){verFail(`${what} (job ${job.id})`,e);return}
+    if(!j){verFail(what,new Error(`job ${job.id} is no longer listed`));return}
+    if(j.status==="running"||j.status==="queued"){verInfo(`${what}: job ${job.id} ${j.status}…`);continue}
+    if(j.status==="done"){toast(`${what} finished`);await verOpen();verInfo(`${what} finished (job ${job.id})`);return}
+    verFail(what,new Error(`job ${job.id} ${j.status}: ${await jobLastLine(job.id)}`));return;
+  }
+}
+async function verRun(what,path,body){
+  try{const r=await verPost(path,body);await verFollow(r.job,what)}catch(e){verFail(what,e)}
+}
+$("#ver-scan").onclick=()=>{
+  let scope=$("#ver-scope").value;
+  if(scope==="folder")scope=state.ver.folder||"all";
+  verRun("scan","/api/versions/scan",{scope,indexed_only:$("#ver-indexed-only").checked,label:$("#ver-label").value.trim()||null});
+};
+$("#ver-refresh").onclick=verOpen;
+$("#ver-state").onchange=$("#ver-pathonly").onchange=verChanges;
+$("#ver-all").onchange=e=>{
+  state.ver.sel=e.target.checked?new Set(state.ver.rows.map(x=>x.source_file)):new Set();
+  $$("#ver-rows .ver-chk").forEach(c=>{c.checked=e.target.checked;c.closest("tr").classList.toggle("sel",c.checked)});verSync();
+};
+$("#ver-rows").addEventListener("change",e=>{
+  const k=e.target.closest(".ver-keep");if(k){verSaveKeep(k);return}
+  const c=e.target.closest(".ver-chk");if(!c)return;
+  const tr=c.closest("tr");c.checked?state.ver.sel.add(tr.dataset.sf):state.ver.sel.delete(tr.dataset.sf);
+  tr.classList.toggle("sel",c.checked);verSync();
+});
+$("#ver-rows").addEventListener("click",e=>{const b=e.target.closest(".ver-hist-btn");if(b)verOpenHistory(b.dataset.sf)});
+$("#ver-keep-save").onclick=async()=>{
+  const raw=$("#ver-keep-default").value.trim(),n=Number(raw);
+  if(raw===""||!Number.isInteger(n)||n<0){verFail("default history depth","enter a whole number, 0 or more");return}
+  try{const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({changes:{"versioning.keep_history":String(n)}})});
+    toast(`versioning.keep_history=${n} written${r.note?" · "+r.note:""}`);verInfo(`Default history depth saved: ${n}`)}
+  catch(e){verFail("default history depth",e)}
+};
+/* the target of Plan / Update: the ticked rows, or every modified file */
+function verTarget(all){
+  return all?{all_modified:true}:{source_files:[...state.ver.sel],allow_unknown:$("#ver-allow-unknown").checked};
+}
+function verPlanHtml(p){
+  const cell=v=>v==null?"—":Array.isArray(v)?fmt(v.length):fmt(v);
+  const lc=a=>(a||[]).map(x=>esc(typeof x==="string"?x:JSON.stringify(x))).join("<br>");
+  const rows=(p.files||[]).map(f=>`<tr><td>${esc(f.source_file)}</td>${["keep","meta_only","reembed","new","vanished"].map(k=>`<td style="text-align:right" class="mono">${cell(f[k])}</td>`).join("")}
+    <td class="mono" style="font-size:11px">${lc(f.label_changes)||"—"}</td><td${f.why_not?` style="color:var(--red)"`:""}>${esc(f.why_not||"")}</td></tr>`).join("");
+  const tot=Object.entries(p.totals||{}).map(([k,v])=>`${esc(k)} ${cell(v)}`).join(" · ");
+  return `${p.over_cap?`<div role="alert" style="color:var(--red);margin-bottom:6px">This update would embed ${fmt(p.embeds)} chunks, over versioning.max_embed_chunks. It needs your confirmation.</div>`:""}
+    <div class="hint">${tot?`Totals: ${tot} · `:""}to embed: ${fmt(p.embeds??0)}</div>
+    <div class="tscroll scrollbox" style="--sb-h:32vh"><table><thead><tr><th>File</th><th style="text-align:right">keep</th><th style="text-align:right">meta only</th><th style="text-align:right">re-embed</th><th style="text-align:right">new</th><th style="text-align:right">vanished</th><th>label changes</th><th>why not</th></tr></thead>
+    <tbody>${rows||`<tr><td colspan="8" class="empty">Nothing to plan.</td></tr>`}</tbody></table></div>`;
+}
+async function verPlan(all){
+  const out=$("#ver-plan-out");
+  out.innerHTML=`<div class="skel"></div>`;
+  try{const p=await verPost("/api/versions/plan",verTarget(all));out.innerHTML=verPlanHtml(p);return p}
+  catch(e){out.innerHTML=`<span style="color:var(--red)">${esc(e.message)}</span>`;verFail("plan",e);return null}
+}
+$("#ver-plan").onclick=()=>verPlan(false);
+async function verUpdate(all){
+  const p=await verPlan(all);if(!p)return;
+  let confirm=false;
+  if(p.over_cap){
+    if(!(await uiConfirm(`This update embeds ${fmt(p.embeds)} chunks, more than versioning.max_embed_chunks allows.\n\nEmbed them anyway?`,{title:"Large update",okLabel:"Embed anyway",danger:true})))return;
+    confirm=true;
+  }else if(!(await uiConfirm(`${all?"Update every modified document":`Update ${state.ver.sel.size} document(s)`}?\n\n${fmt(p.embeds??0)} chunk(s) will be embedded; old versions are kept as the history depth allows. One BM25 rebuild runs. :8051 serves the change once it restarts (by itself when webui.auto_restart_rag is on).`,{title:"Update documents",okLabel:"Update"})))return;
+  verRun("update","/api/versions/update",{...verTarget(all),confirm_embeds:confirm});
+}
+$("#ver-update").onclick=()=>verUpdate(false);
+$("#ver-update-all").onclick=()=>verUpdate(true);
+$("#ver-adopt").onclick=()=>verRun("adopt","/api/versions/adopt",{source_files:[...state.ver.sel],verify:true});
+$("#ver-adopt-all").onclick=async()=>{
+  if(!(await uiConfirm("Verify every unknown file against its indexed chunks and record the ones that match?\n\nFiles that differ stay unknown.",{title:"Adopt all unknown",okLabel:"Verify"})))return;
+  verRun("adopt","/api/versions/adopt",{all_unknown:true,verify:true});
+};
+$("#ver-cmp").onclick=async()=>{
+  const a=$("#ver-cmp-a").value,b=$("#ver-cmp-b").value,out=$("#ver-cmp-out");
+  if(!a||!b){verFail("compare",new Error("pick two scans (run a scan first)"));return}
+  try{
+    const r=await api("/api/versions/compare?"+new URLSearchParams({a,b}));
+    const side=x=>x?`${esc(x.state)} · ${x.size==null?"—":fmt(x.size)} B · ${verTime(x.mtime)}`:"absent";
+    out.innerHTML=`<div class="hint">${Object.entries(r.counts||{}).map(([k,v])=>`${fmt(v)} ${esc(k)}`).join(" · ")||"no differences"}</div>
+      <div class="tscroll scrollbox" style="--sb-h:30vh"><table><thead><tr><th>File</th><th>A</th><th>B</th></tr></thead><tbody>${
+      (r.rows||[]).map(x=>`<tr><td>${esc(x.source_file)}</td><td class="mono" style="font-size:11px">${side(x.a)}</td><td class="mono" style="font-size:11px">${side(x.b)}</td></tr>`).join("")
+      ||`<tr><td colspan="3" class="empty">The two scans agree.</td></tr>`}</tbody></table></div>`;
+  }catch(e){out.innerHTML=`<span style="color:var(--red)">${esc(e.message)}</span>`;verFail("compare",e)}
+};
+async function verOpenHistory(sf){
+  navTo("vault");
+  const box=$("#ver-hist");
+  box.innerHTML=`<div class="skel"></div>`;
+  try{
+    const r=await api("/api/versions/history?"+new URLSearchParams({source_file:sf}));
+    box.innerHTML=`<div><b>${esc(r.source_file)}</b> <span class="hint">· keeps ${r.keep_history==null?"the default number of":esc(r.keep_history)} previous version(s)</span></div>`+
+      ((r.versions||[]).map(v=>`<details class="ver-ver" data-sf="${esc(r.source_file)}" data-n="${esc(v.n)}" style="margin-top:6px">
+        <summary>Version ${esc(v.n)} · indexed ${verTime(v.indexed_at)} · replaced ${verTime(v.replaced_at)} · ${fmt(v.chunks)} chunk(s) · ${v.size==null?"—":fmt(v.size)} B</summary>
+        <div class="ver-chunks drawer"><div class="skel"></div></div></details>`).join("")
+      ||`<p class="hint">No previous versions are kept for this document.</p>`);
+  }catch(e){box.innerHTML=`<span style="color:var(--red)">${esc(e.message)}</span>`;verFail("history",e)}
+}
+$("#ver-hist").addEventListener("toggle",async e=>{
+  const d=e.target;if(!d.matches||!d.matches("details.ver-ver")||!d.open||d.dataset.loaded)return;
+  d.dataset.loaded=1;const box=d.querySelector(".ver-chunks");
+  try{
+    const r=await api("/api/versions/history/version?"+new URLSearchParams({source_file:d.dataset.sf,n:d.dataset.n}));
+    box.innerHTML=(r.chunks||[]).map(c=>`<div class="src"><div class="hint mono" style="margin:0">${esc(c.id)}</div><div class="txt">${esc(c.text)}</div></div>`).join("")||`<span class="hint">No chunks stored.</span>`;
+  }catch(err){d.dataset.loaded="";box.innerHTML=`<span style="color:var(--red)">${esc(err.message)}</span>`;verFail("version chunks",err)}
+},true);
 
 /* ---------- query console ---------- */
 function renderQueryPresetOptions(){
@@ -5060,7 +5618,10 @@ function renderGraphTree(data){
   const nodeHtml=(n,edge)=>{
     const file=String(n.source_file||"").split(/[\\/]/).pop().replace(/\.canvas$/,"");
     const body=String(n.text||"").replace(/^\[Canvas:[^\]]*\]\s*/,"").trim();
-    const first=body.split("\n").find(l=>l.trim())||"(no text returned)";
+    // A staged knowledge-map node: its title, then which map and which PDF pages it rests on
+    const km=n.kind==="map";
+    const first=km?String(n.label||n.canvas_node_id||""):(body.split("\n").find(l=>l.trim())||"(no text returned)");
+    const pages=km&&n.pages&&n.pages.length?` · ${n.pages.length>1?"pp.":"p."} ${esc(n.pages.join(", "))}`:"";
     // /answer refuses generated ids (400), so a generated node can't be ticked —
     // unless the route sidecar gave it routed_ids (each cited span's first chunks):
     // ticked (opt-in, so it starts unticked), it sends those instead of itself
@@ -5073,8 +5634,8 @@ function renderGraphTree(data){
       <span class="qg-edge">${edge?`${arrow(edge)} ${edge.label?`[${esc(edge.label)}]`:"—"}`:"seed"}</span>
       <div class="qg-body">
         <div class="qg-title">${esc(first.slice(0,180))}</div>
-        <div class="qg-meta">hop ${n.depth} · ${esc(file)}${n.canvas_group?` · ${esc(n.canvas_group)}`:""}${n.canvas_degree!=null?` · degree ${esc(n.canvas_degree)}`:""}${n.canvas_part?` · part ${esc(n.canvas_part)}`:""} · <span title="Chunk id — usable as a seed">${esc(n.id)}</span></div>
-        ${body?`<details class="qg-excerpt"><summary>Chunk text</summary><div>${esc(body)}</div></details>`:""}
+        <div class="qg-meta">hop ${n.depth} · ${km?`<span class="pill">map</span> ${esc(n.map_title||"")} · `:""}${esc(file)}${pages}${n.canvas_group?` · ${esc(n.canvas_group)}`:""}${n.canvas_degree!=null?` · degree ${esc(n.canvas_degree)}`:""}${n.canvas_part?` · part ${esc(n.canvas_part)}`:""} · <span title="Chunk id — usable as a seed">${esc(n.id)}</span></div>
+        ${body?`<details class="qg-excerpt"><summary>${km?"Map summary (generated)":"Chunk text"}</summary><div>${esc(body)}</div></details>`:""}
       </div></div>`;
   };
   /* Depth-first, but a node is DRAWN once even when several parents reach it
@@ -5194,8 +5755,10 @@ async function runGraphExpand(){
           ? `none of those chunks carry ${j.file_type||"canvas"} edges, so seed from the question instead`
           : "these nodes are unconnected in their canvases"}.`
       : "";
+    const mw=st.map_walk;
     $("#qg-msg").textContent=
-      `Seeded by ${j.seeded_by==="ids"?"the last result's chunks":"searching the "+(j.file_type||"canvas")+" lane"}.`
+      `Seeded by ${j.seeded_by==="ids"?"the last result's chunks":"searching the "+(j.file_type||"canvas")+" lane"}`
+      +(mw?` and ${mw.maps} staged knowledge map(s): ${mw.map_seeds} map seed(s), ${mw.bridges} PDF page chunk(s)`:"")+"."
       +noEdges+" Nothing has been sent to an LLM.";
   }catch(e){
     $("#qg-out").innerHTML=`<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`;
@@ -6263,7 +6826,7 @@ async function loadSettings(){
     const expKeys=new Set((s.experimental||[]).map(f=>f.key));
     /* the group hosts sit beside panels that re-render, so their moved inputs are dropped here
        or a Reload would leave two inputs per setting */
-    ["#gen-fields","#ret-fields","#ocr-fields"].forEach(h=>$(h).innerHTML="");
+    ["#gen-fields","#ret-fields","#ocr-fields","#ver-fields"].forEach(h=>$(h).innerHTML="");
     $("#set-fields").innerHTML=Object.entries(ed).filter(([key])=>!expKeys.has(key)).map(([key,f])=>{
       state.settingsOrig[key]=String(f.value??"");
       const id="cfg-"+key.replace(/\./g,"-");
@@ -6296,6 +6859,7 @@ async function loadSettings(){
     relocateFields(restKeys(["generation.","canvas.augment."]),"#gen-fields");
     relocateFields(restKeys(["retrieval."]),"#ret-fields");
     relocateFields(restKeys(["pdf."]),"#ocr-fields");
+    relocateFields(restKeys(["versioning."]),"#ver-fields");
     wireSettingsInteractions(s);
     renderEmbedding(s);
     loadOcr();
@@ -6978,7 +7542,7 @@ function renderProviders(s){
 
 /* ---------- Settings groups (0.35): the left bar shows one group at a time, remembered per
    browser. Hidden panels stay in the DOM, so Save's [data-key] scan still sees every edit. ---------- */
-const SET_GROUPS=["appearance","vaults","providers","retrieval","embedding","ocr","paths","fetch","experimental"];
+const SET_GROUPS=["appearance","vaults","providers","retrieval","embedding","ocr","paths","versioning","fetch","experimental"];
 function setGroupPick(g){
   if(!SET_GROUPS.includes(g))g="appearance";
   try{localStorage.setItem("ledger-settings-group",g)}catch(e){}
@@ -8752,7 +9316,7 @@ const gxHex=()=>[...crypto.getRandomValues(new Uint8Array(8))].map(b=>b.toString
 const gxBox=n=>({x:Number(n.x)||0,y:Number(n.y)||0,w:Math.max(1,Number(n.width)||1),h:Math.max(1,Number(n.height)||1)});
 const gxTitle=n=>!n?"(missing node)":n.type==="text"?(((n.text||"").split("\n").find(l=>l.trim())||"(empty)").slice(0,80))
   :n.type==="file"?n.file||"":n.type==="link"?n.url||"":(n.label||"group");
-function gxOpen(){if(!state.gx.files)gxLoadFiles(false);if(!state.gx.sg)gxLoadSuggestOptions()}
+function gxOpen(){if(!state.gx.files)gxLoadFiles(false);if(!state.gx.sg)gxLoadSuggestOptions();gxKmLoad()}
 /* the picker's backends, read once per page (and again from its retry button) */
 async function gxLoadSuggestOptions(){
   try{state.gx.sg=await api("/api/canvas/suggest_options")}
@@ -8777,18 +9341,19 @@ async function gxLoad(path,keepView){
     if(!Array.isArray(r.data.edges))r.data.edges=[];
     const sel=keepView?state.gx.sel:null;
     Object.assign(state.gx,{path:r.path,sha:r.sha256,data:r.data,orig:JSON.stringify(r.data),indexed:r.indexed,
-      sel:null,dirty:false,undo:[],src:null});
+      sel:null,dirty:false,undo:[],src:null,km:null});
+    gxHelp(false);gxKmRender();
     if(sel&&(sel.kind==="node"?gxNode(sel.id):r.data.edges.some(e=>e.id===sel.id)))state.gx.sel=sel;
     if(state.gx.connect)gxToggleConnect();
     $("#gx-empty").style.display="none";
-    ["#gx-add","#gx-connect","#gx-delete","#gx-undo","#gx-fit","#gx-reload","#gx-save"].forEach(s=>$(s).disabled=false);
+    ["#gx-add","#gx-connect","#gx-delete","#gx-undo","#gx-fit","#gx-reload","#gx-save"].forEach(s=>{$(s).disabled=false;$(s).hidden=false});
     if(!keepView){$("#gx-msg").className="gx-msg";$("#gx-msg").innerHTML="";gxFit()}
     gxRenderFiles();gxRender();gxRenderEd();gxDirtyUi();
   }catch(e){toast(e.message,1)}
 }
 function gxDirtyUi(){
   $("#gx-dirty").textContent=state.gx.dirty?"● unsaved edits":"";
-  $("#gx-name").textContent=state.gx.path?state.gx.path.split("/").pop():"No canvas open";
+  $("#gx-name").textContent=state.gx.km?state.gx.km.label:state.gx.path?state.gx.path.split("/").pop():"No canvas open";
   $("#gx-name").title=state.gx.path||"";
 }
 function gxMarkDirty(){state.gx.dirty=JSON.stringify(state.gx.data)!==state.gx.orig;gxDirtyUi()}
@@ -8847,6 +9412,7 @@ function gxSelect(kind,id){state.gx.sel=id?{kind,id}:null;gxRender();gxRenderEd(
 function gxRenderEd(){
   const el=$("#gx-ed"),d=state.gx.data,s=state.gx.sel;
   if(!d){el.innerHTML=`<div class="empty">Nothing selected.</div>`;return}
+  if(state.gx.km){gxRenderKmEd(el,d,s);return}
   if(!s){
     const by={};d.nodes.forEach(n=>by[n.type]=(by[n.type]||0)+1);
     const n=state.gx.indexed.reduce((a,x)=>a+x.chunks,0);
@@ -8912,30 +9478,33 @@ function gxModelHint(){
   return "blank = "+((p&&p.model)||"the backend's own model");
 }
 function gxAddNode(x,y){
+  if(state.gx.km)return;               // a knowledge map is read-only
   gxPushUndo();
   const n={id:gxHex(),type:"text",text:"",x:Math.round(x),y:Math.round(y),width:250,height:60};
   state.gx.data.nodes.push(n);gxMarkDirty();gxSelect("node",n.id);
   const t=$("#gx-text");if(t)t.focus();
 }
 function gxAddEdge(a,b){
+  if(state.gx.km)return;
   gxPushUndo();
   const [fs,ts]=gxSides(gxNode(a),gxNode(b)),e={id:gxHex(),fromNode:a,fromSide:fs,toNode:b,toSide:ts};
   state.gx.data.edges.push(e);state.gx.src=null;gxMarkDirty();gxSelect("edge",e.id);
 }
 function gxDelete(){
-  const s=state.gx.sel,d=state.gx.data;if(!s||!d)return;
+  const s=state.gx.sel,d=state.gx.data;if(!s||!d||state.gx.km)return;
   gxPushUndo();
   if(s.kind==="node"){d.nodes=d.nodes.filter(n=>n.id!==s.id);d.edges=d.edges.filter(e=>e.fromNode!==s.id&&e.toNode!==s.id)}
   else d.edges=d.edges.filter(e=>e.id!==s.id);
   state.gx.sel=null;gxMarkDirty();gxRender();gxRenderEd();
 }
 function gxToggleConnect(){
+  if(state.gx.km&&!state.gx.connect)return;
   state.gx.connect=!state.gx.connect;state.gx.src=null;
   $("#gx-connect").classList.toggle("on",state.gx.connect);$("#gx-stage").classList.toggle("connecting",state.gx.connect);
   if(state.gx.data)gxRender();
 }
 async function gxSave(){
-  if(!state.gx.data||state.gx.busy)return;
+  if(!state.gx.data||state.gx.busy||state.gx.km)return;
   state.gx.busy=true;$("#gx-save").disabled=true;const msg=$("#gx-msg");
   try{
     const r=await authFetch("/api/canvas/file",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -9169,9 +9738,99 @@ async function gxEmbBuild(){
     gxEmbBtn();
   }
 }
+/* -- knowledge maps (GET /api/km/maps): built outside the vault, shown here read-only --
+   state.gx.km is the open map's summary (null for a vault canvas): while it is set, every editing path
+   (save, node, connect, delete, drag) returns early and its buttons stay disabled; gxLoad clears it. */
+function gxKmLoad(){
+  return state.gx.kmP=api("/api/km/maps")
+    .then(r=>{state.gx.maps=r.maps;state.gx.mapsErr=""},e=>{state.gx.maps=state.gx.maps||[];state.gx.mapsErr=e.message})
+    .then(gxKmRender);
+}
+function gxKmRender(){
+  const el=$("#gx-km"),q=$("#gx-filter").value.trim().toLowerCase(),all=state.gx.maps||[],cur=state.gx.km&&state.gx.km.path;
+  if(state.gx.mapsErr){el.innerHTML=`<label class="f">Knowledge maps</label><div class="gx-out bad" role="alert"><b>Not loaded.</b> ${esc(state.gx.mapsErr)}</div>`;return}
+  if(!all.length){el.innerHTML="";return}
+  const maps=all.filter(m=>!q||[m.label,m.source_file,m.path].join(" ").toLowerCase().includes(q));
+  el.innerHTML=`<label class="f">Knowledge maps</label><div class="gx-list">${maps.map(m=>`<button type="button" class="gx-file" data-km="${esc(m.path)}"${
+    m.path===cur?' aria-current="true"':""}>${esc(m.label)}<small>${fmt(m.nodes)} nodes · ${fmt(m.edges)} links · pages ${esc((m.pages||[]).join("–"))}</small></button>`).join("")
+    ||`<div class="empty">No knowledge map matches.</div>`}</div><label class="f">Vault canvases</label>`;
+}
+const GX_HELP=$("#tab-graph .gx-help").innerHTML;
+function gxHelp(km){$("#tab-graph .gx-help").innerHTML=km?"drag the background to pan · wheel to zoom · click a node to read it · <kbd>F</kbd> fit · read-only":GX_HELP}
+/* Open a knowledge map by its path (MapSummary.path, escalate's folder). The tracker's and the dialog's
+   "Open in Graph tab" come here: the tab is shown first, because fitting measures the stage. */
+async function kmOpenMap(path){
+  navTo("graph");
+  if(state.gx.kmP)await state.gx.kmP;
+  if(state.gx.dirty&&!(await uiConfirm(`Discard the unsaved edits to ${state.gx.path}?`,
+    {title:"Unsaved edits",okLabel:"Discard",danger:true})))return false;
+  return gxLoadMap(path);
+}
+async function gxLoadMap(path){
+  let r;
+  try{r=await api("/api/km/maps/canvas?"+new URLSearchParams({path}))}
+  catch(e){toast("The knowledge map could not be opened: "+e.message,1);return false}
+  const d=r.data||{};if(!Array.isArray(d.nodes))d.nodes=[];if(!Array.isArray(d.edges))d.edges=[];
+  if(state.gx.connect)gxToggleConnect();
+  Object.assign(state.gx,{km:r.map,path:"km:"+r.path,sha:null,data:d,orig:JSON.stringify(d),indexed:[],
+    sel:null,dirty:false,undo:[],src:null});
+  $("#gx-empty").style.display="none";
+  ["#gx-add","#gx-connect","#gx-delete","#gx-undo","#gx-reload","#gx-save"].forEach(s=>{$(s).disabled=true;$(s).hidden=true});$("#gx-fit").disabled=false;
+  $("#gx-msg").className="gx-msg";$("#gx-msg").innerHTML="";
+  gxHelp(true);gxFit();gxRenderFiles();gxKmRender();gxRender();gxRenderEd();gxDirtyUi();
+  return true;
+}
+function gxRenderKmEd(el,d,s){
+  const m=state.gx.km;
+  if(!s){
+    el.innerHTML=`<div class="gx-k">knowledge map</div><div class="gx-v">Knowledge map (staged, read-only) — source: ${esc(m.source_file)}, pages ${
+      esc((m.pages||[]).join("–"))}${m.created?`, ${esc(new Date(m.created).toLocaleString())}`:""}</div>
+      <div class="gx-k">contents</div><div class="gx-v">${fmt(m.nodes)} nodes · ${fmt(m.edges)} links</div>
+      <p class="hint" style="margin-top:12px">Click a node to read its summary, quotes and pages.</p>
+      <div class="row" style="margin-top:8px"><button type="button" class="btn mini danger" id="gx-km-remove" title="Delete this knowledge map. The PDF and the index are not touched.">Remove map</button></div>`;
+    return;
+  }
+  if(s.kind==="node"){
+    const n=gxNode(s.id);if(!n){state.gx.sel=null;gxRenderKmEd(el,d,null);return}
+    const body=n.type==="text"?n.text||"":n.type==="file"?(n.file||"")+(n.subpath||""):n.type==="link"?n.url||"":n.label||"";
+    const edges=d.edges.filter(e=>e.fromNode===n.id||e.toNode===n.id);
+    el.innerHTML=`<div class="row" style="gap:6px"><span class="pill">${esc(n.type==="group"?"group":"node")}</span></div>
+      <div class="gx-read" style="margin-top:8px">${esc(body)||"(empty)"}</div>
+      <div class="gx-k">links (${edges.length})</div>${edges.map(e=>`<button type="button" class="gx-edge" data-edge="${esc(e.id)}">${e.fromNode===n.id?"→":"←"} ${
+        e.label?`[${esc(e.label)}] `:""}${esc(gxTitle(gxNode(e.fromNode===n.id?e.toNode:e.fromNode)))}</button>`).join("")||`<div class="gx-v">none</div>`}`;
+    return;
+  }
+  const e=d.edges.find(x=>x.id===s.id);if(!e){state.gx.sel=null;gxRenderKmEd(el,d,null);return}
+  el.innerHTML=`<div class="row" style="gap:6px"><span class="pill">link</span></div>
+    <div class="gx-k">from</div><div class="gx-v">${esc(gxTitle(gxNode(e.fromNode)))}</div>
+    <div class="gx-k">to</div><div class="gx-v">${esc(gxTitle(gxNode(e.toNode)))}</div>
+    <div class="gx-k">label</div><div class="gx-v">${esc(e.label||"unlabelled")}</div>`;
+}
+async function gxKmRemove(){
+  const m=state.gx.km;if(!m)return;
+  if(!(await uiConfirm(`Remove the knowledge map ${m.label}?\n\nIt is deleted from Knowledge maps. The PDF and the search index are not touched.`,
+    {title:"Remove the map",okLabel:"Remove",danger:true})))return;
+  try{await api("/api/km/maps/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:m.path})})}
+  catch(e){$("#gx-msg").className="gx-msg bad";$("#gx-msg").innerHTML=`<b>Not removed.</b> ${esc(e.message)}`;return}
+  toast("Removed "+m.label);
+  if(state.gx.km&&state.gx.km.path===m.path){
+    Object.assign(state.gx,{km:null,path:null,sha:null,data:null,orig:null,indexed:[],sel:null,dirty:false,undo:[],src:null});
+    $("#gx-empty").style.display="";$("#gx-fit").disabled=true;gxHelp(false);
+    gxRender();gxRenderEd();gxDirtyUi();gxRenderFiles();
+  }
+  gxKmLoad();
+}
 /* -- Graph tab events -- */
 $("#gx-filter").addEventListener("input",gxRenderFiles);
-$("#gx-rescan").onclick=()=>gxLoadFiles(true);
+$("#gx-filter").addEventListener("input",gxKmRender);
+$("#gx-rescan").onclick=()=>{gxLoadFiles(true);gxKmLoad()};
+$("#gx-km").addEventListener("click",async e=>{
+  const b=e.target.closest("[data-km]");if(!b)return;
+  if(state.gx.dirty&&!(await uiConfirm(`Discard the unsaved edits to ${state.gx.path}?`,
+    {title:"Unsaved edits",okLabel:"Discard",danger:true})))return;
+  gxLoadMap(b.dataset.km);
+});
+$("#gx-ed").addEventListener("click",e=>{if(e.target.closest("#gx-km-remove"))gxKmRemove()});
 $("#gx-list").addEventListener("click",async e=>{
   const b=e.target.closest(".gx-file");if(!b)return;
   if(state.gx.dirty&&b.dataset.path!==state.gx.path&&!(await uiConfirm(`Discard the unsaved edits to ${state.gx.path}?`,
@@ -9226,6 +9885,7 @@ $("#gx-svg").addEventListener("pointerdown",e=>{
   }
   if(g){
     const n=gxNode(g.dataset.id),p=gxPt(e);gxSelect("node",n.id);
+    if(state.gx.km)return;               // read-only: a click selects, nothing moves
     const members=n.type==="group"?state.gx.data.nodes.filter(m=>m!==n&&gxInside(m,n)).map(m=>[m,m.x,m.y]):[];
     state.gx.drag={mode:"node",n,start:[p.x,p.y],orig:[n.x,n.y],members,snap:JSON.stringify(state.gx.data),moved:false};
   }else if(ed){gxSelect("edge",ed.dataset.id);return}
@@ -9288,6 +9948,7 @@ window.addEventListener("hashchange",()=>navTo(location.hash.slice(1)));
      broken console on every page load. */
   state.booted=true;
   maybeLoadCompareCatalog();
+  kmRender();kmPoll();                // knowledge maps followed before a reload (after state.ragApi is known)
   loadOverview();loadFacets();loadInbox();loadConverted();
   // Only the Ledger polls the overview; a restored tab has set its own timer.
   if($("#tab-ledger").classList.contains("on"))state.timers.tab=setInterval(loadOverview,10000);

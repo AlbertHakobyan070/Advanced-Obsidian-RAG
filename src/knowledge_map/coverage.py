@@ -4,7 +4,7 @@ A heading's span is the normalised chapter text from the heading to the next one
 last runs to the end). A node belongs to a heading when one of its located quotes starts
 inside that span. A heading is short when it holds fewer than ceil(span chars /
 chars_per_node) nodes, or when none of its nodes is named after it (its own idea is
-missing). Pure Python.
+missing; a hub heading, which is its own group on the map, never is). Pure Python.
 """
 import math
 import re
@@ -25,6 +25,7 @@ class HeadingSpan:
     page: int
     start: int          # offsets into PageText.text
     end: int
+    hub: bool = False   # a chapter the scout made a section of: its group already names its idea
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,7 @@ def heading_spans(headings: list[Heading], text: PageText, min_chars: int) -> tu
             unplaced.append(h.title)
     placed.sort(key=lambda x: x[0])
     ends = [s for s, _ in placed[1:]] + [len(text.text)]
-    return [HeadingSpan(h.title, h.page, s, e) for (s, h), e in zip(placed, ends)
+    return [HeadingSpan(h.title, h.page, s, e, h.hub) for (s, h), e in zip(placed, ends)
             if e - s - len(norm(h.title)) >= min_chars], unplaced
 
 
@@ -83,7 +84,7 @@ def gaps(spans: list[HeadingSpan], nodes: list[Node], text: PageText, chars_per_
     out = []
     for h in spans:
         have = list(dict.fromkeys(t for s, t in starts if h.start <= s < h.end))
-        g = Gap(h, have, need(h, chars_per_node), any(names(h.title, t) for t in have))
+        g = Gap(h, have, need(h, chars_per_node), h.hub or any(names(h.title, t) for t in have))
         if g.target > 0:
             out.append(g)
     return out

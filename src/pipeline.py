@@ -819,9 +819,12 @@ class RAGPipeline:
                     seeds.setdefault(d.id, d)
             with tr.span("graph_expand"):
                 walked = self.graph.expand(list(seeds.values()), **opts)
+                # The vault's staged knowledge maps: map nodes navigate, their bridged
+                # PDF chunks are what joins the rerank (a map node is never fetched).
+                walked = self.graph.with_maps(walked, question, seed_top_k=seed_top_k, **opts)
                 have = {d.id for d in docs}
                 new = [n for n in walked["nodes"] if n["id"] not in have]
-                added = self.graph._fetch_ids([n["id"] for n in new])
+                added = self.graph._fetch_ids([n["id"] for n in new if n.get("kind") != "map"])
                 walked_ids = {n["id"] for n in new if n["depth"] > 0}    # depth 0 = a query seed
                 if mode == "drop":    # spec §5.5: generated nodes leave; the seeds stay
                     added = [d for d in added
@@ -864,7 +867,8 @@ class RAGPipeline:
                                "total": round(info["timings"]["total"] + sum(tr.ms.values()), 2)}
         for d in docs:
             d.debug["provenance"] = provenance_of(d.metadata, self.provenance_map)
-        info["graph"] = {"walk": graph is not None, "seeds": len(seeds),
+        map_seeds = ((walked["stats"] or {}).get("map_walk") or {}).get("map_seeds", 0)
+        info["graph"] = {"walk": graph is not None, "seeds": len(seeds), "map_seeds": map_seeds,
                          "added_ids": [d.id for d in added if d.id in walked_ids],
                          "seed_ids": [d.id for d in added if d.id not in walked_ids],
                          "stats": walked["stats"] or None,
@@ -873,6 +877,9 @@ class RAGPipeline:
                          "provenance": [d.debug["provenance"] for d in docs]}
         if walk_route is not None:
             info["graph"]["route"] = walk_route
+        if graph is not None and not seeds and not map_seeds:
+            info["graph"]["note"] = (f"nothing to walk: no {self.graph.file_type} chunk matched and no "
+                                     "staged knowledge map seeded, so this is the search result alone")
         return docs, info
 
     def query(

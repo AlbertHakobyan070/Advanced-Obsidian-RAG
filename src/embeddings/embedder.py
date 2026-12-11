@@ -83,6 +83,17 @@ class BM25Index:
         # bm25s needs at least one non-empty doc to build a vocabulary.
         self._bm.index(tokenized_corpus or [[""]])
 
+    @classmethod
+    def from_texts(cls, texts: list[str], method: str = "lucene") -> "BM25Index":
+        """The same index as cls([_tokenize(t) for t in texts]), tokenized
+        straight to ids through one shared vocabulary: a token costs a pointer
+        to a shared int, not its own str. On the 161k-doc main corpus the str
+        lists peaked at 4.7 GiB and got `index --append` OOM-killed in the Mac's
+        container. A corpus with no tokens at all keeps the list path."""
+        vocab: dict[str, int] = {}
+        ids = [[vocab.setdefault(tok, len(vocab)) for tok in _tokenize(t)] for t in texts]
+        return cls((ids, vocab) if vocab else ids, method=method)
+
     def get_scores(self, query_tokens):
         import numpy as np
         toks = list(query_tokens)
@@ -227,11 +238,8 @@ def build_sparse_union(chunks_file: Path, bm25_index: Path,
         log.info("  %s: +%d chunks (total %d)", src.name, len(ids) - n_before, len(ids))
     del seen_ids
 
-    log.info("Tokenizing %d documents...", len(ids))
-    tokenized = [_tokenize(t) for t in texts]
-    log.info("Building bm25s index (low-memory)...")
-    bm25 = BM25Index(tokenized)
-    del tokenized
+    log.info("Tokenizing and building the bm25s index over %d documents...", len(ids))
+    bm25 = BM25Index.from_texts(texts)
 
     payload = {"bm25": bm25, "ids": ids, "documents": texts, "metadatas": metas}
     bm25_index = Path(bm25_index)
@@ -658,8 +666,7 @@ class Embedder:
         log.info("Dense index built: %d vectors in '%s'", total, self.collection_name)
 
     def _build_sparse(self, chunks: list[Chunk]) -> None:
-        tokenized = [_tokenize(c.text) for c in chunks]
-        bm25 = BM25Index(tokenized)
+        bm25 = BM25Index.from_texts([c.text for c in chunks])
         payload = {
             "bm25": bm25,
             "ids": [c.id for c in chunks],

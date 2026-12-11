@@ -401,7 +401,9 @@ def test_edge_downgrades_to_inferred(env):
     assert rec["counts"]["edges"]["downgraded"] == 2 and rec["counts"]["edges"]["stated"] == 0
     graph = json.loads((env.folder / "map.json").read_text(encoding="utf-8"))
     sem = [e for e in graph["edges"] if e["status"] != "structural"]
-    assert len(sem) == 2 and all(e["status"] == "inferred" and e["quote"] is None for e in sem)
+    # both edges join the same two nodes: one is drawn, the other is rejected as a duplicate pair
+    assert len(sem) == 1 and all(e["status"] == "inferred" and e["quote"] is None for e in sem)
+    assert [r["reason"] for r in rec["rejects"] if r["reason"] == "pair"] == ["pair"]
 
 
 def test_too_wide_node_rejected(env):

@@ -30,6 +30,7 @@ the indexes at startup and stays warm.
 from __future__ import annotations
 
 import copy
+from functools import lru_cache
 import itertools
 import hashlib
 import json
@@ -623,6 +624,47 @@ def _build_argv(kind: str, prm: dict) -> list[str]:
         if prm.get("dry_run"):
             argv.append("--dry-run")
         return argv
+    if kind in ("versions_scan", "versions_adopt", "versions_update"):
+        from src.versioning.state import VersioningError, require_enabled
+        try:
+            require_enabled(_vcfg())
+        except VersioningError as e:
+            raise ValueError(str(e)) from e
+        argv = [py, "main.py", "versions", kind.split("_", 1)[1]]
+        if kind == "versions_scan":
+            scope = str(prm.get("scope") or "all")
+            if scope not in ("all", "monitored"):
+                rel = _vault_rel(scope)
+                if not rel or ".." in rel.split("/") or re.match(r"^[A-Za-z]:", rel) \
+                        or not (_vault_root() / rel).is_dir():
+                    raise ValueError(f"scope must be all, monitored or a folder in the vault, got {scope!r}")
+                scope = rel
+            argv += ["--scope", scope]
+            if prm.get("indexed_only"):
+                argv.append("--indexed-only")
+            label = prm.get("label")
+            if label:
+                if not isinstance(label, str) or len(label) > 80 or any(c in label for c in "\r\n"):
+                    raise ValueError("label must be one line of at most 80 characters")
+                argv += ["--label", label]
+            return argv
+        files = prm.get("source_files") or []
+        files = [files] if isinstance(files, str) else [str(f).strip() for f in files if str(f).strip()]
+        comma = [f for f in files if "," in f]
+        if comma:
+            raise ValueError(f"{comma[0]!r}: a source file with a comma cannot pass `main.py versions --files "
+                             f"a,b`; select it with all_modified / all_unknown, or rename it")
+        every = "all_unknown" if kind == "versions_adopt" else "all_modified"
+        if bool(files) == bool(prm.get(every)):
+            raise ValueError(f"{kind} takes source_files or {every}: true, exactly one of the two")
+        argv += ["--files", ",".join(files)] if files else ["--" + every.replace("_", "-")]
+        if kind == "versions_adopt" and prm.get("verify", True):
+            argv.append("--verify")
+        if kind == "versions_update" and prm.get("allow_unknown"):
+            argv.append("--allow-unknown")
+        if kind == "versions_update" and prm.get("confirm_embeds"):
+            argv.append("--confirm-embeds")
+        return argv
     raise ValueError(f"unknown job kind {kind!r}")
 
 
@@ -898,6 +940,22 @@ def _skip_if_blocked(job: Job) -> bool:
     return True
 
 
+def _killed_note(rc: int) -> str | None:
+    """A job killed with SIGKILL leaves no traceback: its log just stops. Say why."""
+    if rc != -9:
+        return None
+    return ("\n[manage_api] killed by the system (SIGKILL, rc -9): nothing after the last line "
+            "above ran. In Docker this is the out-of-memory killer: the job needed more RAM than "
+            "the container had free. An index job may already have changed the dense index; "
+            "Retry it once memory is free.\n")
+
+
+def _wants_rag_restart(job: Job, auto_restart_rag) -> bool:
+    """After a successful index-changing job: restart :8051 when webui.auto_restart_rag is
+    on, or when the job itself asks (params.restart_rag, set by a map escalation)."""
+    return str(auto_restart_rag).lower() == "true" or job.params.get("restart_rag") is True
+
+
 def _worker() -> None:
     while True:
         jid = _QUEUE.get()
@@ -912,13 +970,17 @@ def _worker() -> None:
                 # Child stdout is this log FILE, so Python would pick the
                 # locale codepage (cp1251 here) and crash on emoji/box-drawing
                 # output from main.py. Force UTF-8 for every job subprocess.
-                env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+                # Unbuffered too, so a job's [n/m] progress lines reach the log (and
+                # the console) as they happen, not in one block at the end.
+                env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
                 proc = subprocess.Popen(
                     job.argv, cwd=str(ROOT), stdout=lf,
                     stderr=subprocess.STDOUT, env=env,
                 )
                 _PROCS[jid] = proc
                 rc = proc.wait()
+                if job.status != "cancelled" and (note := _killed_note(rc)):
+                    lf.write(note.encode())
             job.returncode = rc
             if job.status != "cancelled":
                 job.status = "done" if rc == 0 else "failed"
@@ -939,20 +1001,23 @@ def _worker() -> None:
             log.info("job %s %s (rc=%s)", jid, job.status, job.returncode)
             # Opt-in autopilot: after a SUCCESSFUL index-changing job, restart
             # the warm query API so it serves the new state. The flag is read
-            # fresh from disk so the Settings toggle applies immediately.
+            # fresh from disk so the Settings toggle applies immediately. A job
+            # queued with params.restart_rag (a knowledge-map escalation's
+            # append, whose user goes on to the Query tab) restarts regardless.
             if (job.status == "done"
                     and job.kind in ("index_append", "index_rebuild",
-                                     "rebuild_bm25", "graph_embed", "route_pointers")):
+                                     "rebuild_bm25", "graph_embed", "route_pointers",
+                                     "versions_update")):
                 try:
                     auto = load_config().get("webui.auto_restart_rag", False)
                 except Exception:
                     auto = False
-                if str(auto).lower() == "true":
+                if _wants_rag_restart(job, auto):
                     try:
                         info = _restart_rag_api()
                         msg = (f"\n[manage_api] auto-restarted :{info['port']} "
                                f"(pid {info['killed_pid']} -> {info['new_pid']}) "
-                               f"— webui.auto_restart_rag is on\n")
+                               f"— {'the job asked for it' if job.params.get('restart_rag') is True else 'webui.auto_restart_rag is on'}\n")
                     except Exception as e:
                         msg = f"\n[manage_api] auto-restart failed: {e}\n"
                     try:
@@ -967,6 +1032,49 @@ def _worker() -> None:
 _load_job_records()
 
 threading.Thread(target=_worker, daemon=True, name="job-worker").start()
+
+
+_CONFIG_FILE = ROOT / "config.yaml"     # the file CFG was loaded from and Settings writes
+
+
+@lru_cache(maxsize=4)
+def _versioning_block(path: str, mtime_ns: int) -> dict:
+    import yaml
+    return (yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}).get("versioning") or {}
+
+
+def _vcfg() -> Config:
+    """CFG with the versioning block as config.yaml holds it now (read per request): a save of
+    versioning.* from Settings or the Vault tab applies at once, as the jobs already see it."""
+    p = _CONFIG_FILE
+    block = _versioning_block(str(p), p.stat().st_mtime_ns) if p.exists() else (CFG.get("versioning") or {})
+    return Config({**CFG._data, "versioning": block}, CFG.project_root)
+
+
+def _versions_timer() -> None:
+    """versioning.scan_every_min: queue a monitored scan every N minutes, unless a scan is
+    already queued or running. Read every minute, so a Settings change applies without a
+    restart; off (or blank) it only sleeps."""
+    from src.versioning.state import VersioningError, settings
+    last = time.monotonic()
+    while True:
+        time.sleep(60)
+        try:
+            s = settings(_vcfg())
+        except VersioningError as e:
+            log.warning("versions timer: %s", e)
+            continue
+        every = s["scan_every_min"] if s["enabled"] else None
+        if not every or time.monotonic() - last < every * 60:
+            continue
+        last = time.monotonic()
+        with _jobs_lock:
+            busy = any(j.kind == "versions_scan" and j.status in ("queued", "running") for j in _JOBS.values())
+        if not busy:
+            enqueue("versions_scan", {"scope": "monitored"})
+
+
+threading.Thread(target=_versions_timer, daemon=True, name="versions-timer").start()
 
 # ============================================================================
 # ChromaDB helpers (always paged)
@@ -1254,7 +1362,27 @@ def documents(q: str = "", domain: str = "", course: str = "",
         rows.append(d)
     rows.sort(key=lambda r: (-r["chunks"], r["source_file"]))
     limit = max(1, min(limit, 500))
-    return {"total": len(rows), "rows": rows[offset:offset + limit]}
+    page = rows[offset:offset + limit]
+    view = _versions_view()
+    if view is not None:                  # versioning on: each row's state (newest scan) and record
+        from src.versioning.state import norm_key
+        files, recs = view
+
+        def version(sf):
+            k = norm_key(sf)
+            rec = recs.get(k) or {}
+            return {"state": (files.get(k) or {}).get("state"), "basis": rec.get("basis"),
+                    "indexed_at": rec.get("indexed_at"), "keep_history": rec.get("keep_history"),
+                    "history": len(rec.get("history") or [])}
+
+        page = [{**r, "version": version(r["source_file"])} for r in page]
+    return {"total": len(rows), "rows": page}
+
+
+def _versions_view():
+    """(newest scan's files, records) for the version blocks, or None when versioning is off."""
+    from src.versioning.scan import payload_view
+    return payload_view(_vcfg())
 
 
 @app.get("/api/facets")
@@ -2362,8 +2490,124 @@ def vault_tree(path: str = "") -> dict:
             dirs.append({"name": entry.name, "path": entry_rel})
         elif entry.suffix.lower() in _TREE_EXTS:
             files.append(_file_row(entry, entry_rel, rag))
+    view = _versions_view()
+    if view is not None:                  # versioning on: each file's state in the newest scan
+        from src.versioning.state import iso_or_none, norm_key
+        for row in files:
+            e = view[0].get(norm_key(row["source_file"] or row["path"]))
+            ix = (e or {}).get("indexed") or {}
+            row["version"] = None if e is None else {
+                "state": e["state"], "basis": ix.get("basis"), "indexed_at": ix.get("indexed_at"),
+                "mtime": iso_or_none(e["mtime_ns"]), "touched_since_ingest": bool(e.get("touched_since_ingest"))}
     return {"root": root_rel, "path": here, "vault": str(vault),
             "dirs": dirs, "files": files}
+
+
+# ---- document versioning (src/versioning; off unless versioning.enabled) ----
+
+class VersionsScanIn(BaseModel):
+    scope: str = "all"                     # all | monitored | a vault-relative folder
+    indexed_only: bool = False
+    label: Optional[str] = None
+
+
+class VersionsAdoptIn(BaseModel):
+    source_files: list[str] = Field(default_factory=list)
+    all_unknown: bool = False
+    verify: bool = True
+
+
+class VersionsPlanIn(BaseModel):
+    source_files: list[str] = Field(default_factory=list)
+    all_modified: bool = False
+    allow_unknown: bool = False
+
+
+class VersionsUpdateIn(VersionsPlanIn):
+    confirm_embeds: bool = False
+
+
+class VersionsKeepIn(BaseModel):
+    source_files: list[str]
+    keep: Optional[int] = None             # null = versioning.keep_history
+
+
+def _versions_call(fn, *a, **kw):
+    """A versioning call whose refusal is a 400 naming why (404: no such scan or version)."""
+    from src.versioning.state import VersioningError
+    try:
+        return fn(*a, **kw)
+    except (VersioningError, FileNotFoundError) as e:
+        return _refuse(e)
+
+
+def _versions_job(kind: str, params: dict):
+    try:
+        return {"ok": True, "job": enqueue(kind, params).public()}
+    except (ValueError, KeyError) as e:     # versioning off, a bad scope or file list: _build_argv says which
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.get("/api/versions/status")
+def versions_status() -> dict:
+    from src.versioning.scan import status
+    return _versions_call(status, _vcfg())
+
+
+@app.post("/api/versions/scan")
+def versions_scan(body: VersionsScanIn) -> dict:
+    return _versions_job("versions_scan", {"scope": body.scope, "indexed_only": body.indexed_only,
+                                           "label": body.label})
+
+
+@app.get("/api/versions/changes")
+def versions_changes(scan: str = "latest", state: str = "changed", path: str = "") -> dict:
+    from src.versioning.scan import changes
+    return _versions_call(changes, _vcfg(), scan, state, path)
+
+
+@app.get("/api/versions/compare")
+def versions_compare(a: str, b: str) -> dict:
+    from src.versioning.scan import compare
+    return _versions_call(compare, _vcfg(), a, b)
+
+
+@app.post("/api/versions/adopt")
+def versions_adopt(body: VersionsAdoptIn) -> dict:
+    return _versions_job("versions_adopt", {"source_files": body.source_files,
+                                            "all_unknown": body.all_unknown, "verify": body.verify})
+
+
+@app.post("/api/versions/plan")
+def versions_plan(body: VersionsPlanIn) -> dict:
+    from src.versioning.update import plan
+    return _versions_call(plan, _vcfg(), files=body.source_files, all_modified=body.all_modified,
+                          allow_unknown=body.allow_unknown)
+
+
+@app.post("/api/versions/update")
+def versions_update(body: VersionsUpdateIn) -> dict:
+    return _versions_job("versions_update", {"source_files": body.source_files, "all_modified": body.all_modified,
+                                             "allow_unknown": body.allow_unknown,
+                                             "confirm_embeds": body.confirm_embeds})
+
+
+@app.post("/api/versions/keep")
+def versions_keep(body: VersionsKeepIn) -> dict:
+    from src.versioning.update import set_keep
+    return _versions_call(set_keep, _vcfg(), body.source_files, body.keep)
+
+
+@app.get("/api/versions/history")
+def versions_history(source_file: str) -> dict:
+    from src.versioning.update import history
+    return _versions_call(history, _vcfg(), source_file)
+
+
+@app.get("/api/versions/history/version")
+def versions_history_version(source_file: str, n: int) -> dict:
+    from src.versioning.update import history_version
+    return _versions_call(history_version, _vcfg(), source_file, n)
 
 
 # ---- graph / canvas lane: scope discovery + dry-run preview ----
@@ -2588,6 +2832,234 @@ def _canvas_backup_dir() -> Path:
         raise ValueError(f"canvas.backup_dir {d} is inside the vault; backups must live "
                          f"outside it")
     return d
+
+
+# ---- knowledge maps: escalate a fetched PDF; list / open / remove staged maps ----
+# A map is built by the `map` job into knowledge_map.staging_dir (outside the vault)
+# and is shown read-only in the Graph tab from there: it never enters the vault or
+# the index. A fetched PDF whose bytes are a vault file's is mapped (and, on request,
+# indexed) as THAT vault file, so one document keeps one identity: no second map,
+# no second set of chunks when the vault is ingested later.
+
+class KmEscalateIn(BaseModel):
+    name: str = Field(min_length=1)                      # a plain file name in the fetched list / inbox
+    where: Literal["converted", "inbox"] = "converted"
+    pages: Optional[str] = None                          # "A-B"; default the whole PDF
+    title: Optional[str] = Field(default=None, max_length=120)
+    index: bool = True                                   # also add the vault copy to the index
+    replace: bool = False                                # rebuild a map of the same bytes and pages
+
+
+class KmMapPathIn(BaseModel):
+    path: str = Field(min_length=1)                      # "<book>/<chapter>" under the staging folder
+
+
+def _km_staging() -> Path:
+    """The active vault's staging folder, resolved as the map job resolves it (from ROOT)."""
+    return CFG.path("knowledge_map.staging_dir")
+
+
+def _km_file(name: str, where: str) -> Path:
+    if not name or Path(name).name != name:
+        raise ValueError("give a plain file name from the list")
+    p = (_converted_dir() if where == "converted" else _inbox()) / name
+    if not p.is_file():
+        raise FileNotFoundError(f"{name} is not in the {'fetched files' if where == 'converted' else 'inbox'}")
+    if p.suffix.lower() != ".pdf":
+        raise ValueError(f"{name} is not a PDF: only PDFs can be mapped (fetch PDF links with the PDF format)")
+    return p
+
+
+def _km_source(p: Path) -> dict | None:
+    """What a map of `p` reads: the vault file with the same bytes, else `p` itself when it
+    lies inside the vault (the map harness reads only vault PDFs), else None."""
+    from src.knowledge_map import staged
+    vault = Path(CFG.get("parser.vault_path")).resolve()
+    twin = staged.find_twin(p, vault, skip_dirs=set(CFG.get("parser.skip_dirs") or []),
+                            exclude=[_inbox()])
+    if twin is not None:
+        return {"kind": "twin", "rel": twin.resolve().relative_to(vault).as_posix(), "path": str(twin)}
+    try:
+        rel = p.resolve().relative_to(vault).as_posix()
+    except ValueError:
+        return None
+    return {"kind": "fetched", "rel": rel, "path": str(p)}
+
+
+def _km_indexed(rel: str) -> bool:
+    manifest = build_manifest()
+    return rel in manifest or str(Path(rel)) in manifest
+
+
+def _km_busy(pdf_path: str, sha256: str | None = None) -> dict | None:
+    """A queued or running map job of this PDF: the same file (a job's `pdf` may be vault-
+    relative, as the map form sends it) or the same bytes (an escalation records sha256)."""
+    vault = Path(CFG.get("parser.vault_path"))
+    want = Path(pdf_path).resolve()
+    with _jobs_lock:
+        for jid in reversed(_ORDER):
+            j = _JOBS[jid]
+            if j.kind != "map" or j.status not in ("queued", "running"):
+                continue
+            same_bytes = sha256 is not None and j.params.get("sha256") == sha256
+            if same_bytes or (vault / str(j.params.get("pdf") or "")).resolve() == want:
+                return {"job_id": j.id, "status": j.status}
+    return None
+
+
+def _km_scope_matches(vault: Path, rel: str) -> int:
+    """How many vault PDFs an ingest_pdfs scoped by include_path=rel + include_files=[name]
+    picks up (PDFLoader: path substring, file name, no skip_roots once include_path is set)."""
+    name, sub = Path(rel).name.lower(), rel.lower()
+    n = 0
+    for root, _dirs, files in os.walk(vault):
+        for f in files:
+            if f.lower() == name and sub in (Path(root) / f).relative_to(vault).as_posix().lower():
+                n += 1
+    return n
+
+
+def _km_pages(p: Path) -> int:
+    import fitz
+    with fitz.open(p) as doc:
+        return len(doc)
+
+
+def _km_note(src: dict | None, p: Path) -> str:
+    if src is None:
+        return (f"{p.name} is outside the vault and no vault file has the same bytes, so it cannot be "
+                f"mapped here: a map must cite a file in the vault. Put the PDF in the vault, then map that copy.")
+    if src["kind"] == "twin":
+        return (f"Same file as the vault's {src['rel']}: the map (and the index, if you add it) use the "
+                f"vault copy, so the document is never stored twice.")
+    return f"Not in the vault yet: the map cites this fetched copy ({src['rel']})."
+
+
+@app.get("/api/km/inspect")
+def km_inspect(name: str, where: Literal["converted", "inbox"] = "converted"):
+    """What escalating this fetched PDF to a knowledge map would do."""
+    from src.knowledge_map import staged
+    try:
+        p = _km_file(name, where)
+        src = _km_source(p)
+        sha = staged.sha256_of(p)
+        indexed = bool(src) and _km_indexed(src["rel"])
+        return {"ok": True, "name": name, "where": where, "bytes": p.stat().st_size, "sha256": sha,
+                "pages": _km_pages(p), "source": src, "source_note": _km_note(src, p),
+                "indexed": indexed, "can_index": bool(src) and src["kind"] == "twin" and not indexed,
+                "title": Path(src["rel"] if src else name).stem,
+                "mapped": staged.mapped(_km_staging(), sha),
+                "busy": _km_busy(src["path"], sha) if src else None}
+    except (ValueError, FileNotFoundError) as e:
+        return _refuse(e)
+
+
+@app.post("/api/km/escalate")
+def km_escalate(body: KmEscalateIn):
+    """Queue a knowledge map of a fetched PDF (and, for a vault twin not yet indexed, its
+    ingest -> index_append first, which restarts :8051 so the Query tab sees it)."""
+    from src.knowledge_map import staged
+    try:
+        p = _km_file(body.name, body.where)
+        src = _km_source(p)
+        if src is None:
+            raise ValueError(_km_note(None, p))
+        n = _km_pages(p)
+        pages = (body.pages or f"1-{n}").strip()
+        m = re.fullmatch(r"(\d+)\s*-\s*(\d+)", pages)
+        if not m or not 1 <= int(m[1]) <= int(m[2]) <= n:
+            raise ValueError(f"pages must be A-B within 1-{n}, got {pages!r}")
+        a, b = int(m[1]), int(m[2])
+        title = (body.title or Path(src["rel"]).stem).strip()
+        folder = staged.folder_for(title, a, b)            # ValueError when the title has no letters
+    except (ValueError, FileNotFoundError) as e:
+        return _refuse(e)
+    sha = staged.sha256_of(p)
+    busy = _km_busy(src["path"], sha)
+    if busy:
+        return JSONResponse({"ok": False, "busy": busy, "error": (
+            f"a map of this document is already {busy['status']} (job {busy['job_id']}); "
+            f"wait for it or cancel it in the Jobs tab")}, status_code=409)
+    staging = _km_staging()
+    same = [s for s in staged.mapped(staging, sha) if s["pages"] == [a, b]]
+    taken = (staging / folder / "map.json").is_file() and not any(s["path"] == folder for s in same)
+    if taken:                                            # never overwritten, rebuild or not
+        return JSONResponse({"ok": False, "error": (
+            f"another document already has a map named {folder}; choose another title")}, status_code=409)
+    if same and not body.replace:
+        return JSONResponse({"ok": False, "already_mapped": same[0], "error": (
+            f"this document's pages {a}-{b} are already mapped ({same[0]['label']}): open it in the "
+            f"Graph tab, or rebuild it")}, status_code=409)
+    if body.replace:
+        for s in same:
+            staged.remove_map(staging, s["path"])
+        try:
+            staged.remove_map(staging, folder)           # a failed run's checkpoints, or a renamed one
+        except FileNotFoundError:
+            pass
+    jobs: list[Job] = []
+    indexed = _km_indexed(src["rel"])
+    if not body.index:
+        note = "Not added to the index (you chose map only)."
+    elif src["kind"] != "twin":
+        note = ("Not added to the index: this fetched copy is not a vault file. Promote it and use "
+                "Ingest inbox if you want to search it.")
+    elif indexed:
+        note = f"{src['rel']} is already in the index."
+    elif _km_scope_matches(Path(CFG.get("parser.vault_path")), src["rel"]) != 1:
+        note = (f"Not added to the index: other vault PDFs share the name and path of {src['rel']}, "
+                f"so an ingest scoped to it would take them too. Index it from the Ingest tab.")
+    else:
+        out = f"data/km_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}_chunks.jsonl"
+        # include_path is the file's own path (a substring scope) and include_files its name:
+        # exactly this one vault file. Never archive_processed: that MOVES the file.
+        j1 = enqueue("ingest_pdfs", {"include_path": src["rel"], "include_files": [Path(src["rel"]).name],
+                                     "output": out, "no_images": True})
+        jobs += [j1, enqueue("index_append", {"file": out, "restart_rag": True}, after=j1.id)]
+        note = f"{src['rel']} is added to the index first; the query API restarts when that is done."
+    jm = enqueue("map", {"pdf": src["path"], "pages": f"{a}-{b}", "title": title, "sha256": sha})
+    jobs.append(jm)
+    label = f"{title} · Pages {a}-{b}"
+    view = ["Open the Graph tab.",
+            f"Under “Knowledge maps”, click “{label}”.",
+            "Drag to move and scroll to zoom; click a node to read its summary, the quotes it rests "
+            "on and their pages."]
+    if body.index and src["kind"] == "twin":
+        view.append(f"Ask about it in the Query tab: answers cite {src['rel']}.")
+    return {"ok": True, "title": title, "pages": f"{a}-{b}", "folder": folder, "label": label,
+            "source": src, "jobs": [j.public() for j in jobs], "map_job": jm.public(),
+            "index": {"queued": len(jobs) > 1, "note": note}, "view": view}
+
+
+@app.get("/api/km/maps")
+def km_maps() -> dict:
+    """The active vault's finished knowledge maps, newest first."""
+    from src.knowledge_map import staged
+    staging = _km_staging()
+    return {"ok": True, "staging": str(staging), "maps": staged.list_maps(staging)}
+
+
+@app.get("/api/km/maps/canvas")
+def km_map_canvas(path: str):
+    """One staged map's JSON Canvas (read-only) and its summary."""
+    from src.knowledge_map import staged
+    try:
+        data, summary = staged.read_canvas(_km_staging(), path)
+    except (ValueError, FileNotFoundError) as e:
+        return _refuse(e)
+    return {"ok": True, "path": summary["path"], "data": data, "map": summary}
+
+
+@app.post("/api/km/maps/delete")
+def km_map_delete(body: KmMapPathIn):
+    """Remove one staged map folder (with its checkpoints). The vault and the index are
+    not touched: a map is never in either."""
+    from src.knowledge_map import staged
+    try:
+        staged.remove_map(_km_staging(), body.path)
+    except (ValueError, FileNotFoundError) as e:
+        return _refuse(e)
+    return {"ok": True, "removed": body.path}
 
 
 @app.get("/api/canvas/files")
@@ -3124,6 +3596,27 @@ EDITABLE_SETTINGS: dict[str, dict] = {
     "retrieval.sparse_backend":     {"kind": "enum", "restart": ":8051",
                                      "values": list(SPARSE_BACKENDS),
                                      "label": "Sparse (BM25) ranking engine"},
+    # Document versioning (src/versioning). The console reads these at boot (routes, the scan
+    # timer), its jobs per run: so :8052. kind "list" = vault-relative folders, written as a
+    # YAML flow list; the page may post them comma-separated.
+    "versioning.enabled":           {"kind": "enum", "restart": "none (read per request)",
+                                     "values": ["true", "false"],
+                                     "label": "Document versioning",
+                                     "desc": "Record which bytes each document was indexed from, scan for "
+                                             "changed documents and update them at chunk level, keeping "
+                                             "their previous versions. Off = every versions call refuses."},
+    "versioning.keep_history":      {"kind": "str",  "restart": "none (read per request)",
+                                     "label": "Previous versions kept per document (default)",
+                                     "desc": "A document's own number overrides it; 0 = keep none."},
+    "versioning.scopes":            {"kind": "list", "restart": "none (read per request)", "allow_empty": True,
+                                     "label": "Monitored folders (vault-relative, comma-separated; blank = the whole vault)"},
+    "versioning.scan_every_min":    {"kind": "str",  "restart": "none (read per request)", "allow_empty": True,
+                                     "label": "Scan the monitored folders every N minutes (blank = only when asked)"},
+    "versioning.max_embed_chunks":  {"kind": "str",  "restart": "none (read per request)",
+                                     "label": "Most chunks an update embeds without confirm_embeds"},
+    "versioning.carry_labels":      {"kind": "enum", "restart": "none (read per request)",
+                                     "values": ["true", "false"],
+                                     "label": "An updated document keeps its indexed domain / course / tags"},
 }
 
 
@@ -3475,11 +3968,14 @@ def _persist_section_keys(cfg_path: Path, changes: dict[str, Any]) -> list[str]:
         index = _yaml_key_index(lines)
         written: list[str] = []
         for dotted, value in changes.items():
-            sval = ("true" if value else "false") if isinstance(value, bool) else str(value)
-            if any(c in sval for c in "\r\n"):
-                raise ValueError(f"{dotted}: newlines not allowed")
-            _read_back(dotted, sval)            # a line YAML cannot read is never written
-            sval = _yaml_scalar(sval)
+            if isinstance(value, list):         # a list setting: a JSON flow sequence, which YAML reads as is
+                sval = json.dumps([str(v) for v in value], ensure_ascii=False)
+            else:
+                sval = ("true" if value else "false") if isinstance(value, bool) else str(value)
+                if any(c in sval for c in "\r\n"):
+                    raise ValueError(f"{dotted}: newlines not allowed")
+                _read_back(dotted, sval)            # a line YAML cannot read is never written
+                sval = _yaml_scalar(sval)
             hits = [(i, m) for i, path, m in index if path == dotted]
             if not hits:
                 raise ValueError(f"{dotted}: no such key in {cfg_path.name} — add it "
@@ -3654,6 +4150,18 @@ def settings_update(body: SettingsIn) -> dict:
         if not spec:
             return JSONResponse({"ok": False, "error": f"unknown setting {key!r}"},
                                 status_code=400)
+        if spec["kind"] == "list":          # vault-relative folders: a list, or the page's comma-separated text
+            folders = [_vault_rel(str(x)) for x in (value if isinstance(value, list) else str(value).split(","))
+                       if str(x).strip()]
+            bad = [f for f in folders if ".." in f.split("/") or re.match(r"^[A-Za-z]:", f)
+                   or "#" in f or any(ord(c) < 32 for c in f)]
+            if bad:
+                return JSONResponse({"ok": False, "error": f"{key}: {bad[0]!r} is not a vault-relative folder "
+                                                           f"(no '..', drive, '#' or control character)"},
+                                    status_code=400)
+            changes[key] = folders
+            restarts.add(spec["restart"])
+            continue
         # Enums whose members depend on this machine / this config are filled in
         # at request time, exactly as they are in GET /api/settings.
         if key == "generation.provider":
@@ -3710,6 +4218,8 @@ def settings_update(body: SettingsIn) -> dict:
     # back the blank GET /api/settings shows over a null rewrites nothing.
     if changes.get("canvas.augment.model") == "":
         changes["canvas.augment.model"] = "null"
+    if changes.get("versioning.scan_every_min") == "":       # blank = only when asked, written as null
+        changes["versioning.scan_every_min"] = "null"
     # Switching backend without switching model sends the OLD provider's model
     # id to the NEW endpoint, which fails at call time with a confusing 4xx.
     # Carry the new provider's default model along unless the caller set one.
@@ -3807,6 +4317,15 @@ def settings_update(body: SettingsIn) -> dict:
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < float("inf"):
                 refusal = (f"generation.audit.timeout_s must be a finite number of seconds greater "
                            f"than 0, got {v!r}")
+        for vkey, lo in (("versioning.keep_history", 0), ("versioning.max_embed_chunks", 1)):
+            if refusal is None and vkey in changes:
+                v = read_back(vkey)
+                if isinstance(v, bool) or not isinstance(v, int) or v < lo:
+                    refusal = f"{vkey} must be a whole number >= {lo}, got {v!r}"
+        if refusal is None and "versioning.scan_every_min" in changes:
+            v = read_back("versioning.scan_every_min")
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < float("inf")):
+                refusal = f"versioning.scan_every_min must be blank (null) or a number of minutes > 0, got {v!r}"
         if refusal is None and "generation.audit_mode" in changes:
             # the pair startup refuses: a mode other than full next to verify_citations: true
             resolve_mode(read_back("generation.audit_mode"),
@@ -5726,7 +6245,10 @@ VAULT_KEYS = ["parser.vault_path", "paths.chunks_file", "paths.chroma_dir",
               "embedding.query_prefix", "embedding.doc_prefix",
               "embedding.dimensions", "graph.embedding_provider",
               # Vault-relative (upload_dir) or one corpus's maps (staging_dir).
-              "ocr_studio.upload_dir", "knowledge_map.staging_dir"]
+              "ocr_studio.upload_dir", "knowledge_map.staging_dir",
+              # Labelled questions about ONE corpus: left global, every vault's
+              # Eval tab showed (and reviewed) another vault's questions.
+              "eval.sets_dir"]
 
 # What a key holds in a FRESH vault, and in a vault registered before the key
 # joined VAULT_KEYS (backfill), relative to that vault's own data dir. Keys
@@ -5742,6 +6264,7 @@ _VAULT_OWN_FILES = {
     "notebooks.figures_dir": "notebook_figures",
     "canvas.backup_dir": "canvas_backups",
     "knowledge_map.staging_dir": "canvas_maps/staging",
+    "eval.sets_dir": "eval_sets",
 }
 # Vault-relative values: another vault's folder names mean nothing here.
 _VAULT_FRESH_VALUES = {
@@ -6693,6 +7216,33 @@ def api_schema() -> dict:
                 "purpose": "one canvas parsed, plus the sha256 of its bytes that "
                            "a save must send back, and its indexed chunks",
                 "query": {"path": "vault-relative .canvas path"}},
+            "GET /api/km/inspect": {
+                "permission": "read",
+                "purpose": "what mapping a fetched (or inbox) PDF would do: page count, the vault file "
+                           "with the same bytes it would map instead, whether that is indexed, maps of "
+                           "the same bytes, a running map job",
+                "query": {"name": "plain file name", "where": "converted | inbox"}},
+            "POST /api/km/escalate": {
+                "permission": "mutating",
+                "purpose": "queue a knowledge map of a fetched PDF (the vault copy when one has the "
+                           "same bytes), after its ingest -> index_append (which restarts :8051) when "
+                           "index is true and the vault copy is not indexed; 409 when the same pages "
+                           "are already mapped (replace:true rebuilds) or a map job for it is running",
+                "body": {"name": "str", "where": "converted | inbox", "pages": "A-B? (default all)",
+                         "title": "str?", "index": "bool (default true)", "replace": "bool"}},
+            "GET /api/km/maps": {
+                "permission": "read",
+                "purpose": "the active vault's staged knowledge maps (knowledge_map.staging_dir), "
+                           "newest first: label, source file, pages, node / link counts"},
+            "GET /api/km/maps/canvas": {
+                "permission": "read",
+                "purpose": "one staged map's JSON Canvas, read-only (the Graph tab's Knowledge maps)",
+                "query": {"path": "<book>/<chapter> from GET /api/km/maps"}},
+            "POST /api/km/maps/delete": {
+                "permission": "destructive",
+                "purpose": "remove one staged map folder and its checkpoints (never the vault or "
+                           "the index: a map is in neither)",
+                "body": {"path": "<book>/<chapter>"}},
             "GET /api/canvas/embedder": {
                 "permission": "read",
                 "purpose": "graph mode's seed embedder: graph.embedding_provider, the <collection>__graph "
@@ -7160,6 +7710,68 @@ def api_schema() -> dict:
                            "JSONL row removal + queued rebuild). Vault files are "
                            "NEVER touched. Confirm the exact source_files first.",
                 "body": {"source_files": "list[str]", "rebuild": "bool"}},
+            "GET /api/versions/status": {
+                "permission": "read",
+                "purpose": "document versioning: its settings (enabled, keep_history, scopes, keep_scans, "
+                           "scan_every_min, max_embed_chunks, carry_labels), the newest scan (last_scan: file, "
+                           "created, label, scope, indexed_only, counts, by_folder), every saved scan and the "
+                           "staged knowledge maps whose PDF changed (maps_outdated). Works when off "
+                           "(enabled false); every other versions call then refuses naming versioning.enabled"},
+            "POST /api/versions/scan": {
+                "permission": "mutating",
+                "purpose": "queue a versions_scan job: every vault file in scope gets a state against the "
+                           "index and the records (unchanged | modified | unknown | new | missing | moved) "
+                           "in a saved snapshot. Reads the vault, writes only its snapshot",
+                "body": {"scope": "all | monitored (versioning.scopes) | a vault-relative folder",
+                         "indexed_only": "bool (leave new files out)", "label": "str?"}},
+            "GET /api/versions/changes": {
+                "permission": "read",
+                "purpose": "one snapshot's rows: source_file, path, state, current and indexed size/mtime, "
+                           "basis, touched_since_ingest, moved_to, lane, chunks, keep_history, history, "
+                           "updatable and why_not",
+                "query": {"scan": "latest | a snapshot file", "state": "changed (all but unchanged) | a state",
+                          "path": "folder prefix"}},
+            "GET /api/versions/compare": {
+                "permission": "read",
+                "purpose": "the files whose state, size or mtime differ between two snapshots",
+                "query": {"a": "snapshot file | latest", "b": "snapshot file | latest"}},
+            "POST /api/versions/adopt": {
+                "permission": "mutating",
+                "purpose": "queue a versions_adopt job: unknown documents (indexed, no record) get a record "
+                           "of their current bytes, verified when a re-parse equals the indexed (id, text) "
+                           "rows (md, canvas, code, notebooks; never pdf), else adopted (unverified)",
+                "body": {"source_files": "list[str]", "all_unknown": "bool (instead of source_files)",
+                         "verify": "bool (default true)"}},
+            "POST /api/versions/plan": {
+                "permission": "read",
+                "purpose": "what an update would do, per document: keep / meta_only / reembed / new / "
+                           "vanished chunk counts, label_changes and why_not (pdf, new, missing, moved, "
+                           "unknown without allow_unknown); totals, embeds, over_cap. Loads no model",
+                "body": {"source_files": "list[str]", "all_modified": "bool (instead of source_files)",
+                         "allow_unknown": "bool"}},
+            "POST /api/versions/update": {
+                "permission": "mutating",
+                "purpose": "queue a versions_update job: re-embeds only the chunks whose text changed, "
+                           "keeps each document's previous version (history), drops the old text from every "
+                           "other collection and the HyPE sidecar, rewrites the chunk JSONLs (with .bak) and "
+                           "rebuilds BM25 once. Refused past versioning.max_embed_chunks without "
+                           "confirm_embeds; index-changing (restarts :8051 like index_append). Run plan first",
+                "body": {"source_files": "list[str]", "all_modified": "bool", "allow_unknown": "bool",
+                         "confirm_embeds": "bool"}},
+            "POST /api/versions/keep": {
+                "permission": "destructive",
+                "purpose": "set documents' own history depth (null = versioning.keep_history) and prune "
+                           "their saved versions beyond it at once. Returns {ok, updated, pruned}",
+                "body": {"source_files": "list[str]", "keep": "int >= 0 | null"}},
+            "GET /api/versions/history": {
+                "permission": "read",
+                "purpose": "one document's saved previous versions: n, sha256, size, mtime, indexed_at, "
+                           "replaced_at, chunks",
+                "query": {"source_file": "str"}},
+            "GET /api/versions/history/version": {
+                "permission": "read",
+                "purpose": "the chunks (id, text, metadata) of one saved version",
+                "query": {"source_file": "str", "n": "int"}},
             "GET /api/eval/progress": {
                 "permission": "read",
                 "purpose": "eval review-queue progress: per suite {quota, total, "
@@ -7329,7 +7941,23 @@ def api_schema() -> dict:
                                "template": "str?", "title": "str? (short book title for the folder and canvas name)",
                                "dry_run": "bool"},
                     "note": "Builds a knowledge map into the staging folder (knowledge_map.staging_dir); "
-                            "never writes the vault or the index. Placing the canvas and ingesting it stay manual"},
+                            "never writes the vault or the index. The Graph tab shows it read-only "
+                            "(GET /api/km/maps); placing the canvas in the vault and ingesting it stay manual"},
+            "versions_scan": {"permission": "mutating",
+                              "params": {"scope": "all | monitored | vault-relative folder",
+                                         "indexed_only": "bool", "label": "str?"},
+                              "note": "document versioning (versioning.enabled): snapshot every file's state; "
+                                      "POST /api/versions/scan queues it"},
+            "versions_adopt": {"permission": "mutating",
+                               "params": {"source_files": "list[str] (no commas)", "all_unknown": "bool",
+                                          "verify": "bool (default true)"},
+                               "note": "records unknown documents' current bytes (verified or adopted); "
+                                       "POST /api/versions/adopt queues it"},
+            "versions_update": {"permission": "mutating",
+                                "params": {"source_files": "list[str] (no commas)", "all_modified": "bool",
+                                           "allow_unknown": "bool", "confirm_embeds": "bool"},
+                                "note": "chunk-level update keeping previous versions; index-changing, so "
+                                        "it restarts :8051 like index_append. POST /api/versions/plan first"},
         },
         "restart_after_index_change": "python -m uvicorn serve_api:app --host "
                                       "127.0.0.1 --port 8051",

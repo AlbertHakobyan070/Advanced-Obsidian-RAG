@@ -9,6 +9,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import re
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -20,14 +21,14 @@ from pydantic import BaseModel, ValidationError
 
 from src.ocr_studio.pages import atomic_write
 
-from .assemble import apply_caps, build_map, merge_nodes, render_canvas
+from .assemble import one_per_pair, apply_caps, build_map, merge_nodes, render_canvas
 from .config import KMConfig, load_km_config
 from .coverage import gaps, heading_spans, need
 from .graph import Edge, Node, edge_id, node_id, slug
 from .llm_step import Budget, BudgetExceeded, StepRunner, UnitFailed
 from .locate import PageText, locate
 from .schema import Classification, Extraction, Links, Revision, Revisions, Verdicts
-from .scout import Unit, scout
+from .scout import Heading, Unit, alias_articles, article_count, scout, unit_for
 from .steps import (classify, extract_prompt, extract_unit, link, node_target, prompt_versions,
                     trim_nodes, verify_edges, verify_nodes)
 from .templates import check_extraction, load_templates
@@ -220,7 +221,9 @@ def run_map(cfg, pdf: Path, *, chapter: str | None = None, pages: tuple[int, int
             tpl, reason = templates[c.template], c.reason
         rec.update(template=tpl.name, classifier_reason=reason)
         chapter_chars = sum(u.chars for u in sc.units)
-        targets = {u.id: node_target(u.chars, chapter_chars, kcfg.node_cap) for u in sc.units}
+        # A statute gets at least one node per article heading in the unit (its own count of rules).
+        targets = {u.id: max(node_target(u.chars, chapter_chars, kcfg.node_cap), article_count(u.text))
+                   for u in sc.units}
 
         if dry_run:
             rec["plan"] = [{"unit": u.id, "section": u.section_id, "pages": [u.page_start, u.page_end],
@@ -261,14 +264,17 @@ def run_map(cfg, pdf: Path, *, chapter: str | None = None, pages: tuple[int, int
 
         def take(ext: Extraction, u, unit_id: str) -> list[Node]:
             nonlocal discarded
-            titles = {slug(n.title) for n in ext.nodes}
+
+            def al(s: str) -> str:          # "Art. 181" -> "Art. 18.1" where the text layer dropped a superscript
+                return alias_articles(s, sc.article_aliases)
+            titles = {slug(al(n.title)) for n in ext.nodes}
             for e in ext.edges:
-                s, t = _slug_or_none(e.source), _slug_or_none(e.target)
+                s, t = _slug_or_none(al(e.source)), _slug_or_none(al(e.target))
                 if s in titles and t in titles:
                     raw_edges.append((s, t, e.type, e.quote))
                 else:
                     discarded += 1
-            return [Node(node_id(n.kind, n.title), n.kind, n.title, n.summary, u.section_id, unit_id,
+            return [Node(node_id(n.kind, al(n.title)), n.kind, al(n.title), al(n.summary), u.section_id, unit_id,
                          n.importance, list(n.quotes)) for n in ext.nodes]
 
         def extract_fresh(u, short=None):
@@ -349,9 +355,11 @@ def run_map(cfg, pdf: Path, *, chapter: str | None = None, pages: tuple[int, int
         if short and not imported:
             fresh = []
             for i, g in enumerate(short, 1):
-                u = next(u for u in sc.units if u.page_start <= g.span.page <= u.page_end)
+                u = unit_for(sc.units, Heading(g.span.title, g.span.page))
                 hi = text._page_at(g.span.end - 1)
                 body = "\n".join(sc.pages[p] for p in range(g.span.page, hi + 1))
+                at = re.search(r"\s+".join(map(re.escape, g.span.title.split())), body)
+                body = body[at.start():] if at else body      # the text under the heading, not the page above it
                 part = Unit(f"{slug(g.span.title)[:40]}-p{g.span.page}", u.section_id, g.span.page, hi,
                             body, len(body))
                 progress(f"[{i}/{len(short)}] gap-fill {part.id}: {len(g.have)} of {g.need} nodes")
@@ -434,6 +442,11 @@ def run_map(cfg, pdf: Path, *, chapter: str | None = None, pages: tuple[int, int
                 e.quote, e.pages, e.status = None, (), "inferred"
                 ec["downgraded"] += 1
 
+        edges, pair_rejects = one_per_pair(edges)
+        rejects += pair_rejects
+        ec["duplicates"] += len(pair_rejects)
+        cap = max(cap, sum(article_count(u.text) for u in sc.units))   # a statute keeps one node per article
+        rec["coverage"]["node_cap"] = cap
         kept, kept_edges, cap_rejects = apply_caps(verified, edges, dataclasses.replace(kcfg, node_cap=cap))
         rejects += cap_rejects
         rec["counts"].update(kept=len(kept), dropped=dict(Counter(r["reason"] for r in rejects)))

@@ -262,6 +262,22 @@ def test_write_sparse_meta_sidecar(tmp_path):
     assert data["count"] == 173606 and data["built_at"]
 
 
+def test_bm25_from_texts_scores_exactly_like_the_token_lists():
+    """from_texts tokenizes straight to ids (one shared vocabulary): the
+    161k-doc main corpus no longer holds a str object per token, which peaked
+    at 4.7 GiB and got index --append OOM-killed in the Mac's container. The
+    index it builds must score every query exactly as the old token lists did,
+    including a doc with no tokens (Armenian) and an unknown query word."""
+    import numpy as np
+    from src.embeddings.embedder import BM25Index, _tokenize
+    texts = ["Bank capital ratio and liquidity norms", "Կենտրոնական բանկ",
+             "liquidity coverage ratio, ratio again", "", "Loans: 12% rate, loan terms"]
+    old, new = BM25Index([_tokenize(t) for t in texts]), BM25Index.from_texts(texts)
+    for q in ("ratio", "liquidity ratio", "loan 12", "zzz unknown", "ratio zzz", ""):
+        assert np.array_equal(old.get_scores(_tokenize(q)), new.get_scores(_tokenize(q))), q
+    assert BM25Index.from_texts([]).get_scores(["x"]).shape == BM25Index([]).get_scores(["x"]).shape
+
+
 # ---- ingest_canvas: the graph lane's job contract ----
 
 @pytestmark_console

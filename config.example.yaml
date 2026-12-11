@@ -743,6 +743,11 @@ graph:
   bridge_max_total: 20         # bridge chunks in one traversal; NOT counted in max_total
   same_as_min_chars: 4         # a normalised title shorter than this never joins two canvases
   same_as_max_canvases: 4      # a title found in more canvases than this is generic and joins none
+  # The active vault's staged knowledge maps (knowledge_map.staging_dir, built by the
+  # `map` job) are walked beside the canvas lane: seeded from map nodes by the dense
+  # embedder, along the map's edges, and every reached node bridged to its PDF's own
+  # indexed page chunks, which are what an answer cites. Maps are never indexed.
+  knowledge_maps: true
 
 # Where a chunk's evidence comes from, shown to agents (POST /evidence_pack) and,
 # when switched on below, to the generator:
@@ -1162,9 +1167,27 @@ knowledge_map:
   scout:
     window_pages: 8         # pages per sampling window
     max_scanned_ratio: 0.2  # refuse a range with more scanned (no text layer) pages than this
+    # A --pages range with two or more whole lines matching one of these regexes ("CHAPTER 2",
+    # "ԳԼՈՒԽ 3") is cut into those chapters instead of page windows. Absent = these defaults; [] = off.
+    section_patterns:
+      - '(?:CHAPTER|Chapter|PART|Part|SECTION|Section)\s+(?:[IVXLCDM]+|\d+)[.:]?'
+      - '(?:ԳԼՈՒԽ|Գլուխ|ԲԱԺԻՆ|Բաժին|ՄԱՍ|Մաս)\s+(?:[IVXLCDM]+|\d+)[.:։]?'
   # Coverage: after the first verify pass, a heading with fewer kept nodes than its length needs
   # gets a gap-fill extract call over its pages (an --import-extract run only reports it).
   coverage:
     heading_min_ratio: 1.15 # a line set this many times the body font size is a heading
     min_section_chars: 400  # a heading with less text than this under it is not checked
     chars_per_node: 2000    # a heading needs one kept node per this many characters; 0 turns gap-fill off
+
+# Document versioning: which indexed documents changed since indexing (scans), and chunk-level
+# updates of them that keep their previous versions. Its files follow the active vault's data dir:
+# <paths.chunks_file folder>/versions/ (state.json, scans/, history/). Not a re-ingest: an update
+# re-embeds only the chunks whose text changed.
+versioning:
+  enabled: false        # record fingerprints, scan, update. Off = today's behaviour, every versions endpoint/command refuses naming this key
+  keep_history: 1       # previous versions kept per document; a document's own number (Vault/Documents tab, POST /api/versions/keep) overrides it; 0 = keep none
+  scopes: []            # monitored vault folders (vault-relative) for "Scan monitored"; [] = the whole vault
+  keep_scans: 30        # saved scan snapshots kept (oldest pruned)
+  scan_every_min: null  # null = scan only when asked; N = the console queues a monitored scan every N minutes
+  max_embed_chunks: 2000  # an update that would embed more is refused unless confirm_embeds
+  carry_labels: true    # an updated document keeps the domain/course/tags its indexed rows carry (retag survives an update)

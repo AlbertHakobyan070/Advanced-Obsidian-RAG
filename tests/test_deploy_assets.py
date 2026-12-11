@@ -211,6 +211,34 @@ def test_mac_demo_activates_eg2_and_turns_hype_off(tmp_path, hype):
     assert plain["retrieval"]["hype"]["enabled"] == src["retrieval"]["hype"]["enabled"]
 
 
+def test_mac_demo_reads_eval_sets_from_the_data_volume(tmp_path):
+    """/app/eval/sets is inside the image, so every refresh emptied the Mac's Eval tab;
+    /app/data is the Mac's ~/RAG/noetrix/data, which survives a recreate."""
+    demo = yaml.safe_load(_personal(tmp_path, _with_claude(_live_config_text()), "--mac-demo"))
+    assert demo["eval"]["sets_dir"] == "data/eval_sets"
+
+
+def test_mac_demo_maps_with_claude_and_the_map_config_still_loads(tmp_path):
+    """Knowledge maps on the Mac: every role on Claude at effort low, Claude-only
+    fallbacks (no freellmapi left), other role keys kept, and the harness accepts it
+    (reverify shares no model with verify)."""
+    from src.knowledge_map.config import load_km_config
+    from src.utils.config_loader import Config
+    live = _with_claude(_live_config_text())
+    demo = yaml.safe_load(_personal(tmp_path, live, "--mac-demo"))
+    km, src = demo["knowledge_map"], yaml.safe_load(live)["knowledge_map"]
+    for role in ("classify", "extract", "link", "verify", "reverify"):
+        assert km[role]["provider"] == "claude" and km[role]["effort"] == "low"
+        assert km[role]["max_tokens"] == src[role]["max_tokens"]
+        assert all(f["provider"] == "claude" for f in km[role]["fallbacks"])
+    assert km["extract"]["max_unit_chars"] == src["extract"]["max_unit_chars"]
+    assert km["reverify"]["fallbacks"] == [] and km["extract"]["model"] == "claude-sonnet-5-5"
+    demo["parser"]["vault_path"] = str(tmp_path / "vault")
+    demo["knowledge_map"]["staging_dir"] = str(tmp_path / "staging")
+    kcfg = load_km_config(Config(demo, tmp_path))
+    assert kcfg.roles["verify"].model == "claude-sonnet-5-5"
+
+
 def test_mac_demo_refuses_an_eg2_entry_its_sidecar_would_reject(tmp_path):
     """The demo sidecar truncates at 1024 tokens, and the client refuses a sidecar whose
     cap differs from the entry's: fail on the PC, not on every query on the Mac."""

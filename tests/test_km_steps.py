@@ -63,7 +63,7 @@ PAGES = {
 
 def test_prompts_load_with_versions():
     v = prompt_versions()
-    assert v == {"map_classify": 1, "map_extract": 4, "map_link": 2, "map_verify": 2, "map_trim": 1}
+    assert v == {"map_classify": 1, "map_extract": 4, "map_link": 3, "map_verify": 2, "map_trim": 1}
     for name in v:
         p = load_prompt(name)
         assert p["system"].strip() and p["user"].strip()
@@ -168,7 +168,7 @@ def test_link_drops_bad_edges_and_keeps_the_rest(bad):
     first = f.users[0]
     assert "concept-ledger" in first and "A journal is a book of original entry" in first
     assert "at most 4" in f.systems[0] + first
-    assert "a paraphrase that was never found" not in first   # the located quote is shown
+    assert "a paraphrase that was never found" not in first   # the located quotes are shown
     assert "A ledger records every transaction in the order" in first
     assert "6 to 25 words" in f.systems[0]
 
@@ -283,3 +283,15 @@ def test_graph_ids():
     assert node_id("concept", "Document Model (JSON)") == "concept-document-model-json"
     assert edge_id("a", "b", "uses") == edge_id("a", "b", "uses") != edge_id("b", "a", "uses")
     assert re.fullmatch(r"e-[0-9a-f]{10}", edge_id("a", "b", "uses"))
+
+
+def test_link_shows_every_located_quote():
+    t = load_templates()["concept"]
+    a = _node("Ledger", "A ledger records every transaction in the order", 12)
+    a.located.append(("Later remarks follow here for the ledger", (13,)))
+    nodes = [a, _node("Journal", "A journal is a book of original entry", 13)]
+    f = Factory({"edges": []})
+    r, _ = _runner(f)
+    link(r, nodes, t, quote_words=QW)
+    assert "A ledger records every transaction in the order" in f.users[0]
+    assert "Later remarks follow here for the ledger" in f.users[0]

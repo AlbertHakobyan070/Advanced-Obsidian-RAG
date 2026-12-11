@@ -178,6 +178,7 @@ def test_graph_expand_route_passes_new_fields(monkeypatch):
 
     graph = SimpleNamespace(enabled=True, file_type="canvas", expand=expand,
                             seed_from_ids=lambda ids: ([_doc("c1")], []),
+                            walk_maps=lambda *a, **k: None,      # no knowledge map is staged
                             attach_routed_ids=lambda nodes: None)
     api = _route(monkeypatch, SimpleNamespace(graph=graph))
     labelled = True

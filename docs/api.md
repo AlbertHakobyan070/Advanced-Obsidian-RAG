@@ -948,6 +948,25 @@ also seeds the notes its search returned.
   (`src/ingestion/obsidian_parser.py`); `wikilinks_truncated` counts the notes
   that reach that cap.
 
+#### Knowledge maps in the walk
+
+With `graph.knowledge_maps` on (the default), the walk also covers the active
+vault's staged [knowledge maps](knowledge-maps.md), which are never indexed:
+
+- **Seeding.** A question first finds the mapped PDF's best-matching pages among
+  its own indexed chunks. The map nodes resting on those pages become seeds, and
+  the rest are ranked by how close their title and summary are to the question.
+- **Walking.** The walk follows the map's stated and inferred edges under the
+  same `max_per_hop`, `max_total`, `direction` and `edge_types` rules as a
+  canvas walk. A map's structural part-of edges are skipped.
+- **Bridging.** Each map node reached is bridged to the PDF chunks on the pages
+  its quotes cite. Its `routed_ids` are those chunks, so `/answer` and the
+  console's graph answer cite the document, never the generated map text.
+
+`seeds` may name map nodes as `km:<map>#<node>` ids from an earlier result.
+A map node carries `kind: "map"`, its `map_title`, its pages and its summary. A
+map whose PDF is not indexed yet still walks, with a note and no bridges.
+
 ### Evidence pack
 
 **`POST /evidence_pack`** is one call for a multi-part question. The calling
@@ -1351,6 +1370,30 @@ Behaviour worth relying on:
 Verifying is the human check that makes a drafted question trustworthy, so a
 client should confirm each verify, reject or edit with the operator rather than
 looping over the queue.
+
+### Document versioning
+
+Which indexed documents changed since they were indexed, and chunk-level updates
+of them that keep their previous versions. It is off by default
+(`versioning.enabled`). Every call below except `status` refuses with a `400`
+naming that key while it is off. See [Document versioning](versioning.md).
+
+| Endpoint | Tier | Behaviour |
+|---|---|---|
+| `GET /api/versions/status` | `read` | Settings, the newest scan (`counts`, `by_folder`) and the snapshot list. |
+| `POST /api/versions/scan` | `mutating` | `{scope: "all"\|"monitored"\|<folder>, indexed_only, label}` queues `versions_scan`. |
+| `GET /api/versions/changes` | `read` | `?scan=latest\|<file>&state=changed\|<state>&path=<folder>`: rows with `state`, indexed and current size and mtime, `basis`, `keep_history`, `history`, `updatable` and `why_not`. |
+| `GET /api/versions/compare` | `read` | `?a=<scan>&b=<scan>`: the files whose state, size or mtime differ. |
+| `POST /api/versions/adopt` | `mutating` | `{source_files \| all_unknown, verify}` queues `versions_adopt`. |
+| `POST /api/versions/plan` | `read` | `{source_files \| all_modified, allow_unknown}`: per file `keep`, `meta_only`, `reembed`, `new`, `vanished`, `label_changes` and `why_not`, plus `totals`, `embeds` and `over_cap`. Synchronous; it embeds nothing. |
+| `POST /api/versions/update` | `mutating` | `{source_files \| all_modified, allow_unknown, confirm_embeds}` queues `versions_update`, which changes the index. One refused document refuses the batch. |
+| `POST /api/versions/keep` | `destructive` | `{source_files, keep: int \| null}` sets a document's history depth (`null` returns it to `versioning.keep_history`) and prunes at once. |
+| `GET /api/versions/history` | `read` | `?source_file=`: the kept versions. |
+| `GET /api/versions/history/version` | `read` | `?source_file=&n=`: that version's chunks. |
+
+When versioning is on, `/api/vault/tree` rows and `/api/documents` rows also
+carry a `version` block. The `versioning.*` settings are read per request, so a
+saved change needs no restart.
 
 ### Which service do I call?
 

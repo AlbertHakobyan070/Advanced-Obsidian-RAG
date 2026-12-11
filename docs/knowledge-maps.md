@@ -119,6 +119,15 @@ The canvas lane stamps the chunks `provenance: generated`, so how they enter
 answers follows the `provenance` settings. Moving the canvas later changes its
 path and therefore its chunk ids, so choose its final place before ingesting.
 
+## Walking a map in graph mode
+
+A staged map is never indexed, but graph mode walks it: with `graph.knowledge_maps`
+on (the default), `POST /graph/expand`, `POST /evidence_pack` with `graph: true`
+and the console's graph view seed from the map nodes on the PDF's best-matching
+pages, follow the map's edges, and bridge every node to the PDF chunks on its
+quoted pages. Answers cite those pages, never the map. The API reference's
+graph-mode section has the details.
+
 ## Settings
 
 Everything is under `knowledge_map:` in `config.yaml` (staging folder, grounding

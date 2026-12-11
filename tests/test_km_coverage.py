@@ -67,3 +67,13 @@ def test_gap_line_names_what_is_there():
     assert Gap(s, ["Clerk"], 1, False).line() == \
         "Ledgers (already in the map: Clerk; still missing: a node for this heading's own idea)"
     assert Gap(s, ["Clerk"], 1, False).target == 1 and Gap(s, ["A", "B"], 3, True).target == 1
+
+
+def test_a_hub_heading_needs_no_node_named_after_it():
+    """A chapter heading the scout made a section of is already on the map as its group."""
+    text = PageText(PAGES)
+    spans, _ = heading_spans([Heading("Ledgers", 1, hub=True), Heading("Controls", 2)], text, 10)
+    n = [node("Double Entry", "Double entry means every debit has a credit", 2)]
+    short = gaps(spans, n, text, chars_per_node=10_000)
+    assert [(g.span.title, g.named, g.target) for g in short] == [("Ledgers", True, 1), ("Controls", False, 1)]
+    assert "still missing" not in short[0].line()

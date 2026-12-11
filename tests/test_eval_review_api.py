@@ -351,3 +351,34 @@ def test_sets_dir_is_a_config_key_in_both_configs(name):
     if not path.exists():
         pytest.skip(f"no {name} in this checkout")
     assert load_config(path).get("eval.sets_dir") == "eval/sets"
+
+
+# ---- per-vault sets -------------------------------------------------------------
+
+def test_each_vault_gets_its_own_eval_sets(management_module, monkeypatch, tmp_path):
+    """eval.sets_dir moves with the vault: a new vault starts with an empty folder of
+    its own, and a vault registered before the key existed is backfilled beside its
+    own chunks. Never another vault's questions in its Eval tab."""
+    m = management_module
+    assert "eval.sets_dir" in m.VAULT_KEYS
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    registry = tmp_path / "data" / ".vault_registry.json"
+    monkeypatch.setattr(m, "_VAULT_REGISTRY", registry)
+    new, old = tmp_path / "Vault B", tmp_path / "Old Vault"
+    new.mkdir()
+    old.mkdir()
+    registry.parent.mkdir()
+    registry.write_text(json.dumps({"vaults": [{"path": str(old), "label": "old", "settings": {
+        "parser.vault_path": old.as_posix(), "paths.chunks_file": "data/chunks.jsonl"}}]}),
+        encoding="utf-8")
+
+    def sets_dir():
+        return yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))["eval"]["sets_dir"]
+
+    assert sets_dir() == "eval/sets"                     # the active vault keeps what it had
+    m.vaults_switch(m.VaultSwitchIn(path=str(new)))
+    assert sets_dir() == "data/vaults/vault_b/eval_sets"
+    m.vaults_switch(m.VaultSwitchIn(path=str(old)))
+    assert sets_dir() == "data/eval_sets"
+    m.vaults_switch(m.VaultSwitchIn(path=str(new)))
+    assert sets_dir() == "data/vaults/vault_b/eval_sets"

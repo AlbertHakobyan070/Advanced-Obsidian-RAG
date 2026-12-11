@@ -126,12 +126,15 @@ def test_missing_section_raises(tmp_path):
 
 def test_templates_load():
     ts = load_templates()
-    assert set(ts) == {"concept", "comparison", "procedure", "outline"}
+    assert set(ts) == {"concept", "comparison", "procedure", "statute", "outline"}
     assert ts["concept"].edge_types == NAVIGATOR_TEN
     assert ts["concept"].layer_edges == ("prerequisite-of", "leads-to")
     assert ts["comparison"].layer_edges == ()
     assert ts["procedure"].layer_edges == ("precedes",)
     assert ts["outline"].layer_edges == ("leads-to",)
+    assert "leads-to" not in ts["statute"].edge_types   # a law's relations are named, not reading order
+    assert "Art." in ts["statute"].guidance
+    assert ts["statute"].layer_edges == ()              # a law reads in article order, not by inferred chains
     for t in ts.values():
         assert t.purpose and t.guidance and t.node_kinds
         assert set(t.layer_edges) <= set(t.edge_types)

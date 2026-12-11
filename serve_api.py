@@ -92,6 +92,7 @@ from src.generation.citation_audit import AUDIT_MODES
 from src.generation.generator import Generator, StageMark
 from src.generation.stream_display import DisplayText
 from src.llm.llm_client import REASONING_EFFORTS, LLMClient, efforts_for
+from src.knowledge_map.walk import KM_PREFIX
 from src.pipeline import RAGPipeline
 from src.profiles import fill, load_profiles
 from src.retrieval.evidence_pack import build_evidence_pack
@@ -1546,12 +1547,15 @@ def graph_expand(body: GraphExpandIn) -> dict:
                    + ("both were given" if has_q else "neither was given"))
 
     missing: list[str] = []
+    # 'km:<map>#<node>' ids seed the staged-map walk; every other id is a chunk's.
+    map_ids = [] if has_q else [str(s) for s in body.seeds if str(s).startswith(KM_PREFIX)]
     try:
         if has_q:
             seeds = graph.seed_from_query(
                 body.q.strip(), seed_top_k=body.seed_top_k, rerank=body.rerank)
         else:
-            seeds, missing = graph.seed_from_ids([str(s) for s in body.seeds])
+            chunk_ids = [str(s) for s in body.seeds if not str(s).startswith(KM_PREFIX)]
+            seeds, missing = graph.seed_from_ids(chunk_ids) if chunk_ids else ([], [])
             if missing:
                 # A seed the index does not hold is a caller error worth
                 # naming, not a silently smaller traversal.
@@ -1567,20 +1571,36 @@ def graph_expand(body: GraphExpandIn) -> dict:
         return {"error": f"Seeding failed ({type(e).__name__}: {e})",
                 "nodes": [], "tree": []}
 
-    if not seeds:
+    walk = {"depth": body.depth, "max_per_hop": body.max_per_hop, "max_total": body.max_total}
+    try:
+        # The active vault's staged knowledge maps, walked beside the canvas lane
+        # (None: graph.knowledge_maps is off or no map is staged).
+        map_walk = graph.walk_maps(
+            body.q.strip() if has_q else None, seed_ids=map_ids or None,
+            seed_top_k=body.seed_top_k, direction=body.direction,
+            edge_types=body.edge_types, **walk)
+    except ValueError as e:              # an unknown map node id: a caller error, named
+        raise HTTPException(status_code=400, detail={"error": str(e)}) from e
+    except Exception as e:
+        return {"error": f"Knowledge-map walk failed ({type(e).__name__}: {e})",
+                "nodes": [], "tree": []}
+
+    if not seeds and not (map_walk and map_walk["stats"]["map_seeds"]):
         return {"nodes": [], "tree": [], "cross_edges": [],
                 "stats": {"seeds": 0, "nodes": 0, "edges": 0,
                           "truncated_at": None},
-                "note": f"no {graph.file_type} chunks matched — this mode "
-                        f"only traverses the {graph.file_type} lane"}
+                "note": f"no {graph.file_type} chunks matched"
+                        + ("" if map_walk else " and no knowledge map is staged for this vault")
+                        + f" — this mode traverses the {graph.file_type} lane and the "
+                          "vault's staged knowledge maps"}
 
     try:
-        result = graph.expand(seeds, depth=body.depth,
-                              max_per_hop=body.max_per_hop,
-                              max_total=body.max_total,
+        result = graph.expand(seeds, **walk,
                               bridges=body.bridges, cross_canvas=body.cross_canvas,
                               wikilinks=body.wikilinks, direction=body.direction,
                               edge_types=body.edge_types)
+        if map_walk:
+            result = graph.merge_walks(result, map_walk)
         # The map view only (graph_search walks never pay for it): each generated
         # node's routed_ids, which the console sends /answer in its place.
         graph.attach_routed_ids(result["nodes"])
@@ -1594,7 +1614,8 @@ def graph_expand(body: GraphExpandIn) -> dict:
         node["text"] = (text if len(text) <= cap
                         else text[: cap - 1].rstrip() + "…") if cap else None
     result["q"] = body.q
-    result["seed_ids"] = [d.id for d in seeds]
+    result["seed_ids"] = [d.id for d in seeds] + [
+        n["id"] for n in result["nodes"] if n.get("kind") == "map" and n["depth"] == 0]
     result["seeded_by"] = "query" if has_q else "ids"
     result["file_type"] = graph.file_type
     result["ms"] = int((time.perf_counter() - t0) * 1000)

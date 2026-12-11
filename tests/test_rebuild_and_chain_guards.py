@@ -112,6 +112,15 @@ def test_a_chained_job_runs_when_its_predecessor_is_done(jobs):
     assert m._skip_if_blocked(job) is False and job.status == "queued"
 
 
+def test_a_sigkilled_job_says_why_its_log_stops(management_module):
+    """rc -9 leaves no traceback (job 3813842a12 on the Mac just stopped at
+    'Tokenizing'): the log gets a line naming the out-of-memory killer."""
+    note = management_module._killed_note(-9)
+    assert "SIGKILL" in note and "out-of-memory" in note and "Retry" in note
+    for rc in (0, 1, 3, -15):
+        assert management_module._killed_note(rc) is None
+
+
 def test_an_unchained_job_is_never_blocked(jobs):
     job = _job(jobs, "solo", "queued")
     assert jobs._skip_if_blocked(job) is False

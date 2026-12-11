@@ -40,6 +40,7 @@ import unicodedata
 from typing import Any
 
 from src.ingestion.canvas_loader import decode_canvas_edges, decode_canvas_files, norm_vault_path as _norm_path
+from src.knowledge_map.walk import load_maps, node_id as _km_node_id, node_pages, parse_node_id, seed_text
 from src.ingestion.obsidian_parser import MAX_WIKILINKS as _WIKILINKS_CAP   # parse_file stores extract_wikilinks(body)[:MAX_WIKILINKS]; stdlib + yaml at import
 from src.retrieval.retriever import RetrievedDoc
 from src.utils.config_loader import Config
@@ -252,6 +253,8 @@ class GraphExpander:
         same_as_min_chars: int = 4,
         same_as_max_canvases: int = 4,
         provenance_rule: ProvenanceRule | None = None,
+        knowledge_maps: bool = False,
+        km_staging=None,
     ):
         for key, value in (("target_max_chunks", target_max_chunks), ("bridge_max_total", bridge_max_total),
                            ("same_as_min_chars", same_as_min_chars),
@@ -283,6 +286,11 @@ class GraphExpander:
         # Labels each node's provenance (spec §5.5). None only in direct
         # constructions; from_config always passes the rule.
         self.provenance_rule = provenance_rule
+        # Staged knowledge maps (graph.knowledge_maps): walked from map.json in
+        # knowledge_map.staging_dir, never indexed. None staging = no maps to walk.
+        self.knowledge_maps = bool(knowledge_maps)
+        self.km_staging = km_staging
+        self._km_vecs: dict[str, tuple] = {}
         self._cindex = None
         self._sparse_links = None
 
@@ -316,6 +324,9 @@ class GraphExpander:
             same_as_min_chars=int(cfg.get("graph.same_as_min_chars", 4)),
             same_as_max_canvases=int(cfg.get("graph.same_as_max_canvases", 4)),
             provenance_rule=provenance_rule(cfg),
+            knowledge_maps=bool(cfg.get("graph.knowledge_maps", True)),
+            km_staging=(cfg.path("knowledge_map.staging_dir")
+                        if cfg.get("knowledge_map.staging_dir") else None),
         )
 
     # ---- seeding ----
@@ -841,6 +852,268 @@ class GraphExpander:
             note += [r for r in rows[:self.target_max_chunks] if r.id not in have]
         return [(_node_key(rows[0].metadata), rows) for rows in out.values()]
 
+    # ---- staged knowledge maps (graph.knowledge_maps) ----
+
+    def walk_maps(self, query: str | None = None, *, seed_ids: list[str] | None = None,
+                  seed_top_k: int | None = None, depth: int | None = None,
+                  max_per_hop: int | None = None, max_total: int | None = None,
+                  direction: str | None = None, edge_types: list[str] | None = None) -> dict | None:
+        """Walk the active vault's staged knowledge maps; None when off or none is staged.
+
+        Seeds are map nodes: the query's nearest non-hub nodes by the DENSE embedder alone
+        (BM25 is Latin-only; a map of an English law must answer an Armenian question), or
+        explicit 'km:<map>#<node>' ids. The walk follows non-structural map edges under the
+        same caps, direction and edge_types as a canvas walk. Every reached node is then
+        bridged to the PDF's own indexed chunks on its quotes' pages: map nodes are labelled
+        generated (navigation); the bridged chunks are the evidence. A map whose PDF has no
+        chunks still walks, and the result says so."""
+        if not self.knowledge_maps or self.km_staging is None:
+            return None
+        maps = {m.rel: m for m in load_maps(self.km_staging)}
+        self._km_vecs = {r: v for r, v in self._km_vecs.items() if r in maps}
+        if not maps:
+            return None
+        d_cap = self.max_depth if depth is None else int(depth)
+        hop_cap = self.max_per_hop if max_per_hop is None else int(max_per_hop)
+        total_cap = self.max_total if max_total is None else int(max_total)
+        direction = self.direction if direction is None else _direction(direction)
+        types = self.edge_types if edge_types is None else _edge_types(edge_types)
+
+        if seed_ids is not None:
+            seeds, unknown = [], []
+            for s in seed_ids:
+                p = parse_node_id(s)
+                m = maps.get(p[0]) if p else None
+                if m is None or p[1] not in m.nodes:
+                    unknown.append(s)
+                else:
+                    seeds.append((m, p[1], None))
+            if unknown:
+                raise ValueError(f"unknown knowledge-map node id(s): {unknown}")
+        else:
+            if not (query and str(query).strip()):
+                return None                          # nothing to seed a map from
+            seeds = self._map_seeds(str(query), list(maps.values()), seed_top_k or self.seed_top_k)
+
+        nodes: dict[str, dict] = {}
+        tree: list[dict] = []
+        cross: list[dict] = []
+        visited: set[tuple[str, str]] = set()
+        joined: set[frozenset] = set()           # tree pairs: the edge back to a parent is no loop
+        caps_hit: list[str] = []
+        filtered = 0
+
+        def cap(name: str) -> None:
+            if name not in caps_hit:
+                caps_hit.append(name)
+
+        def out(m, nid: str, hop: int, score) -> dict:
+            n, pages = m.nodes[nid], node_pages(m.nodes[nid])
+            return {"id": _km_node_id(m, nid), "depth": hop, "label": n.get("title") or nid,
+                    "source_file": m.source_file, "canvas_node_id": nid,
+                    "canvas_group": (m.nodes.get(n.get("section")) or {}).get("title"),
+                    "canvas_degree": len(m.adj.get(nid, [])), "canvas_part": None,
+                    "score": round(float(score), 4) if score else None,
+                    "text": n.get("summary") or "", "kind": "map", "file_type": "map",
+                    "heading": None, "page_start": min(pages) if pages else None,
+                    "page_end": max(pages) if pages else None, "provenance": "generated",
+                    "map": m.rel, "map_title": m.title, "pages": pages, "routed_ids": []}
+
+        frontier = []
+        for m, nid, score in seeds:
+            if (m.rel, nid) in visited:
+                continue
+            visited.add((m.rel, nid))
+            nodes[_km_node_id(m, nid)] = out(m, nid, 0, score)
+            frontier.append((m, nid))
+        if len(nodes) >= total_cap:
+            cap("max_total")
+        for hop in range(1, d_cap + 1):
+            if "max_total" in caps_hit or not frontier:
+                break
+            nxt = []
+            for m, nid in frontier:
+                pid, taken = _km_node_id(m, nid), 0
+                for other, label, dsym in m.adj.get(nid, []):
+                    if not _passes(label, dsym, "map", types, direction):
+                        filtered += 1
+                        continue
+                    cid = _km_node_id(m, other)
+                    if (m.rel, other) in visited:
+                        if frozenset((pid, cid)) not in joined:
+                            joined.add(frozenset((pid, cid)))
+                            cross.append({"parent": pid, "child": cid, "label": label,
+                                          "direction": dsym, "depth": hop, "kind": "map"})
+                        continue
+                    if taken >= hop_cap:
+                        cap("max_per_hop")
+                        break
+                    if len(nodes) >= total_cap:
+                        cap("max_total")
+                        break
+                    taken += 1
+                    visited.add((m.rel, other))
+                    joined.add(frozenset((pid, cid)))
+                    nodes[cid] = out(m, other, hop, None)
+                    tree.append({"parent": pid, "child": cid, "label": label,
+                                 "direction": dsym, "depth": hop, "kind": "map"})
+                    nxt.append((m, other))
+            frontier = nxt
+        else:
+            if frontier and d_cap > 0:
+                cap("depth")
+
+        bridge_nodes, not_indexed = self._map_bridges(maps, nodes, tree, cross, cap)
+        result = {
+            "nodes": [*nodes.values(), *bridge_nodes.values()],
+            "tree": tree,
+            "cross_edges": cross,
+            "stats": {"seeds": len(seeds), "map_seeds": len(seeds), "nodes": len(nodes),
+                      "edges": sum(t["kind"] == "map" for t in tree), "cross_edges": len(cross),
+                      "hops": d_cap, "visited": len(visited), "dangling_edges": 0,
+                      "edges_labelled": True, "truncated_at": caps_hit[0] if caps_hit else None,
+                      "caps_hit": caps_hit,
+                      "caps": {"depth": d_cap, "max_per_hop": hop_cap, "max_total": total_cap,
+                               "bridge_max_total": self.bridge_max_total},
+                      "filtered_edges": filtered, "bridges": len(bridge_nodes), "maps": len(maps),
+                      "map_pdf_not_indexed": not_indexed},
+            "paths": _paths(tree),
+        }
+        if not_indexed:
+            result["note"] = (f"the mapped PDF(s) {', '.join(not_indexed)} are not in the index, so "
+                              "their map nodes have no evidence chunks: index the PDF to answer from it")
+        return result
+
+    def with_maps(self, result: dict, query: str | None = None, *, seed_ids: list[str] | None = None,
+                  **opts) -> dict:
+        """`result` (an expand() walk) plus the map walk: nodes, tree and cross edges
+        appended, the map walk's stats under stats.map_walk. Unchanged when there is none.
+        Canvas-only switches in opts (bridges, cross_canvas, wikilinks) do not apply to maps."""
+        keep = ("seed_top_k", "depth", "max_per_hop", "max_total", "direction", "edge_types")
+        mw = self.walk_maps(query, seed_ids=seed_ids, **{k: v for k, v in opts.items() if k in keep})
+        return result if mw is None else self.merge_walks(result, mw)
+
+    @staticmethod
+    def merge_walks(result: dict, mw: dict) -> dict:
+        """An expand() walk plus a walk_maps() walk, as with_maps returns them."""
+        st, ms = result["stats"], mw["stats"]
+        # The totals the console's pills show; each walk's own stats stay readable.
+        totals = {k: (st.get(k) or 0) + ms[k] for k in ("seeds", "nodes", "edges", "cross_edges")}
+        caps = list(dict.fromkeys([*(st.get("caps_hit") or []), *ms["caps_hit"]]))
+        merged = {**result,
+                  "nodes": [*result["nodes"], *mw["nodes"]],
+                  "tree": [*result["tree"], *mw["tree"]],
+                  "cross_edges": [*result["cross_edges"], *mw["cross_edges"]],
+                  "stats": {**st, **totals, "caps_hit": caps,
+                            "truncated_at": st.get("truncated_at") or ms["truncated_at"],
+                            "map_walk": ms},
+                  "paths": [*(result.get("paths") or _paths(result["tree"])), *mw["paths"]]}
+        if mw.get("note"):
+            merged["note"] = f"{result['note']} {mw['note']}" if result.get("note") else mw["note"]
+        return merged
+
+    def _map_seeds(self, query: str, maps: list, k: int) -> list[tuple]:
+        """The k non-hub map nodes the query leads to, over every staged map. First the
+        nodes resting on the mapped PDF's own best pages (a dense search of its indexed
+        chunks, in hit order), then every other node; within each group, by cosine on the
+        node's title + summary (vectors cached per map until map.json changes). Measured on
+        the CBA law with EG2: Armenian questions hit 5/20 expected articles by node vectors
+        alone, 13/20 through the law's own pages (a chunk carries the article's full text,
+        a node a short English title)."""
+        import numpy as np
+        if not query.strip():
+            return []
+        q = np.asarray(self.retriever.embedder.embed_query(query), dtype=float)
+        qn = float(np.linalg.norm(q))
+        if qn == 0.0:
+            return []
+        scored = []
+        for m in maps:
+            ids, mat = self._map_vectors(m)
+            if not ids:
+                continue
+            hits = (self.retriever._dense_search(q.tolist(), max(k, 6),
+                                                 where={"source_file": {"$in": _forms(m.source_file)}})
+                    if m.source_file else [])
+            want = _norm_path(m.source_file)
+            page_rank: dict[int, int] = {}
+            for _, _, meta in hits:
+                if _norm_path(meta.get("source_file") or "") != want:
+                    continue
+                a, b = meta.get("page_start"), meta.get("page_end")
+                for p in range(int(a), int(b) + 1) if a is not None and b is not None else ():
+                    page_rank.setdefault(p, len(page_rank))
+            for nid, s in zip(ids, mat @ (q / qn)):
+                rank = min((page_rank[p] for p in node_pages(m.nodes[nid]) if p in page_rank),
+                           default=len(page_rank) + 1)
+                scored.append((rank, -float(s), m.rel, nid, m))
+        scored.sort(key=lambda t: t[:4])
+        return [(m, nid, -neg) for _, neg, _, nid, m in scored[:k]]
+
+    def _map_vectors(self, m) -> tuple[list[str], Any]:
+        import numpy as np
+        hit = self._km_vecs.get(m.rel)
+        if hit and hit[0] == m.stamp:
+            return hit[1], hit[2]
+        ids = [nid for nid, n in m.nodes.items() if n.get("kind") != "hub" and seed_text(n)]
+        if not ids:
+            self._km_vecs[m.rel] = (m.stamp, [], None)
+            return [], None
+        mat = np.asarray(self.retriever.embedder.embed_documents([seed_text(m.nodes[i]) for i in ids]),
+                         dtype=float)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        mat = mat / np.where(norms == 0, 1.0, norms)
+        self._km_vecs[m.rel] = (m.stamp, ids, mat)
+        return ids, mat
+
+    def _map_bridges(self, maps: dict, nodes: dict, tree: list, cross: list, cap) -> tuple[dict, list]:
+        """Each map node's evidence: the PDF chunks on its quote pages, in walk order, at
+        most target_max_chunks per node and bridge_max_total in all. One $in fetch per
+        mapped PDF; the page is tested here (a Chroma page range costs seconds)."""
+        by_file: dict[str, dict[int, list[RetrievedDoc]]] = {}
+        bridge_nodes: dict[str, dict] = {}
+        not_indexed: list[str] = []
+        for n in list(nodes.values()):
+            m = maps[n["map"]]
+            sf = m.source_file
+            if sf not in by_file:
+                want = _norm_path(sf)
+                pages: dict[int, list[RetrievedDoc]] = {}
+                rows = [r for r in self._get({"source_file": {"$in": _forms(sf)}})
+                        if _norm_path(r.metadata.get("source_file") or "") == want] if sf else []
+                for r in sorted(rows, key=lambda d: (d.metadata.get("page_start") or 0, d.id)):
+                    a, b = r.metadata.get("page_start"), r.metadata.get("page_end")
+                    if a is None or b is None:
+                        continue                     # front matter: never evidence
+                    for p in range(int(a), int(b) + 1):
+                        pages.setdefault(p, []).append(r)
+                by_file[sf] = pages
+                if not rows:
+                    not_indexed.append(sf)
+            taken = 0
+            # What the console's graph answer sends for this node when ticked (a generated
+            # node never goes to /answer itself): its own evidence chunks.
+            n["routed_ids"] = []
+            for p in n["pages"]:
+                for r in by_file[sf].get(p, []):
+                    if taken >= self.target_max_chunks:
+                        break
+                    entry = {"parent": n["id"], "child": r.id, "label": f"p. {p}",
+                             "direction": "->", "depth": n["depth"] + 1, "kind": "bridge"}
+                    if r.id in bridge_nodes:
+                        if r.id not in n["routed_ids"]:
+                            cross.append(entry)
+                            n["routed_ids"].append(r.id)
+                        continue
+                    if len(bridge_nodes) >= self.bridge_max_total:
+                        cap("bridge_max_total")
+                        return bridge_nodes, not_indexed
+                    taken += 1
+                    tree.append(entry)
+                    n["routed_ids"].append(r.id)
+                    bridge_nodes[r.id] = {**self._node_out(r, n["depth"] + 1, True), "kind": "bridge"}
+        return bridge_nodes, not_indexed
+
     def attach_routed_ids(self, nodes: list[dict]) -> None:
         """For the map view (POST /graph/expand) only: give each generated node
         routed_ids, the first retrieval.route.per_target primary chunks of each span it
@@ -851,7 +1124,8 @@ class GraphExpander:
         if self.retriever.route_pointers is None:
             return
         for node in nodes:
-            if node.get("provenance") == "generated":
+            # A map node's routed_ids are its bridges (walk_maps); it has no sidecar entry.
+            if node.get("provenance") == "generated" and node.get("kind") != "map":
                 node["routed_ids"] = [d.id for d in self.retriever.routed_for(None, [node["id"]])[0]]
 
     # ---- chunk store access ----

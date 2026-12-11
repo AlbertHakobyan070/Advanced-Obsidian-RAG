@@ -1,7 +1,9 @@
 """The `knowledge_map:` config section, validated once at load.
 
-No silent defaults: a missing key raises ValueError naming it (the one exception
-is the scanned-page threshold, which belongs to the `pdf:` section).
+No silent defaults: a missing key raises ValueError naming it. Two exceptions: the
+scanned-page threshold, which belongs to the `pdf:` section, and
+scout.section_patterns, added after configs were in use (absent = the default below,
+[] = off), so an older config.yaml still maps.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +11,12 @@ from pathlib import Path
 from src.utils.provenance import CANVAS_MARKERS_DEFAULT, canvas_markers
 
 ROLES = ("classify", "extract", "link", "verify", "reverify")
+# Page-range runs (no PDF outline): a line that is exactly one of these starts a section
+# (scout._structural). English and Armenian chapter / part / section headings.
+SECTION_PATTERNS_DEFAULT = (
+    r"(?:CHAPTER|Chapter|PART|Part|SECTION|Section)\s+(?:[IVXLCDM]+|\d+)[.:]?",
+    r"(?:ԳԼՈՒԽ|Գլուխ|ԲԱԺԻՆ|Բաժին|ՄԱՍ|Մաս)\s+(?:[IVXLCDM]+|\d+)[.:։]?",
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,7 @@ class KMConfig:
     chars_per_node: int                      # coverage: a heading needs one node per this many chars; 0 = off
     generated_markers: tuple[str, ...]       # canvas.generated_markers, read as the canvas lane reads it
     roles: dict[str, RoleSpec]
+    section_patterns: tuple[str, ...] = SECTION_PATTERNS_DEFAULT   # scout.section_patterns
 
 
 def _req(cfg, key: str):
@@ -124,4 +133,17 @@ def load_km_config(cfg) -> KMConfig:
         chars_per_node=int(_req(cfg, f"{k}.coverage.chars_per_node")),
         generated_markers=canvas_markers(cfg.get("canvas.generated_markers", CANVAS_MARKERS_DEFAULT)),
         roles=roles,
+        section_patterns=_patterns(cfg.get(f"{k}.scout.section_patterns", list(SECTION_PATTERNS_DEFAULT))),
     )
+
+
+def _patterns(val) -> tuple[str, ...]:
+    import re
+    if not isinstance(val, list) or not all(isinstance(p, str) for p in val):
+        raise ValueError("config key 'knowledge_map.scout.section_patterns' must be a list of regex strings")
+    for p in val:
+        try:
+            re.compile(p)
+        except re.error as e:
+            raise ValueError(f"config key 'knowledge_map.scout.section_patterns': bad regex {p!r}: {e}") from e
+    return tuple(val)

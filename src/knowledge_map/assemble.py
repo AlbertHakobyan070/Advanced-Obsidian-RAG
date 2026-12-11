@@ -58,6 +58,19 @@ def _section_no(section_id: str) -> int:
     return int(m.group(1))
 
 
+def one_per_pair(edges: list[Edge]) -> tuple[list[Edge], list[dict]]:
+    """One edge per unordered node pair: a stated edge first, else the first one. Two arrows between
+    the same two cards (A precedes B and B precedes A, or a part-of beside a refers-to) read as a
+    contradiction on the canvas. Returns (kept edges in their order, rejects)."""
+    best: dict[frozenset, Edge] = {}
+    for e in sorted(edges, key=lambda e: e.status != "stated"):      # stable: ties keep their order
+        best.setdefault(frozenset((e.source, e.target)), e)
+    keep = {id(e) for e in best.values()}
+    return ([e for e in edges if id(e) in keep],
+            [{"id": e.id, "title": f"{e.source} -[{e.type}]-> {e.target}", "reason": "pair"}
+             for e in edges if id(e) not in keep])
+
+
 def apply_caps(nodes: list[Node], edges: list[Edge], kcfg: KMConfig) -> tuple[list[Node], list[Edge], list[dict]]:
     """Hard node cap, then per-node fan-out. Returns (nodes, edges, rejects)."""
     rejects: list[dict] = []
@@ -107,8 +120,10 @@ def build_map(scout: Scout, template: Template, reason: str, nodes: list[Node], 
         if n.id in ids:
             raise ValueError(f"duplicate node id '{n.id}': '{ids[n.id]}' and '{n.title}'")
         ids[n.id] = n.title
-    out_nodes = [{"id": "chapter", "kind": "hub", "title": scout.chapter_title,
-                  "summary": " ".join(template.purpose.split()), "quotes": [],
+    n_sec = len(scout.sections)
+    out_nodes = [{"id": "chapter", "kind": "hub", "title": f"{scout.book_title}: {scout.chapter_title}",
+                  "summary": f"Knowledge map of {scout.book_title}, pages {scout.page_start}-{scout.page_end}, "
+                             f"in {n_sec} section{'s' * (n_sec != 1)}.", "quotes": [],
                   "source_pages": [[scout.page_start, scout.page_end]]}]
     out_nodes += [{"id": s.id, "kind": "hub", "title": s.title, "summary": "", "quotes": [],
                    "source_pages": [[s.page_start, s.page_end]]} for s in scout.sections]
@@ -171,8 +186,20 @@ def _size(text: str) -> tuple[int, int]:
     return NODE_W, PAD + lines * LINE_H
 
 
-def _layers(imp: dict[str, int], pairs: list[tuple[str, str]]) -> list[list[str]]:
-    """Layers of node ids. Cycles are broken by ignoring the lowest-importance edge (layout only)."""
+_ARTICLE_TITLE_RE = re.compile(r"Art\.\s*(\d+)(?:\.(\d+))?")
+
+
+def _reading_key(node: dict) -> tuple:
+    """Where a card sits in the text: its first page, then its article number when the title has one
+    (\"Art. 21.2\" before \"Art. 21.10\"); unnumbered cards come after the numbered ones of their page."""
+    m = _ARTICLE_TITLE_RE.match(node["title"])
+    art = (int(m.group(1)), int(m.group(2) or 0)) if m else (float("inf"), 0)
+    return (node["source_pages"][0][0], *art)
+
+
+def _layers(imp: dict[str, int], pairs: list[tuple[str, str]], first: dict[str, tuple]) -> list[list[str]]:
+    """Layers of node ids, each in reading order (`first` = a node's _reading_key), so a group
+    reads top to bottom like the text. Cycles are broken by ignoring the lowest-importance edge (layout only)."""
     g = nx.DiGraph()
     g.add_nodes_from(sorted(imp))
     g.add_edges_from(sorted(set(pairs)))
@@ -182,7 +209,7 @@ def _layers(imp: dict[str, int], pairs: list[tuple[str, str]]) -> list[list[str]
         except nx.NetworkXNoCycle:
             break
         g.remove_edge(*min(cycle, key=lambda e: (min(imp[e[0]], imp[e[1]]), e)))
-    return [sorted(gen, key=lambda i: (-imp[i], i)) for gen in nx.topological_generations(g)]
+    return [sorted(gen, key=lambda i: (first[i], -imp[i], i)) for gen in nx.topological_generations(g)]
 
 
 def render_canvas(graph: dict, layer_edges: tuple[str, ...]) -> dict:
@@ -214,7 +241,7 @@ def render_canvas(graph: dict, layer_edges: tuple[str, ...]) -> dict:
                  if e["type"] in layer_edges and e["source"] in imp and e["target"] in imp]
         by_id = {n["id"]: n for n in mine}
         y = grid_y + GROUP_HEAD
-        for layer in _layers(imp, pairs):
+        for layer in _layers(imp, pairs, {n["id"]: _reading_key(n) for n in mine}):
             for r in range(0, len(layer), GRID_COLS):
                 row = layer[r:r + GRID_COLS]
                 bodies = {nid: node_body(by_id[nid], src) for nid in row}

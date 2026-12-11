@@ -72,10 +72,11 @@ def extract_unit(runner, unit: Unit, template: Template, node_target: int, *,
 
 def link(runner, nodes: list[Node], template: Template, *, quote_words: tuple[int, int]) -> Links:
     """Cross-section edges between the given (verified) nodes, endpoints by node id.
-    Each node shows its first located quote (its first quote when none is located)."""
+    Each node shows its located quotes (its first quote when none is located)."""
     p = load_prompt("map_link")
     ids = {n.id for n in nodes}
-    rows = [f"{n.id} | {n.title} | {n.summary} | \"{n.located[0][0] if n.located else n.quotes[0]}\""
+    rows = [f"{n.id} | {n.title} | {n.summary} | "
+            + " / ".join(f'"{q}"' for q in ([q for q, _ in n.located] or n.quotes[:1]))
             for n in nodes]
     fill = {"edge_types": ", ".join(template.edge_types), "max_edges": 2 * len(nodes),
             "quote_min": quote_words[0], "quote_max": quote_words[1], "nodes": "\n".join(rows)}

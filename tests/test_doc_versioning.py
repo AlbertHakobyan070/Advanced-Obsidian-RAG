@@ -1,0 +1,652 @@
+"""Document versioning (src/versioning): scan states, plan, chunk-level update, history, adopt,
+keep and the index-time record (docs/superpowers/specs/2026-12-11-document-versioning-design.md).
+
+Offline. The vault, the chunk JSONLs and the sidecars are real files under tmp_path, parsed by
+the real loaders; Chroma is FakeCollection, which REFUSES a where it does not implement (as
+tests/test_graph_engine.py's WhereCollection does), so a filter real Chroma would refuse, or a
+range filter that costs seconds on the live store, cannot pass here by matching nothing. Its
+update/upsert merge metadata and delete a key set to None: chromadb 1.5.9's behaviour, probed.
+"""
+import json
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src import index_ops
+from src.embeddings import embedder as E
+from src.utils.config_loader import Config
+from src.versioning import scan as vscan
+from src.versioning import update as vup
+from src.versioning.state import VersioningError, history_dir, load_state, norm_key
+
+ACTIVE = "obsidian_vault"
+_KEYS = ("source_file", "doc_id", "file_type")
+
+
+def _match(meta: dict, where) -> bool:
+    if where is None:
+        return True
+    if not isinstance(where, dict) or len(where) != 1:
+        raise ValueError(f"FakeCollection: a where needs exactly one key, got {where!r}")
+    ((key, cond),) = where.items()
+    if key not in _KEYS:
+        raise ValueError(f"FakeCollection does not implement key {key!r}")
+    if not isinstance(cond, dict):
+        return meta.get(key) == cond
+    if list(cond) != ["$in"] or not isinstance(cond["$in"], list) or not cond["$in"]:
+        raise ValueError(f"FakeCollection implements equality and a non-empty $in only, got {cond!r}")
+    return meta.get(key) in cond["$in"]
+
+
+def _merge(old: dict, new: dict) -> dict:
+    out = dict(old)
+    for k, v in new.items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = v
+    return out
+
+
+class FakeCollection:
+    def __init__(self, name):
+        self.name = name
+        self.rows: dict[str, list] = {}          # id -> [text, metadata, embedding]
+
+    def get(self, ids=None, where=None, include=None, limit=None):
+        _match({}, where)
+        hits = [(i, r) for i, r in self.rows.items() if (ids is None or i in ids) and _match(r[1], where)]
+        inc = ["documents", "metadatas"] if include is None else include
+        return {"ids": [i for i, _ in hits],
+                "documents": [r[0] for _, r in hits] if "documents" in inc else None,
+                "metadatas": [dict(r[1]) for _, r in hits] if "metadatas" in inc else None}
+
+    def upsert(self, ids, embeddings, documents, metadatas):
+        assert len(set(ids)) == len(ids), "Chroma raises DuplicateIDError inside one upsert"
+        for i, e, d, m in zip(ids, embeddings, documents, metadatas):
+            self.rows[i] = [d, _merge(self.rows.get(i, [None, {}])[1], m), e]
+
+    def add(self, ids, documents, metadatas):
+        for i, d, m in zip(ids, documents, metadatas):
+            self.rows[i] = [d, dict(m), [1.0]]
+
+    def update(self, ids, metadatas):
+        for i, m in zip(ids, metadatas):
+            self.rows[i][1] = _merge(self.rows[i][1], m)
+
+    def delete(self, ids):
+        for i in ids:
+            self.rows.pop(i, None)
+
+
+class FakeClient:
+    def __init__(self, *names):
+        self.cols = {n: FakeCollection(n) for n in names}
+
+    def list_collections(self):
+        return [SimpleNamespace(name=n) for n in self.cols]
+
+    def get_collection(self, name):
+        return self.cols[name]
+
+
+class CountingEmbedder:
+    batch_size = 100
+
+    def __init__(self):
+        self.texts = []
+
+    def embed_documents(self, texts):
+        self.texts += texts
+        return [[0.5, 0.5] for _ in texts]
+
+    def _prepare_dense_write(self):
+        return "stamped"
+
+
+@pytest.fixture
+def w(tmp_path, monkeypatch):
+    vault, data = tmp_path / "vault", tmp_path / "data"
+    vault.mkdir()
+    data.mkdir()
+    cfg = Config({"parser": {"vault_path": str(vault)},
+                  "paths": {"chunks_file": str(data / "chunks.jsonl"), "chroma_dir": str(tmp_path / "chroma"),
+                            "bm25_index": str(data / "bm25.pkl"), "collection_name": ACTIVE},
+                  "retrieval": {"parents_file": str(data / "parents_md.jsonl")},
+                  "versioning": {"enabled": True}}, tmp_path)
+    sparse = []
+    monkeypatch.setattr(E, "build_sparse_union", lambda *a, **k: sparse.append(k) or 0)
+    return SimpleNamespace(cfg=cfg, vault=vault, data=data, client=FakeClient(ACTIVE), sparse=sparse,
+                           emb=CountingEmbedder())
+
+
+def _col(w):
+    return w.client.cols[ACTIVE]
+
+
+def put(w, rel, text, age=100):
+    """Write a vault file last modified `age` seconds ago."""
+    p = w.vault / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(text.encode("utf-8"))
+    t = time.time() - age
+    os.utime(p, (t, t))
+    return p
+
+
+def _jsonl_name(rel):
+    return "".join(c if c.isalnum() else "_" for c in rel) + "_chunks.jsonl"
+
+
+def ingest(w, rel, record=True, rows=None):
+    """What an ingest job + index --append leave: the file's own chunk JSONL, the active
+    collection's rows, the md parents; then the index-time record."""
+    p = w.vault / rel
+    parents = []
+    if rows is None:
+        lane = vscan.lane_of(None, rel, vscan.lane_exts(w.cfg))
+        rows, parents = vup.reparse(w.cfg, lane, p)
+    out = w.data / _jsonl_name(rel)
+    out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    _col(w).add(ids=[r["doc_id"] for r in rows], documents=[r["text"] for r in rows],
+                metadatas=[E.Embedder._clean_meta(r["metadata"]) for r in rows])
+    if parents:
+        with open(w.data / "parents_md.jsonl", "a", encoding="utf-8") as f:
+            f.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in parents)
+    if record:
+        assert vup.record_append(w.cfg, out, time.time_ns()).startswith("versioning: recorded")
+    return rows
+
+
+def jsonl_rows(w, rel):
+    out = []
+    for f in index_ops.chunk_jsonls(w.cfg):
+        out += [r for r in E.iter_jsonl_records(f)
+                if norm_key(r["metadata"]["source_file"]) == norm_key(rel)]
+    return out
+
+
+ONE = "The first section explains why a moving average smooths a series. " * 5
+TWO = ("The second section is long enough that an edit at its end lies past the five hundredth "
+       "character of the chunk, where the doc_id no longer looks. ") * 7
+
+
+def note(one=ONE, two=TWO):
+    return f"# Alpha\n\n## One\n{one}\n\n## Two\n{two}\n"
+
+
+def canvas(text):
+    return json.dumps({"nodes": [{"id": "n1", "type": "text", "text": text, "x": 0, "y": 0,
+                                  "width": 100, "height": 100}], "edges": []})
+
+
+# ---- scan --------------------------------------------------------------------------------
+
+def test_scan_states(w):
+    for name in ("same", "touch", "edit", "legacy", "gone"):
+        put(w, f"Notes/{name}.md", note(one=f"{name} " + ONE))
+        ingest(w, f"Notes/{name}.md", record=name != "legacy")
+    put(w, "Notes/fresh.md", note())
+    p = w.vault / "Notes/touch.md"
+    t = time.time()
+    os.utime(p, (t, t))                                     # a touch: same bytes, new mtime
+    put(w, "Notes/edit.md", note(one="edit " + ONE, two=TWO + " Edited."))
+    (w.vault / "Notes/gone.md").unlink()
+
+    name, snap = vscan.scan(w.cfg)
+    states = {e["path"]: e["state"] for e in snap["files"].values()}
+    assert states == {"Notes/same.md": "unchanged", "Notes/touch.md": "unchanged",
+                      "Notes/edit.md": "modified", "Notes/legacy.md": "unknown",
+                      "Notes/fresh.md": "new", "Notes/gone.md": "missing"}
+    assert snap["counts"] == {"unchanged": 2, "modified": 1, "unknown": 1, "new": 1, "missing": 1}
+    assert snap["by_folder"] == {"Notes": snap["counts"]}
+    # the touch refreshed the record's mtime, so the next scan does not hash it again
+    rec = load_state(w.cfg)["files"][norm_key("Notes/touch.md")]
+    assert rec["mtime_ns"] == p.stat().st_mtime_ns
+    assert vscan.load_scan(w.cfg)[0] == name
+
+
+def test_scan_indexed_only_and_scope(w):
+    put(w, "A/x.md", note())
+    put(w, "B/y.md", note())
+    ingest(w, "A/x.md")
+    _, snap = vscan.scan(w.cfg, scope="A", label="just A")
+    assert {e["path"] for e in snap["files"].values()} == {"A/x.md"}     # B is out of scope, not missing
+    time.sleep(1.1)                                          # one snapshot per second
+    _, snap = vscan.scan(w.cfg, indexed_only=True)
+    assert [e["state"] for e in snap["files"].values()] == ["unchanged"]
+
+
+def test_legacy_is_unknown_not_unchanged(w):
+    put(w, "Notes/old.md", note())
+    ingest(w, "Notes/old.md", record=False)               # indexed before versioning existed
+    _, snap = vscan.scan(w.cfg)
+    (e,) = snap["files"].values()
+    assert e["state"] == "unknown" and e["indexed"] is None
+
+
+def test_touched_since_ingest_uses_jsonl_mtime(w):
+    put(w, "Notes/a.md", note())
+    put(w, "Notes/b.md", note(one="b " + ONE))
+    ingest(w, "Notes/a.md", record=False)
+    ingest(w, "Notes/b.md", record=False)
+    put(w, "Notes/b.md", note(one="b " + ONE), age=-100)    # written after its JSONL was
+    _, snap = vscan.scan(w.cfg)
+    touched = {e["path"]: e["touched_since_ingest"] for e in snap["files"].values()}
+    assert touched == {"Notes/a.md": False, "Notes/b.md": True}
+
+
+def test_moved_detected_by_sha(w):
+    put(w, "Notes/m.md", note())
+    ingest(w, "Notes/m.md")
+    (w.vault / "Archive").mkdir()
+    os.replace(w.vault / "Notes/m.md", w.vault / "Archive/m.md")
+    _, snap = vscan.scan(w.cfg)
+    by = {e["path"]: e for e in snap["files"].values()}
+    assert by["Notes/m.md"]["state"] == "moved" and by["Notes/m.md"]["moved_to"] == "Archive/m.md"
+    assert by["Archive/m.md"]["state"] == "new"
+
+
+def test_inbox_alias_is_the_indexed_file(w):
+    """The PDF lane archives Inbox/x.pdf to Inbox/_ingested/x.pdf after indexing it."""
+    put(w, "Inbox/_ingested/x.pdf", "%PDF-1.4 bytes")
+    rows = [{"doc_id": "p1", "text": "page one", "metadata": {"source_file": "Inbox\\x.pdf", "file_type": "pdf"}}]
+    ingest(w, "Inbox/x.pdf", rows=rows)
+    _, snap = vscan.scan(w.cfg)
+    (e,) = snap["files"].values()
+    assert (e["state"], e["path"], e["lane"]) == ("unchanged", "Inbox/_ingested/x.pdf", "pdf")
+
+
+def test_scan_keeps_keep_scans(w):
+    w.cfg.as_dict()["versioning"]["keep_scans"] = 2
+    put(w, "n.md", note())
+    names = []
+    for _ in range(3):
+        names.append(vscan.scan(w.cfg)[0])
+        time.sleep(1.05)
+    assert vscan.scan_names(w.cfg) == names[:0:-1]
+
+
+# ---- plan and update -----------------------------------------------------------------------
+
+def _update(w, **kw):
+    return vup.update(w.cfg, client=w.client, embedder=w.emb, **kw)
+
+
+def test_tail_edit_reembeds(w):
+    put(w, "Notes/n.md", note())
+    before = ingest(w, "Notes/n.md")
+    put(w, "Notes/n.md", note(two=TWO + " A tail edit."), age=50)
+    after, _ = vup.reparse(w.cfg, "md", w.vault / "Notes/n.md")
+    assert [r["doc_id"] for r in after] == [r["doc_id"] for r in before]       # the ids did not move
+
+    p = vup.plan(w.cfg, files=["Notes/n.md"], client=w.client)
+    (f,) = p["files"]
+    assert (f["keep"], f["reembed"], f["new"], f["vanished"], f["why_not"]) == (1, 1, 0, 0, None)
+    out = _update(w, files=["Notes/n.md"])
+    tail = after[1]
+    assert _col(w).rows[tail["doc_id"]][0] == tail["text"] and tail["text"].endswith("A tail edit.")
+    assert w.emb.texts == [tail["text"]]
+    assert {r["doc_id"]: r["text"] for r in jsonl_rows(w, "Notes/n.md")} == {r["doc_id"]: r["text"] for r in after}
+    assert out["files"][0]["history_n"] == 1
+
+
+def test_canvas_text_edit_reembeds(w):
+    put(w, "Maps/m.canvas", canvas("A canvas node whose text the user rewrites later on."))
+    (old,) = ingest(w, "Maps/m.canvas")
+    put(w, "Maps/m.canvas", canvas("A canvas node whose text the user has now rewritten."), age=50)
+    (f,) = vup.plan(w.cfg, files=["Maps/m.canvas"], client=w.client)["files"]
+    assert (f["reembed"], f["new"], f["vanished"]) == (1, 0, 0)
+    _update(w, files=["Maps/m.canvas"])
+    assert "has now rewritten" in _col(w).rows[old["doc_id"]][0]
+
+
+def test_update_embeds_only_delta(w):
+    put(w, "Notes/n.md", note())
+    put(w, "Notes/other.md", note(one="other " + ONE))
+    ingest(w, "Notes/n.md")
+    ingest(w, "Notes/other.md")
+    put(w, "Notes/n.md", note(two=TWO + " Changed."), age=50)
+    _update(w, files=["Notes/n.md", "Notes/other.md"])      # other.md is unchanged: all keep
+    assert len(w.emb.texts) == 1 and w.emb.texts[0].endswith("Changed.")
+
+
+def test_update_one_sparse_rebuild(w):
+    for n in ("a", "b"):
+        put(w, f"{n}.md", note(one=f"{n} " + ONE))
+        ingest(w, f"{n}.md")
+        put(w, f"{n}.md", note(one=f"{n} " + ONE, two=TWO + f" {n} edit."), age=50)
+    vscan.scan(w.cfg)
+    out = _update(w, all_modified=True)
+    assert len(out["files"]) == 2 and len(w.sparse) == 1
+
+
+def test_update_metadata_matches_the_parse_exactly(w):
+    """Chroma merges metadata: a key the new parse no longer has must be deleted, or every later
+    plan would call the row meta_only again."""
+    put(w, "Notes/n.md", note())
+    rows = ingest(w, "Notes/n.md")
+    _col(w).rows[rows[0]["doc_id"]][1]["stale_key"] = "x"
+    (f,) = vup.plan(w.cfg, files=["Notes/n.md"], client=w.client)["files"]
+    assert f["meta_only"] == 1
+    _update(w, files=["Notes/n.md"])
+    assert _col(w).rows[rows[0]["doc_id"]][1] == E.Embedder._clean_meta(rows[0]["metadata"])
+    (f,) = vup.plan(w.cfg, files=["Notes/n.md"], client=w.client)["files"]
+    assert (f["keep"], f["meta_only"]) == (2, 0)
+
+
+def _two_updates(w, rel):
+    for edit in ("first", "second"):
+        put(w, rel, note(two=TWO + f" {edit} edit."), age=50 if edit == "first" else 20)
+        _update(w, files=[rel])
+        time.sleep(1.05)                     # rewrite_jsonl's .bak names have one-second resolution
+
+
+def test_update_keeps_history_n_and_prunes(w):
+    put(w, "d.md", note())
+    put(w, "own.md", note(one="own " + ONE))
+    put(w, "none.md", note(one="none " + ONE))
+    for rel in ("d.md", "own.md", "none.md"):
+        ingest(w, rel)
+    assert vup.set_keep(w.cfg, ["own.md"], 2) == {"ok": True, "updated": 1, "pruned": 0}
+    vup.set_keep(w.cfg, ["none.md"], 0)
+    for rel in ("d.md", "own.md", "none.md"):
+        _two_updates(w, rel)
+    files = load_state(w.cfg)["files"]
+    assert [h["n"] for h in files[norm_key("d.md")]["history"]] == [2]          # default 1
+    assert [h["n"] for h in files[norm_key("own.md")]["history"]] == [1, 2]     # its own 2
+    assert files[norm_key("none.md")]["history"] == []                           # 0 keeps none
+    assert sorted(p.name for p in history_dir(w.cfg, norm_key("d.md")).iterdir()) == ["2.jsonl", "meta.json"]
+    assert not history_dir(w.cfg, norm_key("none.md")).exists()
+    # version 2 holds the rows the second update replaced: the first edit's
+    v = vup.history_version(w.cfg, "own.md", 2)["chunks"]
+    assert any(c["text"].endswith("first edit.") for c in v)
+    # lowering the keep prunes at once
+    assert vup.set_keep(w.cfg, ["own.md"], None)["pruned"] == 1
+    assert [h["n"] for h in vup.history(w.cfg, "own.md")["versions"]] == [2]
+
+
+def test_update_rerun_converges(w, monkeypatch):
+    """An update interrupted after the active collection (before the sidecars and JSONLs) is
+    finished by a re-run: the other collections and the HyPE sidecar still lose the old text."""
+    w.client.cols["obsidian_vault_eg2"] = FakeCollection("obsidian_vault_eg2")
+    put(w, "n.md", note())
+    rows = ingest(w, "n.md")
+    w.client.cols["obsidian_vault_eg2"].add([r["doc_id"] for r in rows], [r["text"] for r in rows],
+                                            [{"source_file": r["metadata"]["source_file"]} for r in rows])
+    (w.data / "hype_questions.jsonl").write_text("".join(
+        json.dumps({"doc_id": r["doc_id"], "source_file": "n.md", "questions": ["q?"]}) + "\n" for r in rows))
+    put(w, "n.md", note(two=TWO + " Edit."), age=50)
+    real = index_ops.rewrite_jsonl
+    monkeypatch.setattr(index_ops, "rewrite_jsonl", lambda *a, **k: (_ for _ in ()).throw(OSError("crash")))
+    with pytest.raises(OSError):
+        _update(w, files=["n.md"])
+    monkeypatch.setattr(index_ops, "rewrite_jsonl", real)
+    tail = rows[1]["doc_id"]
+    w.client.cols["obsidian_vault_eg2"].add([tail], ["old text again"], [{"source_file": "n.md"}])  # a top-up meanwhile
+    out = _update(w, files=["n.md"])
+    assert out["totals"]["reembed"] == 0                     # the active collection was already done
+    assert tail not in w.client.cols["obsidian_vault_eg2"].rows
+    assert [json.loads(x)["doc_id"] for x in (w.data / "hype_questions.jsonl").read_text().splitlines()] == [rows[0]["doc_id"]]
+    assert len(jsonl_rows(w, "n.md")) == 2 and jsonl_rows(w, "n.md")[1]["text"].endswith("Edit.")
+    assert [h["n"] for h in load_state(w.cfg)["files"][norm_key("n.md")]["history"]] == [1]
+    # and a third run finds nothing to do
+    time.sleep(1.05)
+    (f,) = vup.plan(w.cfg, files=["n.md"], client=w.client)["files"]
+    assert (f["keep"], f["meta_only"], f["reembed"], f["new"], f["vanished"]) == (2, 0, 0, 0, 0)
+
+
+def test_update_refuses_pdf_new_unknown(w):
+    put(w, "b.pdf", "%PDF-1.4 one")
+    ingest(w, "b.pdf", rows=[{"doc_id": "p1", "text": "page", "metadata": {"source_file": "b.pdf", "file_type": "pdf"}}])
+    put(w, "b.pdf", "%PDF-1.4 two", age=50)
+    put(w, "legacy.md", note())
+    ingest(w, "legacy.md", record=False)
+    put(w, "fresh.md", note())
+    before = {i: list(r) for i, r in _col(w).rows.items()}
+    p = vup.plan(w.cfg, files=["b.pdf", "fresh.md", "legacy.md"], client=w.client)
+    why = {f["source_file"]: f["why_not"] for f in p["files"]}
+    assert why["b.pdf"].startswith("pdf: detect-only")
+    assert why["fresh.md"].startswith("new: not indexed")
+    assert why["legacy.md"].startswith("unknown")
+    with pytest.raises(VersioningError, match="nothing was written"):
+        _update(w, files=["b.pdf", "fresh.md", "legacy.md"])
+    assert _col(w).rows == before and w.emb.texts == [] and w.sparse == []
+    # an unknown one goes through with allow_unknown
+    (f,) = vup.plan(w.cfg, files=["legacy.md"], allow_unknown=True, client=w.client)["files"]
+    assert f["why_not"] is None and f["keep"] == 2
+
+
+def test_update_refuses_over_the_embed_cap(w):
+    w.cfg.as_dict()["versioning"]["max_embed_chunks"] = 1
+    put(w, "n.md", note())
+    ingest(w, "n.md")
+    put(w, "n.md", note(one="Rewritten first. " + ONE, two=TWO + " x"), age=50)
+    p = vup.plan(w.cfg, files=["n.md"], client=w.client)
+    assert p["embeds"] == 2 and p["over_cap"] is True
+    with pytest.raises(VersioningError, match="versioning.max_embed_chunks"):
+        _update(w, files=["n.md"])
+    assert _update(w, files=["n.md"], confirm_embeds=True)["embedded"] == 2
+
+
+def test_carry_labels(w):
+    put(w, "n.md", note())
+    rows = ingest(w, "n.md")
+    for r in _col(w).rows.values():                         # a console retag
+        r[1].update(domain="statistics", tags="exam, ts")
+    put(w, "n.md", note(two=TWO + " Edit."), age=50)
+    (f,) = vup.plan(w.cfg, files=["n.md"], client=w.client)["files"]
+    assert any(c.startswith("domain:") and "'statistics'" in c for c in f["label_changes"])
+    assert any(c.startswith("tags:") for c in f["label_changes"])
+    _update(w, files=["n.md"])
+    assert {(m["domain"], m["tags"]) for _t, m, _e in _col(w).rows.values()} == {("statistics", "exam, ts")}
+    assert {tuple(r["metadata"]["tags"]) for r in jsonl_rows(w, "n.md")} == {("exam", "ts")}
+    w.cfg.as_dict()["versioning"]["carry_labels"] = False
+    (f,) = vup.plan(w.cfg, files=["n.md"], client=w.client)["files"]
+    assert f["label_changes"] == [] and f["meta_only"] == 2
+
+
+def test_other_collections_lose_reembed_and_vanished(w):
+    for n in ("obsidian_vault_eg2", "hype_questions", "obsidian_vault__graph"):
+        w.client.cols[n] = FakeCollection(n)
+    put(w, "n.md", note())
+    rows = ingest(w, "n.md")
+    ids = [r["doc_id"] for r in rows]
+    w.client.cols["obsidian_vault_eg2"].add(ids, ["t", "t"], [{"source_file": "n.md"}] * 2)
+    w.client.cols["hype_questions"].add([f"{i}::q0" for i in ids], ["q?", "q?"],
+                                        [{"doc_id": i, "source_file": "n.md"} for i in ids])
+    put(w, "n.md", note(one="Rewritten first. " + ONE, two=TWO + " Tail."), age=50)
+    out = _update(w, files=["n.md"])
+    (f,) = out["files"]
+    assert (f["new"], f["vanished"], f["reembed"]) == (1, 1, 1)
+    assert set(w.client.cols["obsidian_vault_eg2"].rows) == set()            # vanished + reembed
+    assert set(w.client.cols["hype_questions"].rows) == set()
+    eg2 = out["collections"]["obsidian_vault_eg2"]
+    assert eg2 == {"role": "chunks", "deleted": 2, "lacks": 2}
+    assert out["collections"]["hype_questions"]["role"] == "hype"
+    assert any("obsidian_vault_eg2" in n and "lacks 2" in n for n in out["notes"])
+
+
+def test_update_rewrites_parents_and_keeps_crlf(w):
+    put(w, "n.md", note())
+    ingest(w, "n.md")
+    f = w.data / _jsonl_name("n.md")
+    f.write_bytes(f.read_bytes().replace(b"\n", b"\r\n"))    # the live JSONLs are CRLF
+    put(w, "n.md", note(one="Rewritten first. " + ONE), age=50)
+    out = _update(w, files=["n.md"])
+    raw = f.read_bytes()
+    assert raw.count(b"\r\n") == raw.count(b"\n") == 2
+    parents = [json.loads(x) for x in (w.data / "parents_md.jsonl").read_text(encoding="utf-8").splitlines()]
+    new_rows = jsonl_rows(w, "n.md")
+    assert {p["parent_id"] for p in parents} == {r["metadata"]["parent_id"] for r in new_rows}
+    assert out["sidecars"]["parents"] == {"dropped": 1, "added": 1}
+
+
+# ---- adopt, keep, record -------------------------------------------------------------------
+
+def test_adopt_verify(w):
+    put(w, "same.md", note())
+    put(w, "drift.md", note(one="drift " + ONE))
+    put(w, "b.pdf", "%PDF")
+    ingest(w, "same.md", record=False)
+    ingest(w, "drift.md", record=False)
+    ingest(w, "b.pdf", record=False, rows=[{"doc_id": "p", "text": "t", "metadata": {"source_file": "b.pdf", "file_type": "pdf"}}])
+    put(w, "drift.md", note(one="drift " + ONE, two=TWO + " since."), age=50)
+    vscan.scan(w.cfg)
+    out = vup.adopt(w.cfg, all_unknown=True, verify=True, client=w.client)
+    assert out["counts"] == {"verified": 1, "adopted": 0, "differs": 1, "skipped": 1}
+    assert out["skipped"][0]["why"].startswith("pdf: never verified")
+    files = load_state(w.cfg)["files"]
+    assert files[norm_key("same.md")]["basis"] == "verified" and norm_key("drift.md") not in files
+    out = vup.adopt(w.cfg, files=["b.pdf", "same.md"])
+    assert out["adopted"] == ["b.pdf"] and out["skipped"][0]["why"].startswith("has a record")
+    assert load_state(w.cfg)["files"][norm_key("b.pdf")]["basis"] == "adopted"
+
+
+def test_keep_refuses_a_document_that_is_not_indexed(w):
+    put(w, "fresh.md", note())
+    vscan.scan(w.cfg)
+    with pytest.raises(VersioningError, match="no record"):
+        vup.set_keep(w.cfg, ["fresh.md"], 3)
+
+
+def test_no_record_when_edited_mid_ingest(w):
+    put(w, "early.md", note())
+    put(w, "late.md", note(one="late " + ONE))
+    rows = vup.reparse(w.cfg, "md", w.vault / "early.md")[0] + vup.reparse(w.cfg, "md", w.vault / "late.md")[0]
+    out = w.data / "batch_chunks.jsonl"
+    out.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    put(w, "late.md", note(one="late " + ONE), age=-60)      # written after the ingest wrote its JSONL
+    msg = vup.record_append(w.cfg, out, time.time_ns() + 10 ** 12)
+    assert "recorded 1 of 2" in msg and "late.md" in msg
+    assert set(load_state(w.cfg)["files"]) == {norm_key("early.md")}
+
+
+def test_disabled_refuses_naming_the_key(w):
+    w.cfg.as_dict()["versioning"]["enabled"] = False
+    calls = [lambda: vscan.scan(w.cfg), lambda: vup.plan(w.cfg, files=["x"], client=w.client),
+             lambda: _update(w, files=["x"]), lambda: vup.adopt(w.cfg, files=["x"]),
+             lambda: vup.set_keep(w.cfg, ["x"], 1), lambda: vup.history(w.cfg, "x"),
+             lambda: vscan.changes(w.cfg), lambda: vscan.compare(w.cfg, "latest", "latest")]
+    for call in calls:
+        with pytest.raises(VersioningError, match="versioning.enabled"):
+            call()
+    assert vup.record_append(w.cfg, w.data / "none.jsonl", 0) is None       # off = today's append
+    assert vscan.status(w.cfg)["enabled"] is False
+    w.cfg.as_dict()["versioning"]["keep_history"] = "x"     # off reads nothing else: a bad key breaks no append
+    assert vup.record_append(w.cfg, w.data / "none.jsonl", 0) is None and vscan.payload_view(w.cfg) is None
+
+
+def test_cli_runs_every_subcommand(w, monkeypatch, capsys):
+    """What the console's jobs run: main.py versions scan | adopt | plan | update | keep."""
+    import main
+    monkeypatch.setattr(main, "load_config", lambda _path=None: w.cfg)
+    monkeypatch.setattr(vup, "_client", lambda _cfg, _c: w.client)
+    monkeypatch.setattr(E.Embedder, "from_config", classmethod(lambda cls, cfg: w.emb))
+    put(w, "n.md", note())
+    ingest(w, "n.md", record=False)
+
+    def run(*argv):
+        args = main.build_parser().parse_args(["versions", *argv])
+        args.func(args)
+        return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    assert run("scan", "--label", "cli")["counts"] == {"unknown": 1}
+    assert run("adopt", "--all-unknown", "--verify")["counts"]["verified"] == 1
+    put(w, "n.md", note(two=TWO + " cli"), age=10)
+    time.sleep(1.05)
+    run("scan", "--indexed-only")
+    assert run("plan", "--all-modified")["embeds"] == 1
+    assert run("update", "--files", "n.md")["embedded"] == 1
+    assert run("keep", "--files", "n.md", "--keep", "default") == {"ok": True, "updated": 1, "pruned": 0}
+    w.cfg.as_dict()["versioning"]["enabled"] = False
+    with pytest.raises(SystemExit) as e:
+        run("scan")
+    assert e.value.code == 2 and "versioning.enabled" in capsys.readouterr().err
+
+
+def test_index_append_records_when_enabled(w, monkeypatch):
+    """main.py index --append: the record follows a successful append."""
+    import main
+    put(w, "n.md", note())
+    rows, _ = vup.reparse(w.cfg, "md", w.vault / "n.md")
+    out = w.data / "n_chunks.jsonl"
+    out.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    monkeypatch.setattr(main, "load_config", lambda _path=None: w.cfg)
+    monkeypatch.setattr(main, "_STARTED_NS", time.time_ns())    # a job is a fresh process; this suite imported main long ago
+    monkeypatch.setattr(E.Embedder, "from_config",
+                        classmethod(lambda cls, cfg: SimpleNamespace(append_indexes=lambda f: {"appended": 2})))
+    main.cmd_index(SimpleNamespace(config=None, append=str(out), rebuild_into=None, embedding=None,
+                                   limit=None, drop_appended_lanes=False))
+    assert load_state(w.cfg)["files"][norm_key("n.md")]["basis"] == "recorded"
+
+
+def test_reparse_uses_the_configured_chunk_sizes(w):
+    """A vault ingested with a smaller min chunk (a course vault built with --min-chunk 50
+    records it as parser.min_chunk_size) re-parses to the same chunks only when the re-parse
+    reads that key: with the parser's built-in 200 the short section drops out."""
+    put(w, "short.md", "# Alpha\n\n## One\n" + ONE + "\n\n## Two\nA short section of ninety-odd characters, kept by a minimum of fifty.\n")
+    p = w.vault / "short.md"
+    assert len(vup.reparse(w.cfg, "md", p)[0]) == 1
+    w.cfg._data["parser"]["min_chunk_size"] = 50
+    rows = vup.reparse(w.cfg, "md", p)[0]
+    assert len(rows) == 2 and "ninety-odd" in rows[1]["text"]
+
+
+def test_a_converter_made_source_is_never_reparsed_by_its_lane(w):
+    """A JSON a converter turned into notes is indexed with an md file_type (a study
+    vault's _study/*.json); parsing the raw JSON as markdown would replace its chunks with junk."""
+    put(w, "_study/M01.json", json.dumps({"title": "Module 1", "body": ONE}))
+    ingest(w, "_study/M01.json", rows=[{"doc_id": "s1", "text": "Module 1 " + ONE, "metadata": {
+        "source_file": "_study/M01.json", "file_type": "note"}}])
+    put(w, "_study/M01.json", json.dumps({"title": "Module 1", "body": TWO}))
+    vscan.scan(w.cfg)
+    got = vup.plan(w.cfg, files=["_study/M01.json"], client=w.client)["files"][0]
+    assert "converter" in got["why_not"] and got["reembed"] == 0
+
+
+def test_rows_updated_or_adopted_since_the_scan_read_unchanged(w):
+    """A snapshot is never rewritten, but a record written after it for the very bytes it saw
+    (an update, an adopt) makes its row unchanged everywhere: the Changes table, the counts,
+    the tree and Documents badges, and "update all modified", which would otherwise redo the
+    update and its BM25 rebuild for nothing."""
+    put(w, "Notes/n.md", note())
+    ingest(w, "Notes/n.md")
+    put(w, "Notes/legacy.md", note(one="legacy " + ONE))
+    ingest(w, "Notes/legacy.md", record=False)
+    put(w, "Notes/n.md", note(two=TWO + " A tail edit."), age=50)
+    vscan.scan(w.cfg)
+    assert vscan.changes(w.cfg)["counts"] == {"modified": 1, "unknown": 1}
+    _update(w, all_modified=True)
+    vup.adopt(w.cfg, files=["Notes/legacy.md"], verify=True, client=w.client)
+
+    got = vscan.changes(w.cfg)
+    assert got["rows"] == [] and got["counts"] == {"unchanged": 2}
+    assert vscan.status(w.cfg)["last_scan"]["counts"] == {"unchanged": 2}
+    files, _recs = vscan.payload_view(w.cfg)
+    assert {e["state"] for e in files.values()} == {"unchanged"}
+    assert files[norm_key("Notes/n.md")]["indexed"]["basis"] == "recorded"
+    with pytest.raises(VersioningError, match="no updatable modified"):
+        _update(w, all_modified=True)
+
+
+def test_adopt_verify_fetches_the_index_in_batches_and_never_for_pdfs(w, monkeypatch):
+    """Adopt all unknown on a whole vault verifies thousands of documents: fetching every row at
+    once is the kind of memory spike that gets a container's job OOM-killed. It fetches VERIFY_BATCH
+    documents at a time, and never the PDF rows it does not verify."""
+    for i in range(5):
+        put(w, f"Notes/n{i}.md", note(one=f"n{i} " + ONE))
+        ingest(w, f"Notes/n{i}.md", record=False)
+    put(w, "Books/b.pdf", "%PDF-1.4 not parsed")
+    ingest(w, "Books/b.pdf", record=False, rows=[{"doc_id": "p1", "text": "page one", "metadata": {
+        "source_file": "Books/b.pdf", "file_type": "pdf"}}])
+    vscan.scan(w.cfg)
+    calls, real = [], vup.fetch_indexed
+    monkeypatch.setattr(vup, "fetch_indexed", lambda col, sources: calls.append(list(sources)) or real(col, sources))
+    monkeypatch.setattr(vup, "VERIFY_BATCH", 2)
+    out = vup.adopt(w.cfg, all_unknown=True, verify=True, client=w.client)
+    assert out["counts"]["verified"] == 5 and out["skipped"][0]["source_file"] == "Books/b.pdf"
+    assert calls and max(len(c) for c in calls) <= 2 and not any(s.endswith(".pdf") for c in calls for s in c)

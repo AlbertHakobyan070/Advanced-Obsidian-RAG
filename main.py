@@ -19,6 +19,8 @@ Build the corpus
     python main.py stamp-provenance --dry-run|--yes
                                                # metadata-only provenance: generated stamp
                                                # by the rule (--yes: servers down)
+    python main.py versions scan|adopt|plan|update|keep
+                                               # document versioning (versioning.enabled)
     python main.py route-pointers [--out PATH] # route mode's pointer sidecar
                                                # (generated chunk -> cited pages)
     python main.py map PDF --chapter T|--pages A-B   # grounded knowledge map into the staging
@@ -48,7 +50,10 @@ from __future__ import annotations
 import argparse
 import inspect
 import sys
+import time
 from pathlib import Path
+
+_STARTED_NS = time.time_ns()       # versioning: a file last written after this gets no index-time record
 
 # Make 'src' importable when run as `python main.py`
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -191,6 +196,10 @@ def cmd_index(args):
                   f"check its log/filters.")
             sys.exit(3)
         print(f"\n✅ Appended {stats['appended']} chunks to existing index.")
+        from src.versioning.update import record_append
+        recorded = record_append(cfg, Path(args.append), _STARTED_NS)     # None: versioning is off
+        if recorded:
+            print(recorded)
     else:
         stats = emb.build_indexes()
         print(f"\n✅ Indexed {stats['chunks']} chunks.")
@@ -714,6 +723,47 @@ def cmd_stamp_provenance(args):
     print(f"NEXT: {sys.executable} rebuild_bm25.py, then restart :8051")
 
 
+def cmd_versions(args):
+    """Document versioning: scan | adopt | plan | update | keep. Prints a JSON line last."""
+    import json
+
+    from src.embeddings.sidecar import EmbeddingMismatchError
+    from src.versioning import scan as vscan
+    from src.versioning import update as vupdate
+    from src.versioning.state import VersioningError
+
+    cfg = load_config(args.config)
+    _bootstrap_logging(cfg)
+    files = [f.strip() for f in (getattr(args, "files", None) or "").split(",") if f.strip()]
+    try:
+        if args.action == "scan":
+            name, snap = vscan.scan(cfg, args.scope, args.indexed_only, args.label)
+            print(f"{name}: " + (" · ".join(f"{n} {s}" for s, n in sorted(snap["counts"].items()))
+                                 or "no file in scope"))
+            out = {"scan": name, "counts": snap["counts"], "maps_outdated": len(snap["maps_outdated"])}
+        elif args.action == "adopt":
+            out = vupdate.adopt(cfg, files=files, all_unknown=args.all_unknown, verify=args.verify)
+        elif args.action == "plan":
+            out = vupdate.plan(cfg, files=files, all_modified=args.all_modified, allow_unknown=args.allow_unknown)
+        elif args.action == "update":
+            out = vupdate.update(cfg, files=files, all_modified=args.all_modified, allow_unknown=args.allow_unknown,
+                                 confirm_embeds=args.confirm_embeds)
+            for note in out["notes"]:
+                print(f"note: {note}")
+        else:
+            out = vupdate.set_keep(cfg, files, None if args.keep == "default" else int(args.keep))
+    except (VersioningError, index_ops.StoreBusy, EmbeddingMismatchError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(out, ensure_ascii=False))
+
+
+def _keep_arg(s: str) -> str:
+    if s != "default" and not s.isdigit():
+        raise argparse.ArgumentTypeError(f"{s!r} is not a whole number >= 0 or default")
+    return s
+
+
 def cmd_route_pointers(args):
     from collections import Counter
 
@@ -1115,6 +1165,39 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--yes", action="store_true",
                       help="Apply: Chroma first, then the JSONLs (with a .bak). Servers must be down")
     sp.set_defaults(func=cmd_stamp_provenance)
+
+    vs = sub.add_parser("versions",
+                        help="Document versioning (versioning.enabled): scan the vault for documents changed "
+                             "since indexing, adopt unknown ones, plan and run chunk-level updates that keep "
+                             "previous versions, set a document's history depth")
+    vsub = vs.add_subparsers(dest="action", required=True)
+    v = vsub.add_parser("scan", help="Snapshot every file's state (unchanged, modified, unknown, new, missing, moved)")
+    v.add_argument("--scope", default="all", metavar="all|monitored|FOLDER",
+                   help="all (default), monitored (versioning.scopes) or a vault-relative folder")
+    v.add_argument("--indexed-only", action="store_true", help="Leave new (not indexed) files out")
+    v.add_argument("--label", default=None, help="A label for the snapshot")
+    v = vsub.add_parser("adopt", help="Record the current bytes of unknown documents (--verify: only when a "
+                                      "re-parse equals the indexed rows)")
+    one = v.add_mutually_exclusive_group(required=True)
+    one.add_argument("--files", metavar="SF,SF", help="Comma-separated source files")
+    one.add_argument("--all-unknown", action="store_true", help="Every unknown file of the newest scan")
+    v.add_argument("--verify", action="store_true", help="Re-parse and compare (md, canvas, code, notebooks)")
+    for action, helptext in (("plan", "Print what an update would do (reads only)"),
+                             ("update", "Update documents at chunk level, keeping their previous versions")):
+        v = vsub.add_parser(action, help=helptext)
+        one = v.add_mutually_exclusive_group(required=True)
+        one.add_argument("--files", metavar="SF,SF", help="Comma-separated source files")
+        one.add_argument("--all-modified", action="store_true",
+                         help="Every modified file of the newest scan (never unknown, never a pdf)")
+        v.add_argument("--allow-unknown", action="store_true", help="Also update listed unknown files")
+        if action == "update":
+            v.add_argument("--confirm-embeds", action="store_true",
+                           help="Go ahead past versioning.max_embed_chunks")
+    v = vsub.add_parser("keep", help="Set documents' own history depth and prune at once")
+    v.add_argument("--files", required=True, metavar="SF,SF", help="Comma-separated source files")
+    v.add_argument("--keep", required=True, type=_keep_arg, metavar="N|default",
+                   help="Versions to keep, or default (versioning.keep_history)")
+    vs.set_defaults(func=cmd_versions)
 
     rp = sub.add_parser("route-pointers",
                         help="Build route mode's pointer sidecar: each generated chunk's doc_id "

@@ -5,7 +5,7 @@ import fitz
 import pytest
 
 from src.knowledge_map.config import KMConfig
-from src.knowledge_map.scout import ScoutError, inventory, scout
+from src.knowledge_map.scout import Heading, alias_articles, article_count, unit_for, ScoutError, inventory, scout
 
 BODY = "Body text of the page. " * 5   # > scanned_threshold chars
 
@@ -210,3 +210,86 @@ def test_inventory_counts(vault):
                       "toc_chapters": 3, "captions": 0, "images": 0}
     assert inv[1] == {"file": "sub/scan.pdf", "pages": 3, "text_pages": 2, "scanned_pages": 1,
                       "toc_chapters": 0, "captions": 1, "images": 1}
+
+
+# --- page-range mode: sections follow the document's own chapter headings ------------------
+
+def law(vault):
+    """A statute-like PDF with no outline: CHAPTER lines at body size, titles in capitals, and a
+    chapter that starts mid-page."""
+    pages = [
+        f"REPUBLIC OF ARMENIA\nLAW\nON BANKS\n{BODY}",
+        f"CHAPTER  I.\nGENERAL PROVISIONS\nArticle 1. Subject\n{BODY}",
+        f"Article 2. Scope\n{BODY}\nCHAPTER 2\nORGANIZATIONAL-LEGAL TYPES OF BANKS,\nSTRUCTURE AND MANAGEMENT\n"
+        f"Article 12. Types\n{BODY}",
+        f"Article 13. Participants\n{BODY}",
+        f"In Chapter 2 of this Law the participants are defined at length and in detail. {BODY}\n"
+        f"CHAPTER 3\nLICENSING\nArticle 23. Custom License\n{BODY}",
+    ]
+    return make_pdf(vault / "law.pdf", pages)
+
+
+def test_pages_mode_cuts_sections_at_chapter_headings(vault):
+    s = scout(law(vault), kcfg(vault), pages=(1, 5))
+    assert [(x.title, x.page_start, x.page_end) for x in s.sections] == [
+        ("Chapter I. General provisions", 1, 3),
+        ("Chapter 2. Organizational-legal types of banks, structure and management", 3, 5),
+        ("Chapter 3. Licensing", 5, 5)]
+    by_sec = {}
+    for u in s.units:
+        by_sec.setdefault(u.section_id, "")
+        by_sec[u.section_id] += u.text
+    # a mid-page chapter start splits the page: each section's units hold only its own text
+    assert "Article 2. Scope" in by_sec["sec-1"] and "Article 12" not in by_sec["sec-1"]
+    assert "Article 12. Types" in by_sec["sec-2"] and "Article 2. Scope" not in by_sec["sec-2"]
+    assert "Article 23" in by_sec["sec-3"] and "Article 23" not in by_sec["sec-2"]
+    assert "REPUBLIC OF ARMENIA" in by_sec["sec-1"]          # lead-in pages join the first chapter
+    # the chapter headings are coverage headings too (their descriptive part)
+    titles = [h.title for h in s.headings]
+    assert "GENERAL PROVISIONS" in titles and "LICENSING" in titles
+    assert {h.title for h in s.headings if h.hub} >= {"GENERAL PROVISIONS", "LICENSING"}   # each is its group's own idea
+
+
+def test_pages_mode_keeps_page_windows_without_two_chapter_headings(vault):
+    pdf = make_pdf(vault / "plain.pdf", [f"page {i} {BODY}" for i in range(1, 7)] + [f"CHAPTER 9\n{BODY}"])
+    s = scout(pdf, kcfg(vault), pages=(1, 7))
+    assert [x.title for x in s.sections] == ["Pages 1-3", "Pages 4-6", "Pages 7-7"]
+
+
+def test_section_patterns_come_from_config(vault):
+    s = scout(law(vault), kcfg(vault, section_patterns=()), pages=(1, 5))
+    assert s.sections[0].title == "Pages 1-3"
+
+
+def test_flattened_superscript_article_numbers_become_aliases(vault):
+    """A text layer that drops superscripts prints Article 18¹ as "Article 181"; the order of the
+    article headings tells such numbers from real ones."""
+    pdf = make_pdf(vault / "sup.pdf", [
+        f"Article 18. Limits\n{BODY}\nArticle 181. Consent\n{BODY}",
+        f"Article 19. Next\n{BODY}\nArticle 21. Bodies\n{BODY}\nArticle 211. Meeting\n{BODY}",
+        f"Article 2110. Director\n{BODY}\nArticle 9. of this Law is cited here\n{BODY}\nArticle 22. Managers\n{BODY}"])
+    s = scout(pdf, kcfg(vault), pages=(1, 3))
+    assert s.article_aliases == {"181": "18.1", "211": "21.1", "2110": "21.10"}
+    assert alias_articles("Art. 181. Consent; see Article 2110 and Article 18", s.article_aliases) == \
+        "Art. 18.1. Consent; see Article 21.10 and Article 18"
+
+
+def test_a_heading_on_a_shared_page_belongs_to_the_unit_that_holds_it(vault):
+    s = scout(law(vault), kcfg(vault), pages=(1, 5))
+    h = next(h for h in s.headings if h.title.startswith("ORGANIZATIONAL"))
+    assert h.page == 3 and unit_for(s.units, h).section_id == "sec-2"      # page 3 is shared with sec-1
+    assert unit_for(s.units, Heading("Nowhere to be found", 4)).section_id == "sec-2"   # no text match: by page
+
+
+def test_a_cross_reference_is_never_an_alias(vault):
+    """"Article 21." opening a line right after Article 2 is a reference to a real Article 21."""
+    pdf = make_pdf(vault / "xref.pdf", [
+        f"Article 2. Scope\n{BODY}\nArticle 21. of this Law applies\n{BODY}",
+        f"Article 3. Terms\n{BODY}\nArticle 21. Bodies\n{BODY}\nArticle 22. Managers\n{BODY}"])
+    assert scout(pdf, kcfg(vault), pages=(1, 2)).article_aliases == {}
+
+
+def test_article_count_counts_line_start_article_headings():
+    text = "Article 44. List\ntext Article 45 in a sentence\nArticle 45. Capital\n  Article 451. Note\n"
+    assert article_count(text) == 3
+    assert article_count("no articles here") == 0

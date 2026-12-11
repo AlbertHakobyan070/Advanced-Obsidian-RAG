@@ -37,6 +37,25 @@ procedure:
     Every node and every stated edge needs short verbatim quotes from the text.
     A figure node may quote only its caption or the text around it; never describe the image itself.
 
+statute:
+  purpose: "Laws, regulations and codes: a text in chapters and numbered articles that sets duties, powers, procedures and sanctions."
+  node_kinds: [provision, body, procedure, sanction, concept]
+  edge_types: [part-of, defines, requires, decided-by, grounds-for, consequence-of, refers-to, precedes]
+  layer_edges: []          # cards follow the text's own (article) order
+  guidance: |
+    One node per article (or per distinct rule inside a long article); skip articles the text marks as repealed or void.
+    Title each node "Art. N. <the article's own heading>", with N as printed in the text; when that is longer than a
+    title may be, shorten the heading to its first clause ("Art. 76. Supervision over Bank under Liquidation"). A number that lost its
+    superscript in the text layer (an "Article 181" between Article 18 and Article 19) is written with a dot: Art. 18.1.
+    A body is an organ or authority (a general meeting, a board, the central bank); a sanction is a penalty or measure.
+    Summaries keep the law's conditions and exceptions ("unless otherwise provided", "on the grounds of") and say
+    "include" when they list only some items.
+    A summary states only what its node's quotes say: every figure, condition and actor in it must appear in one
+    of its quotes (up to three short quotes, each ending at a clause boundary). Leave out what you cannot quote.
+    Use decided-by for who decides or approves, requires for a consent or condition, grounds-for for what triggers
+    a measure, consequence-of for what follows from it, refers-to for an explicit "Article N of this Law".
+    Every node and every stated edge needs short verbatim quotes from the text.
+
 outline:
   purpose: "Fallback when the chapter fits no other family: a plain outline of its main topics."
   node_kinds: [concept]

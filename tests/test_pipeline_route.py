@@ -388,6 +388,9 @@ class _Walk:
         nodes = [{"id": d.id, "depth": 0} for d in seeds] + self.nodes
         return {"nodes": nodes, "cross_edges": [], "stats": {"nodes": len(nodes)}, "tree": []}
 
+    def with_maps(self, result, question=None, **opts):
+        return result                         # no knowledge map is staged
+
     def _fetch_ids(self, ids):
         return [RetrievedDoc(i, f"walked {i}", self._meta(i)) for i in reversed(ids)]
 

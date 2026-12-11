@@ -6,7 +6,7 @@ import pytest
 
 from src.ingestion.canvas_edit import merge_canvas
 from src.ingestion.canvas_loader import SOURCE_LINE_RE, decode_canvas_edges, encode_canvas_edge
-from src.knowledge_map.assemble import (
+from src.knowledge_map.assemble import (one_per_pair, 
     BODY_MAX, apply_caps, build_map, canvas_name, merge_nodes, node_body, render_canvas)
 from src.knowledge_map.graph import Edge, Node, edge_id, node_id
 from src.knowledge_map.scout import Scout, Section
@@ -235,3 +235,43 @@ def test_build_map_duplicate_id_raises_naming_both_titles():
     b.title = "Document model (again)"
     with pytest.raises(ValueError, match=r"Document Model.*Document model \(again\)"):
         build_map(scout(), TEMPLATE, "r", [a, b], [], MARKERS)
+
+
+def test_root_card_describes_the_document_not_the_template():
+    m = build_map(scout(2), TEMPLATE, "r", [mk("A")], [], MARKERS)
+    root = m["nodes"][0]
+    assert TEMPLATE.purpose not in root["summary"]
+    assert "Designing Data Apps" in root["summary"] and "140-160" in root["summary"] and "2 sections" in root["summary"]
+
+
+def test_cards_in_a_layer_follow_page_order():
+    late, early = mk("Late", 5, pages=(158,)), mk("Early", 1, pages=(151,))
+    m = build_map(scout(1), TEMPLATE, "r", [late, early], [], MARKERS)
+    xs = {n["id"]: n["x"] for n in render_canvas(m, LAYERS)["nodes"] if n["type"] == "text"}
+    assert xs[early.id] < xs[late.id]
+
+
+def test_root_card_title_names_the_book():
+    m = build_map(scout(1), TEMPLATE, "r", [mk("A")], [], MARKERS)
+    assert m["nodes"][0]["title"] == "Designing Data Apps: Chapter 3: Data Models?"
+    assert m["chapter"]["title"] == "Chapter 3: Data Models?"          # folder and list names unchanged
+
+
+def test_one_edge_per_node_pair_keeps_the_stated_one():
+    a, b, c = mk("A"), mk("B"), mk("C")
+    back = edge(b, a, "leads-to", "inferred")
+    there = edge(a, b, "contrasts-with", "stated")
+    again = edge(a, b, "leads-to", "inferred")
+    other = edge(b, c, "leads-to", "inferred")
+    kept, rejects = one_per_pair([back, there, again, other])
+    assert kept == [there, other]                       # order kept, the stated edge wins the pair
+    assert sorted(r["id"] for r in rejects) == sorted([back.id, again.id])
+    assert {r["reason"] for r in rejects} == {"pair"}
+
+
+def test_cards_on_one_page_follow_article_numbers():
+    big, small, plain = mk("Art. 21.10. Director", 5, pages=(17,)), mk("Art. 21.2. Meeting", 1, pages=(17,)), \
+        mk("Central Bank", 5, pages=(17,))
+    m = build_map(scout(1), TEMPLATE, "r", [big, plain, small], [], MARKERS)
+    xs = {n["id"]: n["x"] for n in render_canvas(m, LAYERS)["nodes"] if n["type"] == "text"}
+    assert xs[small.id] < xs[big.id] < xs[plain.id]         # 21.2 before 21.10; unnumbered cards last

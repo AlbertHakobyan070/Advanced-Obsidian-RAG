@@ -52,6 +52,7 @@ nav:
   - Agent integration: agents.md
   - MCP server: mcp.md
   - Knowledge maps: knowledge-maps.md
+  - Document versioning: versioning.md
   - Evaluation: evaluation.md
   - Laya fine-tune: laya-finetune.md
   - Operations: operations.md

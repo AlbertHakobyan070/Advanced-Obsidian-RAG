@@ -15,6 +15,65 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.35.2] - 2026-12-11
+
+### Added
+- Document versioning, off by default (`versioning.enabled`). It shows which indexed documents
+  changed since they were indexed, and updates selected or all modified ones at chunk level,
+  keeping their previous versions. The docs have a Document versioning page.
+  - **Scan** on demand: **Scan now** in the Vault tab, `POST /api/versions/scan`,
+    `main.py versions scan`, or every N minutes inside the console's own job queue
+    (`versioning.scan_every_min`). There is never a resident file watcher. Each file is
+    unchanged, modified, new, missing, moved, or unknown (indexed before versioning, with no
+    record). A scan reports counts per state and top folder, the indexed and current size and
+    mtime, and a saved snapshot (`versioning.keep_scans`); two snapshots can be compared.
+    `versioning.scopes` names the monitored folders.
+  - **Adopt** gives documents indexed earlier a baseline. With verify, a document counts as
+    verified only when a re-parse equals its indexed (id, text) rows exactly.
+  - **Plan and update** compare a re-parse with the index by (id, text). An edit past a
+    chunk's first 500 characters keeps its id and is re-embedded. A metadata-only change is
+    written without embedding. Vanished chunks leave every collection and sidecar, the chunk
+    JSONLs are rewritten, and BM25 is rebuilt once per batch. Labels from a retag carry over
+    (`versioning.carry_labels`), and an update that would embed more than
+    `versioning.max_embed_chunks` asks first. PDFs are detect-only in this release.
+  - **History**: `versioning.keep_history` previous versions per document, 1 by default (0
+    keeps none). A document's own number can be set in the Vault tab, the Documents tab,
+    `POST /api/versions/keep` or `main.py versions keep`. A kept version's chunks open
+    read-only from the History view or `GET /api/versions/history/version`.
+  - `index --append` records the files it indexed, so a new ingest starts with a baseline.
+  - The Settings tab has a Versioning group. Its keys apply without restarting the console.
+- The graph walk covers knowledge maps. Graph mode (`POST /graph/expand`,
+  `POST /evidence_pack` with `graph: true`, the console's graph view) now also walks the
+  active vault's staged knowledge maps (`graph.knowledge_maps`, on by default):
+  - It seeds from the map nodes on the mapped PDF's best-matching pages.
+  - It follows the map's edges.
+  - It links each node to the PDF chunks on its quoted pages, so a graph answer cites the
+    document and never the generated map.
+  - `km:<map>#<node>` ids seed a walk directly.
+
+  A vault whose only graph is a map used to walk nothing.
+- Knowledge maps from the console: the fetched list and the inbox can send a PDF to a map run.
+  A dialog sets the page range, the title, and whether the document is also indexed. The run
+  is a console job with a progress card on every tab, and the Graph tab lists the vault's
+  staged maps, with a read-only view and **Remove map**. The map form in Custom jobs takes the
+  same options.
+- Knowledge maps of laws:
+  - A page range with chapter headings is cut into its chapters
+    (`knowledge_map.scout.section_patterns`).
+  - A `statute` template makes articles the nodes.
+  - Flattened superscript article numbers come back as `Art. 18.1`.
+
+### Changed
+- Each vault keeps its own eval sets: `eval.sets_dir` joined the per-vault keys, so one vault's
+  Eval tab no longer lists another vault's questions.
+
+### Fixed
+- `index --append` rebuilt BM25 from token strings, which could run a container out of memory
+  with a few GB free. It now builds from token ids: about half the peak, identical scores. A job
+  the operating system kills now ends its log with a line that says so and suggests Retry.
+- The Mac demo build reads its eval sets from the data volume, so refreshing the container no
+  longer empties the Eval tab.
+
 ## [0.35.1] - 2026-12-07
 
 ### Added

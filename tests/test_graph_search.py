@@ -76,6 +76,9 @@ class _Graph:
                 "tree": [{"parent": "c1", "child": i, "label": "", "direction": "->", "depth": 1}
                          for i in self.walked_ids]}
 
+    def with_maps(self, result, question=None, **opts):
+        return result                         # no knowledge map is staged
+
     def _fetch_ids(self, ids):
         return [RetrievedDoc(i, f"walked {i}", {"file_type": "canvas", "source_file": "b.canvas",
                                                 "canvas_node_id": i}) for i in ids]

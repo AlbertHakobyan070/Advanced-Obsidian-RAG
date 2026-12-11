@@ -35,6 +35,7 @@ class Section:
 class Heading:
     title: str
     page: int
+    hub: bool = False      # a chapter heading the scout made a section of: its group is its own idea
 
 
 @dataclass
@@ -64,6 +65,7 @@ class Scout:
     scanned_pages: list[int]
     toc_used: bool
     headings: list[Heading] = field(default_factory=list)
+    article_aliases: dict[str, str] = field(default_factory=dict)   # "181" -> "18.1" (see _article_aliases)
 
 
 def _collapse(s: str) -> str:
@@ -150,21 +152,90 @@ def _sections(toc, ch_i, ch_level, start, end, window_pages) -> list[Section]:
     return [Section(f"sec-{i}", f"Pages {a}-{b}", a, b) for i, (a, b) in enumerate(wins, start=1)]
 
 
-def _units(sec: Section, pages: dict[int, str], cap: int) -> list[Unit]:
+def _units(sec: Section, pages: dict[int, str], cap: int, cut: tuple[int, int | None] = (0, None)) -> list[Unit]:
+    """`cut` = (offset where the section starts on its first page, offset where it ends on its
+    last page or None): a chapter that starts mid-page gets only its own part of that page."""
     out, cur = [], []
+
+    def body(p: int) -> str:
+        t = pages[p]
+        a = cut[0] if p == sec.page_start else 0
+        b = cut[1] if p == sec.page_end and cut[1] is not None else len(t)
+        return t[a:b]
 
     def flush():
         if cur:
-            text = "\n".join(pages[p] for p in cur)
+            text = "\n".join(body(p) for p in cur)
             out.append(Unit(f"{sec.id}-u{len(out) + 1}", sec.id, cur[0], cur[-1], text, len(text)))
             cur.clear()
 
     for p in range(sec.page_start, sec.page_end + 1):
-        if cur and len("\n".join(pages[q] for q in cur + [p])) > cap:
+        if cur and len("\n".join(body(q) for q in cur + [p])) > cap:
             flush()
         cur.append(p)
     flush()
     return out
+
+
+def _structural(texts: dict[int, str], patterns) -> list[tuple[int, int, str, str]]:
+    """Chapter-like headings in reading order: (page, offset of the heading line in that page's
+    text, the heading line, its title). A heading is a whole line one of `patterns` matches
+    ("CHAPTER 2"); its title is the capitalised lines right after it ("GENERAL PROVISIONS")."""
+    rx = [re.compile(p) for p in patterns]
+    out = []
+    for n in sorted(texts):
+        lines, off = texts[n].split("\n"), 0
+        offs = []
+        for ln in lines:
+            offs.append(off)
+            off += len(ln) + 1
+        i = 0
+        while i < len(lines):
+            head = _collapse(lines[i])
+            if not head or not any(r.fullmatch(head) for r in rx):
+                i += 1
+                continue
+            rest, j = [], i + 1
+            while j < len(lines) and len(rest) < 3:
+                t = _collapse(lines[j])
+                if t and not (t.isupper() and _LETTERS_RE.search(t) and len(t) <= _HEADING_MAX):
+                    break
+                if t:
+                    rest.append(t)
+                j += 1
+            out.append((n, offs[i], head, " ".join(rest)))
+            i = j
+    return out
+
+
+def _label(head: str, title: str) -> str:
+    """'CHAPTER 2' + 'ORGANIZATIONAL-LEGAL TYPES OF BANKS,' -> 'Chapter 2. Organizational-legal types of banks'."""
+    kw, _, num = head.partition(" ")
+    out = f"{kw.capitalize()} {num.strip().rstrip('.:։')}"
+    title = title.strip().rstrip(",;:")
+    if title:
+        if title.isupper():
+            title = title.lower()
+            title = title[0].upper() + title[1:]
+        out += f". {title}"
+    return out
+
+
+def _chapter_sections(found, start: int, end: int) -> tuple[list[Section], dict[str, tuple[int, int | None]]]:
+    """Sections from structural headings (the first absorbs any lead-in pages), with the page cuts."""
+    secs, cuts = [], {}
+    for i, (n, off, head, title) in enumerate(found, start=1):
+        s_page, s_off = (start, 0) if i == 1 else (n, off)
+        if i < len(found):
+            e_page, e_off = found[i][0], found[i][1]
+            if e_off == 0:                      # the next chapter opens its page: this one ends a page earlier
+                e_page, e_off = e_page - 1, None
+        else:
+            e_page, e_off = end, None
+        sid = f"sec-{i}"
+        secs.append(Section(sid, _label(head, title), s_page, max(s_page, e_page)))
+        cuts[sid] = (s_off, e_off)
+    return secs, cuts
 
 
 def scout(pdf: Path, kcfg: KMConfig, *, chapter: str | None = None,
@@ -198,6 +269,16 @@ def scout(pdf: Path, kcfg: KMConfig, *, chapter: str | None = None,
             sections = _sections([], 0, 0, start, end, kcfg.window_pages)
         texts, captions, image_counts, scanned = _read(doc, range(start, end + 1), kcfg)
         headings = _headings(doc, range(start, end + 1), kcfg.heading_min_ratio)
+        cuts: dict[str, tuple[int, int | None]] = {}
+        if chapter is None and kcfg.section_patterns:
+            found = _structural(texts, kcfg.section_patterns)
+            if len(found) >= 2:            # the document's own chapters, not page windows
+                sections, cuts = _chapter_sections(found, start, end)
+                chapters = {_norm(t or h) for _, _, h, t in found}
+                seen = {_norm(h.title) for h in headings}
+                headings = [Heading(h.title, h.page, _norm(h.title) in chapters) for h in headings]
+                extra = [Heading(t or h, n, True) for n, _, h, t in found if _norm(t or h) not in seen]
+                headings = sorted(headings + extra, key=lambda h: h.page)
         book_title = _collapse(doc.metadata.get("title") or "")[:60].strip() or pdf.stem
     if len(scanned) / len(texts) > kcfg.max_scanned_ratio:
         raise ScoutError(f"{len(scanned)} of {len(texts)} pages in {start}-{end} have no text layer; "
@@ -206,10 +287,54 @@ def scout(pdf: Path, kcfg: KMConfig, *, chapter: str | None = None,
         pdf_path=pdf, vault_rel=vault_rel, sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
         book_title=book_title, chapter_title=chapter_title, page_start=start, page_end=end,
         pages=texts, sections=sections,
-        units=[u for s in sections for u in _units(s, texts, kcfg.max_unit_chars)],
+        units=[u for s in sections for u in _units(s, texts, kcfg.max_unit_chars, cuts.get(s.id, (0, None)))],
         captions=captions, image_counts=image_counts, scanned_pages=scanned,
-        toc_used=chapter is not None, headings=headings,
+        toc_used=chapter is not None, headings=headings, article_aliases=_article_aliases(texts),
     )
+
+
+_ARTICLE_HEAD_RE = re.compile(r"^\s*(?:Article|Հոդված)\s+(\d+)\s*\.", re.M)
+_ARTICLE_REF_RE = re.compile(r"\b(Art(?:icle|\.)\s*)(\d+)\b")
+_ARTICLE_GAP = 5       # a later article heading at most this far on is a real one (void articles leave gaps)
+
+
+def _article_aliases(texts: dict[int, str]) -> dict[str, str]:
+    """Article numbers whose superscript the text layer dropped: after "Article 18." a heading
+    "Article 181." that is not the next article is 18¹, written "18.1". Read from the order of the
+    line-start article headings, so a cross-reference ("Article 9." after Article 21) is ignored.
+    An alias must also exceed every other article number in the text: a line-start "Article 21."
+    after Article 2 is a reference to the real Article 21, and a missed alias is the safe mistake."""
+    aliases, last, seen = {}, None, []
+    for n in sorted(texts):
+        for s in _ARTICLE_HEAD_RE.findall(texts[n]):
+            seen.append(s)
+            v = int(s)
+            if last is None or last < v <= last + _ARTICLE_GAP:
+                last = v
+            elif s.startswith(str(last)) and len(s) > len(str(last)) and s[len(str(last))] != "0":
+                aliases[s] = f"{last}.{s[len(str(last)):]}"
+    top = max((int(s) for s in seen if s not in aliases), default=0)
+    return {s: a for s, a in aliases.items() if int(s) > top}
+
+
+def article_count(text: str) -> int:
+    """Line-start article headings (\"Article 45.\") in `text`: a statute's own count of rules."""
+    return len(_ARTICLE_HEAD_RE.findall(text))
+
+
+def alias_articles(text: str, aliases: dict[str, str]) -> str:
+    """`text` with every "Art. 181" / "Article 181" written as its alias ("Art. 18.1")."""
+    if not aliases:
+        return text
+    return _ARTICLE_REF_RE.sub(lambda m: m.group(1) + aliases.get(m.group(2), m.group(2)), text)
+
+
+def unit_for(units: list[Unit], heading: Heading) -> Unit:
+    """The unit a heading's text sits in: of the units covering its page, the one whose text holds
+    the heading (two chapters can share a page), else the first by page."""
+    on_page = [u for u in units if u.page_start <= heading.page <= u.page_end]
+    want = _collapse(heading.title).casefold()
+    return next((u for u in on_page if want in _collapse(u.text).casefold()), on_page[0])
 
 
 def inventory(folder: Path, kcfg: KMConfig) -> list[dict]:

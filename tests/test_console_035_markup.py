@@ -58,10 +58,10 @@ def test_each_server_side_group_hosts_its_own_fields_and_one_save_bar_serves_the
     # a host next to a panel that re-renders its innerHTML, never inside it
     assert '<div id="set-ocr"></div>' in SETTINGS and '<div id="set-rerankers"></div>' in SETTINGS
     bar = SETTINGS[SETTINGS.index('<div class="set-savebar"'):]
-    assert 'data-sgroups="providers retrieval embedding ocr paths"' in bar[:200]
+    assert 'data-sgroups="providers retrieval embedding ocr paths versioning"' in bar[:200]
     assert 'id="set-save"' in bar and 'id="set-reload"' in bar
     load = _fn("async function loadSettings(){")
-    assert '["#gen-fields","#ret-fields","#ocr-fields"].forEach(h=>$(h).innerHTML="");' in load
+    assert '["#gen-fields","#ret-fields","#ocr-fields","#ver-fields"].forEach(h=>$(h).innerHTML="");' in load
     for call in ('relocateFields(restKeys(["generation.","canvas.augment."]),"#gen-fields");',
                  'relocateFields(restKeys(["retrieval."]),"#ret-fields");',
                  'relocateFields(restKeys(["pdf."]),"#ocr-fields");'):
