@@ -570,6 +570,10 @@ def test_a_path_outside_the_vault_reads_alike_whether_a_file_is_there_or_not(w, 
     for d in ("elsewhere", f"{w.vault.name}2"):
         (w.vault.parent / d).mkdir()
         (w.vault.parent / d / "there.md").write_text(note(), encoding="utf-8")
+    # The folder the dotdot-past-a-folder spelling walks through. Windows resolves `Notes/..`
+    # without looking; POSIX needs Notes to exist, or the path names no file at all and the
+    # check below fails before the route is asked (Linux CI, 0.36.0).
+    (w.vault / "Notes").mkdir(exist_ok=True)
     there, absent = spell(w.vault, "there.md"), spell(w.vault, "absent.md")
     assert (w.vault / there).is_file() and not (w.vault / absent).exists()
     why = {f["source_file"]: f["why_not"] for f in vup.plan(w.cfg, files=[there, absent], client=w.client)["files"]}
