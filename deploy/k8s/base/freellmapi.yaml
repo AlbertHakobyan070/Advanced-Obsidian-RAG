@@ -29,6 +29,7 @@ spec:
       # No docker-link style variables (see rag.yaml): this image reads PORT, and a
       # Service named for another workload must not be able to shadow its settings.
       enableServiceLinks: false
+      automountServiceAccountToken: false   # no Kubernetes API calls (see rag.yaml)
       securityContext:
         seccompProfile:
           type: RuntimeDefault

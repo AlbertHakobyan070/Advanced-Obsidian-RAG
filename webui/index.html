@@ -4,6 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
+<!-- A narrow policy that cannot break the console: no plugins, no <base> hijack, no form
+     posting elsewhere, scripts only from this server and the pinned CDN. Inline script stays
+     allowed (the console is one inline page); safeMd() below is what keeps markup out.
+     Images and media load from this console only. An answer is re-rendered on every streamed
+     delta, so a remote image in it would be fetched mid-stream with no click, carrying whatever
+     a note got the model to put in its URL; safeMd() turns those into chips, and this is the
+     backstop for anything that slips past it. Everything the console shows itself fits:
+     OCR Studio's page and mask PNGs (/api/ocrstudio/*, this origin), the same two and the
+     upload preview as blob: URLs, and the favicon and grain texture as data:. :8051 serves no
+     image or media; the console only sends it requests (authFetch), which no directive here
+     limits, and a static page could not name the configured origin anyway. No default-src:
+     it would also cut the font and KaTeX stylesheets, inline styles, the PDF frames and those
+     :8051 requests. -->
+<meta http-equiv="Content-Security-Policy"
+  content="object-src 'none'; base-uri 'self'; form-action 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: blob:; media-src 'self' blob:">
+
 <title>Corpus Ledger — Noetrix</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3' y='3' width='5' height='18' rx='1' fill='%23E8A33D'/%3E%3Crect x='10' y='3' width='5' height='18' rx='1' fill='%238A6423'/%3E%3Crect x='17' y='6' width='4' height='15' rx='1' fill='%23A99F8F'/%3E%3C/svg%3E">
 <script>/* theme + fonts are applied BEFORE first paint to avoid a flash of the wrong look */
@@ -22,10 +38,16 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <!-- Answer preview (md + LaTeX). Loaded lazily; the console degrades to raw
      text if these CDNs are unreachable (offline) — nothing else depends on them. -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<!-- Pinned by Subresource Integrity: a changed file on the CDN is refused instead of run
+     in the console's origin. A version bump needs new hashes (sha384 of the exact file). -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+  integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"
+  integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+  integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
 <style>
 /* ————— engineer's logbook: warm dark paper, amber ink ————— */
 :root{
@@ -2207,7 +2229,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div class="thm-shelf" id="thm-light-shelf"></div>
     <div class="row" style="margin-top:14px">
       <label class="chk" title="Show inline explainers under every Ingest / Query section"><input type="checkbox" id="set-descs">description mode</label>
-      <button class="btn" id="token-forget" title="Remove the API token this browser kept after the server asked for it (RAG_API_TOKEN). The next refused request asks again.">forget token</button>
+      <button class="btn" id="token-forget" title="Remove the API token this tab kept after the server asked for it (RAG_API_TOKEN). The next refused request asks again; other open tabs keep theirs until they close.">forget token</button>
     </div>
     <label class="f" style="margin-top:14px">Answers</label>
     <div class="row" style="margin-top:6px">
@@ -2888,6 +2910,69 @@ const state={ragApi:"http://127.0.0.1:8051",jsonls:[],docsOffset:0,docsQuery:{},
 const fmt=n=>typeof n==="number"?n.toLocaleString("en-US"):n;
 const gb=b=>b>1<<30?(b/(1<<30)).toFixed(2)+" GB":(b/(1<<20)).toFixed(1)+" MB";
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+/* Markdown from untrusted text (answers, chunk text, fetched pages, OCR output). marked has no
+   sanitizer, and a note or web page can carry markup, so its HTML is parsed into an inert
+   <template> (nothing loads and no handler runs there), cleaned against these rules, and only
+   then attached. Use setMd(el,text) for every rendered sink; never assign marked's output to innerHTML.
+   What goes: executable and embedding elements, and media (a <source> would also feed a <picture>
+   past the image rule below); every on* handler; style, id, name and background everywhere. style
+   can fetch (image-set()) or lay a position:fixed overlay over the console, a table cell's
+   background= loads an image with no click, and an id or name clobbers the page's own globals
+   (<img name="querySelector"> replaces document.querySelector, and with it every $() call). Every
+   data-* goes too (the page's click handler clicks whatever a data-es-click names, so one in a note
+   was a working console control), and every class but marked's own language-* on code/pre (one of
+   the console's own, such as qm-pop, lays a fixed overlay over the page). Script and data: URLs go
+   too, except an inline raster image. Nothing marked itself writes needs those attributes (its
+   tables use align=), and KaTeX adds its inline styles and classes to the live DOM after this has
+   run (every renderMathInElement call follows a setMd). A task-list checkbox is the one input that
+   stays. */
+const MD_DROP="script,style,iframe,frame,frameset,object,embed,applet,link,meta,base,form,button,"+
+  "textarea,select,option,svg,math,template,noscript,portal,dialog,source,track,video,audio";
+const MD_URL_ATTR=/^(href|src|srcset|xlink:href|action|formaction|poster|background|ping|cite|data)$/i;
+/* the only srcs an <img> keeps: an inline raster, or an object URL this page made itself */
+const MD_IMG_INLINE=/^(data:image\/(png|jpe?g|gif|webp);|blob:)/i;
+function safeMd(text){
+  const t=document.createElement("template");
+  t.innerHTML=marked.parse(String(text||""));
+  t.content.querySelectorAll(MD_DROP).forEach(n=>n.remove());
+  /* GFM task lists: marked writes "- [x] done" as <input checked disabled type=checkbox>, and
+     dropping every input made done and open items look alike. The box is rebuilt from its checked
+     state alone and always disabled, so it can never be a live form field; any other input goes. */
+  t.content.querySelectorAll("input").forEach(n=>{
+    if((n.getAttribute("type")||"").toLowerCase()!=="checkbox"){n.remove();return}
+    const on=n.hasAttribute("checked");
+    for(const a of [...n.attributes])n.removeAttribute(a.name);
+    n.setAttribute("type","checkbox");n.setAttribute("disabled","");if(on)n.setAttribute("checked","")});
+  /* class stays only as marked's language-* on code/pre (see above). Before the image pass, whose
+     chips and their icon carry this page's own classes. */
+  t.content.querySelectorAll("[class]").forEach(n=>{
+    if(!(/^(CODE|PRE)$/.test(n.tagName)&&[...n.classList].every(c=>c.startsWith("language-"))))n.removeAttribute("class")});
+  /* An image loads the moment it is attached, and answers are re-rendered while they stream: a
+     note or fetched page that gets the model to write ![](https://host/l?d=<the question>) would
+     send the question away mid-stream, with no click. So any other src becomes the chip osMd()
+     shows for a figure (same markup, so it looks the same), and a web address on it opens only
+     when clicked, in a new tab. A relative path stays a plain chip: this server cannot serve it.
+     Before the attribute pass below, so the chips go through it too; after the drop pass, which
+     would take the chip's <svg> icon. */
+  t.content.querySelectorAll("img").forEach(img=>{
+    const raw=(img.getAttribute("src")||"").trim(),src=raw.replace(/[\u0000-\u0020\u007f]/g,"");
+    if(MD_IMG_INLINE.test(src)){      // kept: nothing else on it may fetch (srcset outranks src)
+      for(const a of [...img.attributes])if(!/^(src|alt|title|width|height)$/i.test(a.name))img.removeAttribute(a.name);
+      return}
+    const web=/^https?:\/\//i.test(src)&&!img.closest("a"),s=document.createElement(web?"a":"span");   // never a link in a link
+    s.className="chip";s.innerHTML=icon("image")+" "+esc(img.getAttribute("alt")||"figure");
+    if(web){s.href=raw;s.target="_blank";s.rel="noopener noreferrer";s.title="Not loaded: "+raw+" (opens in a new tab)"}
+    img.replaceWith(s)});
+  t.content.querySelectorAll("*").forEach(n=>{for(const a of [...n.attributes]){
+    const v=a.value.replace(/[\u0000-\u0020\u007f]/g,"");
+    const inlineImg=n.tagName==="IMG"&&a.name.toLowerCase()==="src"&&MD_IMG_INLINE.test(v);
+    /* `for`: a <label for="j-cancel"> would fire the console's own control it names. */
+    if(/^on/i.test(a.name)||/^(style|id|name|background|for)$/i.test(a.name)||/^data-/i.test(a.name)
+       ||MD_URL_ATTR.test(a.name)&&/^(javascript|vbscript|data):/i.test(v)&&!inlineImg)
+      n.removeAttribute(a.name)}});
+  return t.content;
+}
+function setMd(el,text){el.replaceChildren(safeMd(text))}
 function toast(msg,err){const t=document.createElement("div");t.className="tst"+(err?" err":"");t.textContent=msg;
   $("#toast").append(t);setTimeout(()=>t.remove(),err?7000:4200)}
 const icon=(n,label)=>`<svg class="i"${label?` role="img" aria-label="${esc(label)}"`:` aria-hidden="true"`}><use href="#i-${n}"/></svg>`;
@@ -2933,12 +3018,17 @@ function uiPrompt(message,o){return uiDialog(String(message),o||{},true)}
 /* ---------- the API token (src/utils/http_guard.py) ----------
    Matters only when the server sets RAG_API_TOKEN. Every request goes through
    authFetch(), which adds the header from authHeaders(); the first 401 asks for the
-   token and keeps it in this browser (localStorage "ledger-api-token"), and
-   Settings > Appearance can forget it. A token never goes into a URL. */
+   token and keeps it for this tab's session (sessionStorage "ledger-api-token"), and
+   Settings > Appearance can forget it. A token never goes into a URL.
+   sessionStorage, not localStorage: the token is gone when the tab closes instead of sitting
+   on disk for every later page of this origin. A token an older console left in localStorage
+   is moved over once and removed there. */
 const TOKEN_KEY="ledger-api-token";
+try{const _old=localStorage.getItem(TOKEN_KEY);
+  if(_old!==null){if(!sessionStorage.getItem(TOKEN_KEY))sessionStorage.setItem(TOKEN_KEY,_old);localStorage.removeItem(TOKEN_KEY)}}catch(e){}
 let tokenDeclined=false;          // the prompt was cancelled: stop asking until "forget token" or a reload
 let tokenAsking=null;             // the open token prompt: a 401 that lands meanwhile waits on it instead of asking again
-function apiToken(){return localStorage.getItem(TOKEN_KEY)||""}
+function apiToken(){return sessionStorage.getItem(TOKEN_KEY)||""}
 function authHeaders(h){const t=apiToken();return t?{...(h||{}),Authorization:"Bearer "+t}:{...(h||{})}}
 async function authFetch(url,opts){
   opts=opts||{};const sent=apiToken();
@@ -2950,10 +3040,10 @@ async function authFetch(url,opts){
     if(tokenDeclined)return r;
     /* One dialog for every 401 in flight. The answer is stored, or the refusal noted, in the same
        step that clears tokenAsking, so a 401 landing after it sees the outcome and never a gap. */
-    if(!tokenAsking)tokenAsking=uiPrompt("This Noetrix install requires its API token (RAG_API_TOKEN in the server's .env). Paste it to continue; it is kept in this browser only.",
+    if(!tokenAsking)tokenAsking=uiPrompt("This Noetrix install requires its API token (RAG_API_TOKEN in the server's .env). Paste it to continue; it is kept for this tab only, and a new tab asks for it again.",
       {title:"API token required",okLabel:"Use this token",type:"password"}).then(v=>{
         const t=(v||"").trim();
-        if(t)localStorage.setItem(TOKEN_KEY,t);else tokenDeclined=true;
+        if(t)sessionStorage.setItem(TOKEN_KEY,t);else tokenDeclined=true;
         tokenAsking=null;return t});
     if(!(await tokenAsking))return r;
   }
@@ -3058,7 +3148,7 @@ async function previewFile(name,where){
       // marked has no frontmatter: a leading ---...--- block (staged imports carry provenance) is not shown
       const body=text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,"");
       el.innerHTML=`<div class="answer md" style="max-width:900px"></div>`;
-      const box=el.firstChild;box.innerHTML=marked.parse(body);
+      const box=el.firstChild;setMd(box,body);
       if(window.renderMathInElement){try{renderMathInElement(box,{delimiters:[
         {left:"$$",right:"$$",display:true},{left:"\\[",right:"\\]",display:true},
         {left:"$",right:"$",display:false},{left:"\\(",right:"\\)",display:false}],
@@ -4700,6 +4790,14 @@ function catMatches(p,q){
   if(!q)return true;
   return [p.id,p.label,p.description,(p.key||{}).env].some(v=>String(v||"").toLowerCase().includes(q));
 }
+/* A provider whose key is set moves to another base_url only with the key typed again in
+   the same request: POST /api/providers/add refuses otherwise, since a stored key only goes
+   to the address it was saved for. The body to send, or null when such a move has an empty
+   key box (Add then says so instead of sending a request that can only be refused). */
+function catMoveKey(body,p,typed){
+  if(!body.base_url||!(p&&p.key&&p.key.present))return body;
+  return typed?{...body,api_key:typed}:null;
+}
 /* cmp:pure-end */
 function compareCandidates(dim){
   if(dim==="model"||dim==="profile")return cmpOptionChoices(state.queryCatalog.compareOptions,dim);
@@ -4910,7 +5008,7 @@ function renderAnswerBody(el,text,live){
   const preview=(localStorage.getItem("answer-mode")||"raw")==="preview" && !!window.marked;
   el.classList.toggle("md",preview);
   if(preview){
-    el.innerHTML=marked.parse(text||"");
+    setMd(el,text||"");
     if(!live&&window.renderMathInElement){try{renderMathInElement(el,{delimiters:[
       {left:"$$",right:"$$",display:true},{left:"\\[",right:"\\]",display:true},
       {left:"$",right:"$",display:false},{left:"\\(",right:"\\)",display:false}],
@@ -4941,7 +5039,7 @@ function renderSourceBodies(){
     const s=(r.sources||[])[+el.dataset.i];if(!s||!s.text)return;
     el.classList.toggle("md",preview);
     if(preview){
-      el.innerHTML=marked.parse(s.text);
+      setMd(el,s.text);
       if(window.renderMathInElement){try{renderMathInElement(el,{delimiters:[
         {left:"$$",right:"$$",display:true},{left:"\\[",right:"\\]",display:true},
         {left:"$",right:"$",display:false},{left:"\\(",right:"\\)",display:false}],
@@ -6801,8 +6899,9 @@ function applyDescs(on){
 descBtn.onclick=()=>applyDescs(!document.body.classList.contains("descs"));
 applyDescs(localStorage.getItem("ledger-descs")==="1");
 $("#set-descs").onchange=e=>applyDescs(e.target.checked);
-$("#token-forget").onclick=()=>{const had=!!apiToken();localStorage.removeItem(TOKEN_KEY);tokenDeclined=false;
-  toast(had?"API token forgotten: the next refused request asks for it again":"No API token is stored in this browser")};
+$("#token-forget").onclick=()=>{const had=!!apiToken();sessionStorage.removeItem(TOKEN_KEY);localStorage.removeItem(TOKEN_KEY);tokenDeclined=false;
+  toast(had?"API token forgotten in this tab: its next refused request asks again (other open tabs keep theirs)"
+    :"No API token is kept for this tab: each tab keeps its own, and a new tab asks for it again")};
 
 /* ---------- settings tab: editable config surface ---------- */
 state.settingsOrig={};
@@ -7665,11 +7764,15 @@ async function catTest(card){
 async function catAdd(card){
   const model=card.querySelector(".cat-model").value.trim();
   if(!model){catMsg(card,"Pick a model first: Test lists the provider's models.",1);return}
-  const body={...catBody(card),model},lab=card.querySelector(".cat-label");
+  const keyBox=card.querySelector(".cat-key");
+  const body=catMoveKey({...catBody(card),model},catRow(card.dataset.cat),keyBox?keyBox.value.trim():"");
+  if(!body){catMsg(card,`This moves ${card.dataset.cat} to another endpoint, and its key goes with it: type the key again in the key box above, then Add.`,1);return}
+  const lab=card.querySelector(".cat-label");
   if(lab&&lab.value.trim())body.label=lab.value.trim();
   const btn=card.querySelector(".cat-add");btn.disabled=true;
   try{
     const r=await api("/api/providers/add",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    if(body.api_key)keyBox.value="";    // written to .env with the move: never left in the page
     state.catNote=`<b>${esc(r.id)}</b> ${esc(r.action)} in config.yaml with model <code>${esc(model)}</code>. :8051 reads providers when it starts.`;
     state.catOpen=r.id;                  // its card, wherever it now sits (a custom endpoint gets its own)
     loadSettings();
@@ -8615,10 +8718,7 @@ function osMd(el,text){
     :`<div class="empty">${state.os.data?"No regions with text yet: draw regions on the page, or run the whole page through OCR."
       :"Open a document on the left; its regions assemble into page markdown here."}</div>`;return}
   if(!window.marked){el.textContent=text;return}
-  el.innerHTML=marked.parse(text);
-  el.querySelectorAll("script,style,iframe,object,embed,link,meta,form,base").forEach(n=>n.remove());
-  el.querySelectorAll("*").forEach(n=>{for(const a of [...n.attributes])
-    if(/^on/i.test(a.name)||/^\s*(javascript|data):/i.test(a.value))n.removeAttribute(a.name)});
+  setMd(el,text);         // cleaned in an inert template before it is attached
   // figure links are server paths the browser cannot load: show the caption instead
   el.querySelectorAll("img").forEach(img=>{const s=document.createElement("span");s.className="chip";
     s.innerHTML=icon("image")+" "+esc(img.getAttribute("alt")||"figure");img.replaceWith(s)});

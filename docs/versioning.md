@@ -21,7 +21,7 @@ there is nothing to restart.
 |---|---|---|
 | `versioning.enabled` | `false` | Record, scan and update. Off is today's behaviour. |
 | `versioning.keep_history` | `1` | Previous versions kept per document. A document's own number overrides it; `0` keeps none. |
-| `versioning.scopes` | `[]` | Monitored folders (vault-relative) for a "monitored" scan. Empty means the whole vault. |
+| `versioning.scopes` | `[]` | Monitored folders (vault-relative) for a "monitored" scan. Empty means the whole vault. It travels with its vault in the vault switcher; a vault registered earlier gets `[]`. |
 | `versioning.keep_scans` | `30` | Saved scan snapshots. The oldest are pruned. |
 | `versioning.scan_every_min` | `null` | `null` scans only when asked. `N` has the console queue a monitored scan every N minutes. |
 | `versioning.max_embed_chunks` | `2000` | An update that would embed more chunks than this asks for confirmation first. |
@@ -81,7 +81,9 @@ as the baseline:
   verify.
 
 From then on, `index --append` records every file it indexes (`recorded`), so new ingests start
-with a baseline.
+with a baseline. A known gap: the record is taken against the `index --append` run's own start,
+not the ingest's, so a file edited while its ingest was running can be recorded as unchanged.
+Re-scan after editing a file that was being ingested.
 
 ## Planning and updating
 
@@ -101,13 +103,16 @@ id. Ids alone would miss it.
 **Update** (`POST /api/versions/update`, **Update selected** or **Update all modified**) runs that
 plan as one console job:
 
-1. It saves each changed document's old chunk rows as a new history version, then prunes the
-   history to the document's depth.
+1. It saves each changed document's old chunk rows as a new history version and records that
+   version at once, so an interrupted update never loses or overwrites one. Pruning to the
+   document's depth waits for the end: until an update finishes, a document can list one version
+   more than its depth.
 2. It removes the stale ids from every other collection of the store and from the HyPE sidecar,
    and reports what those now lack: a re-embed, `build_hype` or `graph_embed` restores it.
 3. It writes the active collection: embeds `reembed` and `new`, updates `meta_only`, deletes
    `vanished`.
-4. It rewrites the chunk JSONLs and the markdown parents sidecar.
+4. It rewrites the chunk JSONLs and the markdown parents sidecar, one whole file at a time (a
+   temporary copy swapped in), so a crash between two files leaves each of them complete.
 5. It rebuilds BM25 once for the whole batch.
 6. It records each document's new bytes.
 
@@ -123,12 +128,22 @@ What an update will not do:
   one machine (`Notes\a.md`) and updated on another (`Notes/a.md`) would change every id.
 - **Converter-made sources** are refused: a JSON a converter turned into notes is never re-parsed
   as markdown. Re-ingest it the way it was made.
+- **Two files whose names differ only in letter case or Unicode form** (possible on a
+  case-sensitive disk, or with differently normalised names on NTFS) share one record: an update
+  of either is refused naming both, and the scan lists both. Names that only case-folding merged
+  (`Straße.md` and `Strasse.md`, Armenian `և` and `եւ`) are separate documents.
 - **One bad document refuses the batch.** If any selected document is refused, nothing is
   written.
 
-Re-running an interrupted update converges: the plan is recomputed from the store, so it finishes
-what the first run left. Each chunk file it rewrites is first copied beside it as a `.bak`, as
-every other rewrite does.
+Re-running an interrupted update converges: the plan is recomputed from the store, the history
+version the first run saved is reused rather than saved again, and the run finishes what the first
+one left. Each chunk file it rewrites is first copied beside it as a `.bak`, as every other rewrite
+does.
+
+**Upgrading from 0.35.2.** Record keys no longer case-fold. A document whose name holds a character
+that only case-folding merged (`ß`, Armenian `և`, a final `ς`, a ligature) gets a new key: it reads
+*unknown* until it is adopted or updated again, and its old record and history are left in place
+untouched. Every other name keeps its key.
 
 ## History
 
@@ -140,7 +155,9 @@ overrides that:
 - `POST /api/versions/keep` (`{source_files, keep}`; `keep: null` returns it to the default);
 - `python main.py versions keep --files <a,b> --keep N|default`.
 
-Lowering the number prunes at once, and `0` deletes the kept versions. The **History** button
+Lowering the number prunes at once, and `0` deletes the kept versions. A history folder that still
+holds a file no version lists is kept, and the reply names it (`leftovers`), instead of failing the
+change. The **History** button
 lists a document's versions with their dates, sizes and chunk counts, and opens a version's chunks
 read-only (`GET /api/versions/history` and `GET /api/versions/history/version`).
 

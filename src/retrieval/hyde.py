@@ -44,8 +44,37 @@ from src.prompts.loader import load_prompt
 from src.retrieval.hyde_cache import HydeCache
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
+from src.utils.reasoning import strip_reasoning
 
 log = get_logger(__name__)
+
+# HyDE has a fallback (the raw query), so its call gets one short attempt instead of the
+# client's full budget: a backend that accepts the connection and never answers must not
+# hold a /search for minutes. retrieval.hyde_timeout_s overrides it.
+HYDE_TIMEOUT_S = 20.0
+
+
+def bounded_call(llm, timeout_s: float | None, retry: bool = False) -> dict:
+    """complete() kwargs that bound one call of a step with a fallback: a timeout and no
+    retry. `retry=True` keeps the client's retries, for a step with no fallback, whose
+    one failure fails the request (decompose): a transient 429 or 5xx must get the retry
+    every other call gets. Only for a real LLMClient: a replay store or a test stand-in
+    takes no time, and may not know the keywords."""
+    if timeout_s is None or not isinstance(llm, LLMClient):
+        return {}
+    return {"timeout": timeout_s} if retry else {"timeout": timeout_s, "max_retries": 0}
+
+
+def timeout_from_config(value, key: str) -> float | None:
+    """A configured timeout: null = the client's own limit (bounded_call passes nothing),
+    otherwise a number > 0. Anything else is a ValueError naming the key, not a TypeError
+    out of float(None) that kills the server's start with no hint of which setting."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"{key} must be a number of seconds > 0 (or null for the client's "
+                         f"own limit), got {value!r}")
+    return float(value)
 
 
 def _compile_signals(signals: list[str]) -> list[tuple[str, re.Pattern]]:
@@ -79,9 +108,11 @@ class HyDE:
         max_tokens: int = 200,
         skip_signals: list[str] | None = None,
         cache: HydeCache | None = None,
+        timeout_s: float | None = HYDE_TIMEOUT_S,
     ):
         self.llm = llm
         self.enabled = enabled
+        self.timeout_s = timeout_s
         self.max_tokens = max_tokens
         self._signals = _compile_signals(skip_signals or [])
         self._prompt = load_prompt("hyde")
@@ -107,6 +138,8 @@ class HyDE:
             max_tokens=200,
             skip_signals=cfg.get("retrieval.hyde_skip_signals", []),
             cache=cache,
+            timeout_s=timeout_from_config(cfg.get("retrieval.hyde_timeout_s", HYDE_TIMEOUT_S),
+                                          "retrieval.hyde_timeout_s"),
         )
 
     def code_intent_signal(self, query: str) -> str | None:
@@ -155,7 +188,8 @@ class HyDE:
         if self.cache is not None:
             key = HydeCache.make_key(
                 query, self._prompt_fp, str(getattr(self.llm, "model", "")),
-                self._temperature)
+                self._temperature, backend=str(getattr(self.llm, "backend", "") or ""),
+                base_url=str(getattr(self.llm, "base_url", "") or ""))
             cached = self.cache.get(key)
             if cached is not None:
                 log.info("HyDE cache hit (%d chars)", len(cached))
@@ -166,8 +200,10 @@ class HyDE:
                 user=self._prompt["user"].format(query=query),
                 temperature=self._temperature,
                 max_tokens=self.max_tokens,
+                **bounded_call(self.llm, self.timeout_s),
             )
-            hypo = resp.text.strip()
+            # Reasoning is not a draft: embedded, and cached for every later search.
+            hypo = strip_reasoning(resp.text)
         except Exception as e:
             log.warning("HyDE failed (%s); using raw query", e)
             return query, "error"

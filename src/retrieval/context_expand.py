@@ -23,6 +23,7 @@ Both operate on the reranked top-k only — retrieval and fusion are untouched.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,9 @@ class ParentContext:
         self.parents_file = Path(parents_file)
         self.enabled = enabled
         self._parents: dict[str, dict] | None = None
+        # :8051 runs requests on a thread pool: the first ones after a start can reach
+        # _load together, and must neither read the sidecar twice nor see it half read.
+        self._lock = threading.Lock()
 
     @classmethod
     def from_config(cls, cfg: Config) -> "ParentContext":
@@ -74,20 +78,27 @@ class ParentContext:
 
     def _load(self) -> dict[str, dict]:
         if self._parents is None:
-            self._parents = {}
-            if self.parents_file.exists():
-                for raw in _iter_jsonl(self.parents_file):
-                    try:
-                        rec = json.loads(raw.decode("utf-8", errors="replace"))
-                        self._parents[str(rec["parent_id"])] = rec
-                    except (json.JSONDecodeError, KeyError):
-                        continue
-                log.info("parent context: %d sections from %s",
-                         len(self._parents), self.parents_file.name)
-            else:
-                log.warning("retrieval.parent_context is on but %s is missing "
-                            "— swaps disabled for this process",
-                            self.parents_file)
+            with self._lock:
+                # Checked again under the lock: a request that waited here takes the map
+                # the load it waited for published. Built locally and published in one
+                # assignment, never filled in place: publishing the empty dict first let
+                # a request arriving mid-load take one still being filled.
+                if self._parents is None:
+                    parents: dict[str, dict] = {}
+                    if self.parents_file.exists():
+                        for raw in _iter_jsonl(self.parents_file):
+                            try:
+                                rec = json.loads(raw.decode("utf-8", errors="replace"))
+                                parents[str(rec["parent_id"])] = rec
+                            except (json.JSONDecodeError, KeyError):
+                                continue
+                        log.info("parent context: %d sections from %s",
+                                 len(parents), self.parents_file.name)
+                    else:
+                        log.warning("retrieval.parent_context is on but %s is missing "
+                                    "— swaps disabled for this process",
+                                    self.parents_file)
+                    self._parents = parents
         return self._parents
 
     def apply(self, docs: list[RetrievedDoc]) -> tuple[list[RetrievedDoc], int, int]:

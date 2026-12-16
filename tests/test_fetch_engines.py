@@ -230,7 +230,8 @@ def test_schema_lists_the_kind_and_both_routes(management_module):
     assert kind["permission"] == "mutating"
     assert set(kind["params"]["name"].split("|")) == set(fe.ENGINES)
     assert schema["endpoints"]["GET /api/fetch-engines"]["permission"] == "read"
-    assert schema["endpoints"]["POST /api/fetch-engines/{name}/check"]["permission"] == "read"
+    # a uv/pip subprocess against PyPI: an agent asks before it runs one
+    assert schema["endpoints"]["POST /api/fetch-engines/{name}/check"]["permission"] == "mutating"
     assert console_tiers(schema)[2]["engine_update"] == "mutating"
 
 

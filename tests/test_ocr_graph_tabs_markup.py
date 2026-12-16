@@ -87,9 +87,9 @@ def test_the_type_palette_only_picks_the_next_regions_type():
 
 def test_ocr_markdown_is_sanitized_after_rendering():
     body = _fn(_ocr(), "osMd")
-    assert "marked.parse(text)" in body
-    assert 'querySelectorAll("script,style,iframe,object,embed,link,meta,form,base")' in body
-    assert "/^on/i.test(a.name)" in body                       # inline handlers stripped
+    # cleaned in an inert template BEFORE it is attached (tests/test_console_markdown_sanitizer.py
+    # pins what safeMd removes), not after insertion, when an onerror may already have fired
+    assert "setMd(el,text)" in body and "marked.parse(" not in body
 
 
 def test_the_page_image_is_never_served_from_the_image_cache():

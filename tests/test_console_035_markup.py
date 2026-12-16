@@ -27,7 +27,7 @@ def _fn(name: str) -> str:
 def _node(scenario_js: str) -> dict:
     block = HTML[HTML.index("/* cmp:pure-begin"):HTML.index("/* cmp:pure-end */")]
     harness = textwrap.dedent("""
-        const M = new Function(__BLOCK__ + "; return {qmChoices, qmBodyPatch, qmRails, catMatches};")();
+        const M = new Function(__BLOCK__ + "; return {qmChoices, qmBodyPatch, qmRails, catMatches, catMoveKey};")();
         const out = {};
         __SCENARIO__
         console.log(JSON.stringify(out));
@@ -96,6 +96,28 @@ def test_catalog_search_matches_name_id_key_and_description():
         out.r=["groq","GROQ_API","fast hosted","nope",""].map(q=>M.catMatches(p,q));
     """)
     assert out["r"] == [True, True, True, False, True]
+
+
+@needs_node
+def test_a_keyed_provider_moves_only_with_its_key_typed_again():
+    # POST /api/providers/add refuses to move a provider whose key is set to another
+    # base_url unless the key comes in the same request (a stored key only goes to the
+    # address it was saved for). Add sends what the card's key box holds; with the box
+    # empty it says so instead of sending a request that can only be refused.
+    out = _node("""
+        const keyed={id:"groq",key:{env:"GROQ_API_KEY",present:true}},
+              unset={id:"groq",key:{env:"GROQ_API_KEY",present:false}},keyless={id:"local"};
+        const moved={id:"groq",model:"m",base_url:"https://elsewhere.example/v1"},stay={id:"groq",model:"m"};
+        out.r=[M.catMoveKey(moved,keyed,"sk-typed"),M.catMoveKey(moved,keyed,""),M.catMoveKey(stay,keyed,""),
+               M.catMoveKey(moved,unset,""),M.catMoveKey(moved,keyless,""),M.catMoveKey(moved,undefined,"")];
+    """)
+    assert out["r"][0] == {"id": "groq", "model": "m", "base_url": "https://elsewhere.example/v1",
+                           "api_key": "sk-typed"}
+    assert out["r"][1] is None
+    assert out["r"][2:] == [{"id": "groq", "model": "m"},
+                            *[{"id": "groq", "model": "m", "base_url": "https://elsewhere.example/v1"}] * 3]
+    add = _fn("async function catAdd(")
+    assert "catMoveKey(" in add and 'keyBox.value=""' in add
 
 
 # ---- Query: the composer's model picker ------------------------------------------------------------

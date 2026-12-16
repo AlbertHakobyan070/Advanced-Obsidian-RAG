@@ -122,8 +122,8 @@ def served(monkeypatch):
     """Install a warm-pipeline stand-in over DOCS whose generator is a real Generator on `llm`."""
     monkeypatch.setattr(S, "_HISTORY", deque(maxlen=50))
 
-    def serve(llm, search=None):
-        gen = Generator(llm, audit_mode="deterministic")
+    def serve(llm, search=None, **gen_kw):
+        gen = Generator(llm, audit_mode="deterministic", **gen_kw)
         rag = SimpleNamespace(generator=gen, search=search or (
             lambda q, **kw: (list(DOCS), {"rerank_mode": "lexical", "timings": {"search": 1.0}})))
         monkeypatch.setitem(S._STATE, "rag", rag)
@@ -226,6 +226,22 @@ def test_done_and_query_say_who_answered_and_that_a_cut_off_answer_is_cut_off(se
     for out in (_run(body)[-1][1], S.query(body).model_dump(mode="json")):
         assert (out["generation"]["served_model"], out["generation"]["usage"]) == (None, None)
     assert llm.calls == []
+
+
+def test_the_answer_counts_the_sources_the_context_cap_cut(served):
+    # generation.max_context_chars cuts the lowest-ranked sources to fit; the generator
+    # counts them (Answer.sources_dropped), and the caller must see that count, or an
+    # answer built from fewer sources than were retrieved reads as built from all of
+    # them. Off (the default) counts nothing, so null; on, a number, 0 included.
+    body = S.QueryIn(q="What is alpha?")
+    served(_LLM())
+    for out in (_run(body)[-1][1], S.query(body).model_dump(mode="json")):
+        assert out["generation"]["sources_dropped"] is None
+    served(_LLM(), max_context_chars=1)                     # room for the first source only
+    for out in (_run(body)[-1][1], S.query(body).model_dump(mode="json")):
+        assert out["generation"]["sources_dropped"] == 1
+    served(_LLM(), max_context_chars=100_000)               # room for both
+    assert S.query(body).model_dump(mode="json")["generation"]["sources_dropped"] == 0
 
 
 def test_a_failure_mid_answer_ends_with_error_and_no_done(served):

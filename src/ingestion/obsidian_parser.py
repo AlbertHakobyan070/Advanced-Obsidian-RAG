@@ -45,6 +45,8 @@ from typing import Optional
 
 import yaml
 
+from src.utils.atomic_io import atomic_open
+
 
 # ─────────────────────────────────────────────────────────────────────
 # Data structures
@@ -1660,7 +1662,7 @@ class ObsidianParser:
         """Export documents as JSONL for downstream processing."""
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        with atomic_open(path, "w", encoding="utf-8") as f:     # whole or not at all
             for doc in documents:
                 f.write(json.dumps(doc.to_dict(), ensure_ascii=False) + "\n")
         print(f"[parser] Exported {len(documents)} documents to {path}")
@@ -1670,7 +1672,7 @@ class ObsidianParser:
         consumed only by retrieval.parent_context at generation time)."""
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        with atomic_open(path, "w", encoding="utf-8") as f:
             for rec in self.parents.values():
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print(f"[parser] Exported {len(self.parents)} parent sections to {path}")

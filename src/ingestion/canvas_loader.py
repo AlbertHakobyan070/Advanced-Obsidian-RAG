@@ -71,6 +71,7 @@ from src.ingestion.obsidian_parser import (
     extract_tags,
     split_section,
 )
+from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
 from src.utils.provenance import (
@@ -728,12 +729,12 @@ class CanvasLoader:
     def ingest_vault(self, verbose: bool = True) -> Path:
         """Walk the vault and write every canvas chunk to output_file.
 
-        The output is opened with "w", so that file is REPLACED (the console
-        refuses a scoped run that would write the canonical
-        canvas_chunks.jsonl). And load_file RAISES on a malformed canvas
-        rather than skipping it — which, because the file is already open,
-        leaves it holding only the canvases written before the bad one. Fix
-        the canvas and re-run before any append or sparse rebuild reads it."""
+        That file is REPLACED (the console refuses a scoped run that would
+        write the canonical canvas_chunks.jsonl), and only once the walk
+        finishes: the chunks go to a temp file beside it (atomic_open). And
+        load_file RAISES on a malformed canvas rather than skipping it, which
+        ends the run there and leaves the previous file as it was, as any run
+        that dies midway does. Fix the canvas and re-run."""
         files = self.discover_files()
         if verbose:
             log.info("Found %d canvas file(s).", len(files))
@@ -741,7 +742,7 @@ class CanvasLoader:
         written = 0
         seen_ids: set[str] = set()
         dupes = 0
-        with open(self.output_file, "w", encoding="utf-8") as out_f:
+        with atomic_open(self.output_file, "w", encoding="utf-8") as out_f:
             for idx, f in enumerate(files, 1):
                 if verbose:
                     log.info("[%d/%d] %s", idx, len(files), f.relative_to(self.vault_path))

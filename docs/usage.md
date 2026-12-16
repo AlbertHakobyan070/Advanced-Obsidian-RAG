@@ -211,6 +211,12 @@ HTML goes through the same markitdown conversion as every other backend. Asking 
 it without the package installed, or when the crawl fails, is an error, never a quiet
 switch to another backend.
 
+A public page that redirects to a loopback, private or link-local address (the
+console on `127.0.0.1`, a cloud metadata address) is refused with an error naming both
+addresses, and nothing is staged. `requests` checks every hop before following it; the
+browser backends and the PDF print are judged on the address the page ended at. A URL
+you give that is local to begin with may stay local.
+
 ## Presets and per-query knobs
 
 Named override bundles in `config.yaml`, selectable per query with no restart — the warm
@@ -352,6 +358,18 @@ error, never an empty answer. When the fallback answers, `generation.served_mode
 names the model that wrote the answer and `generation.fallback` is
 `{"from", "to"}`; `generation.model` stays the model asked for.
 
+### Time limits and retries
+
+Every LLM call has a time limit and a retry budget: 300 seconds per attempt and one
+retry after a failed attempt (connection errors, 408, 409, 429 and 5xx answers),
+unless `generation.timeout_s` / `generation.max_retries` say otherwise. A
+`providers:` entry may carry its own `timeout_s` / `max_retries` for that backend;
+the `generation.*` values win over the entry's when both are set. The side calls with
+a fallback get one short attempt and no retry: HyDE's `retrieval.hyde_timeout_s`
+(past it the search runs on the raw question). Query decomposition, which has no
+fallback, gets `retrieval.decompose.timeout_s` per attempt plus the client's retries;
+when those run out the search fails with the error.
+
 ## The Corpus Ledger console (`:8052`)
 
 Open **http://127.0.0.1:8052**. Every tab follows one design, drawn from the active
@@ -487,8 +505,8 @@ and any list that grows with use scrolls inside its card. Tabs:
   choices like Times New Roman, Georgia, Arial — or any installed font by name) apply
   over every theme. Then a **vault switcher** that remembers
   every vault ever opened together with its own settings (index paths and collection,
-  every lane's chunk file, figure and backup folders, the inbox and tree root, and the
-  embedder) and swaps the whole set atomically; and the editable config surface with **📁 folder pickers**: vault root,
+  every lane's chunk file, figure and backup folders, the inbox and tree root, the
+  monitored versioning folders, and the embedder) and swaps the whole set atomically; and the editable config surface with **📁 folder pickers**: vault root,
   Chroma / BM25 / chunks paths, an **Embedding** panel (the model, picked
   by name, and the collection it searches, kept consistent: choosing a model switches to
   a collection this vault built with it, choosing a collection switches to the model

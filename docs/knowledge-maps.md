@@ -73,7 +73,7 @@ fails, printing the reason. It ends with `NEXT:` lines saying where the map is.
 The console runs the same command as the `map` job kind (permission:
 `mutating`), and agents can queue it through the MCP change tool; it builds into
 staging only. Its params are `pdf`, `chapter` or `pages`, and optionally
-`template`, `title` and `dry_run`.
+`template`, `title` and `dry_run`. A `pdf` starting with `-` is refused, so it cannot be read as an option, and so is a network or device path (`\\server\share`).
 
 ## Estimating before you run
 
@@ -123,10 +123,12 @@ path and therefore its chunk ids, so choose its final place before ingesting.
 
 A staged map is never indexed, but graph mode walks it: with `graph.knowledge_maps`
 on (the default), `POST /graph/expand`, `POST /evidence_pack` with `graph: true`
-and the console's graph view seed from the map nodes on the PDF's best-matching
-pages, follow the map's edges, and bridge every node to the PDF chunks on its
-quoted pages. Answers cite those pages, never the map. The API reference's
-graph-mode section has the details.
+and the console's graph view seed from the map nodes on the best-matching pages
+of the mapped PDFs (one ranking across every staged map), follow the map's edges,
+and bridge every node to the PDF chunks on its quoted pages. Answers cite those
+pages, never the map. A map file that cannot be read is skipped and named, and the
+walk goes on with the others. The API reference's graph-mode section has the
+details.
 
 ## Settings
 

@@ -373,7 +373,7 @@ def test_cli_needs_dry_run_or_yes_and_refuses_yes_while_a_server_answers(world, 
     sidecar.unlink()
     assert _run(world, "--dry-run") == 2
     assert f"ERROR: {sidecar} is missing" in capsys.readouterr().err
-    sidecar.write_text("", encoding="utf-8")                # write_sparse_meta is not atomic: a cut-off write
+    sidecar.write_text("", encoding="utf-8")                # an emptied or hand-edited file (writes are atomic now)
     assert _run(world, "--dry-run") == 2
     assert f"ERROR: {sidecar} is not readable JSON" in capsys.readouterr().err
     sidecar.write_text('{"built_at": "x"}', encoding="utf-8")

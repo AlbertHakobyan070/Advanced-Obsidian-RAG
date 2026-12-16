@@ -9,6 +9,8 @@ the test suite. The lexical and none modes are exercised for real, since they
 need no model at all.
 """
 import sys
+import threading
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -250,6 +252,67 @@ def test_cross_encoder_load_failure_has_the_same_typed_error(monkeypatch):
         reranker.rerank("question", docs("candidate"))
 
     assert isinstance(exc.value.__cause__, OSError)
+
+
+class _SpyLock:
+    """A real Lock that sets `second` when a second caller arrives at it, before it waits.
+    (A copy of tests/test_lane_selection.py's: private test helpers are not imported
+    across files.)"""
+
+    def __init__(self, second):
+        self._lock, self._arrivals, self._second = threading.Lock(), 0, second
+
+    def __enter__(self):
+        self._arrivals += 1
+        if self._arrivals == 2:
+            self._second.set()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self._lock.__exit__(*exc)
+
+
+def test_two_first_requests_load_the_cross_encoder_once(monkeypatch):
+    """:8051 runs requests on a thread pool: the second first request queues behind
+    the load instead of loading the model again. Deterministic: the first load blocks
+    until the second request has either started a load of its own (the race) or
+    queued at the lock."""
+    first, second, release = threading.Event(), threading.Event(), threading.Event()
+    built = []
+
+    class SlowCrossEncoder:
+        def __init__(self, name, **kwargs):
+            built.append(name)
+            (first if len(built) == 1 else second).set()
+            release.wait(30)
+
+    module = types.ModuleType("sentence_transformers")
+    module.CrossEncoder = SlowCrossEncoder
+    monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    r = Reranker(model_name="cross-encoder/ms-marco-MiniLM-L-6-v2")
+    r._model_lock = _SpyLock(second)
+    got = []
+    a = threading.Thread(target=lambda: got.append(r._get_model()), daemon=True)
+    a.start()
+    assert first.wait(30), "the first load never started"
+    b = threading.Thread(target=lambda: got.append(r._get_model()), daemon=True)
+    b.start()
+    assert second.wait(30), "the second request neither loaded nor queued at the lock"
+    release.set()
+    a.join(30)
+    b.join(30)
+    assert len(built) == 1 and len(got) == 2 and got[0] is got[1]
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_an_explicit_top_k_below_one_is_refused_not_read_as_the_default(bad):
+    """REGRESSION: `top_k or self.top_k` turned an explicit 0 into the default 7 (and -1
+    sliced off the last doc). HTTP refuses both (ge=1); a CLI, MCP or Python caller
+    reaches this."""
+    r = Reranker(model_name="x", mode="none", top_k=7)
+    with pytest.raises(ValueError, match=f"top_k must be >= 1, got {bad}"):
+        r.rerank("q", docs("a", "b"), top_k=bad)
+    assert [d.id for d in r.rerank("q", docs("a", "b"))] == ["d0", "d1"]   # None: the default
 
 
 def test_management_settings_reject_known_model_context_overflow(

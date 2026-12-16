@@ -263,3 +263,33 @@ def test_with_a_token_set_the_console_page_loads_but_its_api_needs_the_token(con
     assert client.get("/").status_code == 200
     assert client.get("/api/schema").status_code == 401
     assert client.get("/api/schema", headers={"Authorization": "Bearer s3cret"}).status_code == 200
+
+
+# ---- CORS answers only the origins the guard trusts (review 0.36, item 3) ----
+
+def test_cors_reads_are_open_only_to_the_origins_the_guard_pins(console, monkeypatch):
+    """CORS trusted every localhost port, while the guard pins write origins and never checks
+    Origin on a read: with no token set (the default) a page on any other local port (Jupyter's
+    :8888, a dev server) could READ /history, /api/settings, job logs. Both services now give
+    the CORS header to the guard's origins only, and the console page still reads :8051."""
+    import serve_api
+    monkeypatch.setitem(serve_api.app.state._state, "guard_settings", None)
+    query = TestClient(serve_api.app, base_url="http://127.0.0.1:8051")
+    client, _ = console
+    for c, path in ((query, "/health"), (client, "/api/schema")):
+        assert c.get(path, headers={"Origin": CONSOLE}).headers.get("access-control-allow-origin") == CONSOLE
+        foreign = c.get(path, headers={"Origin": "http://localhost:8888"})
+        assert "access-control-allow-origin" not in foreign.headers, path
+        pre = c.options(path, headers={"Origin": "http://localhost:8888", "Access-Control-Request-Method": "GET"})
+        assert pre.status_code == 400 and "access-control-allow-origin" not in pre.headers
+    # the console page's JSON POST to :8051 is preflighted, and passes
+    pre = query.options("/query", headers={"Origin": CONSOLE, "Access-Control-Request-Method": "POST",
+                                           "Access-Control-Request-Headers": "content-type"})
+    assert pre.status_code == 200 and pre.headers["access-control-allow-origin"] == CONSOLE
+
+
+def test_cors_answers_an_origin_listed_in_security_allowed_origins(console, monkeypatch):
+    client, _ = console
+    monkeypatch.setitem(client.app.state._state, "guard_settings", _settings(origins={"http://nas.lan:8052"}))
+    r = client.get("/api/schema", headers={"Origin": "http://nas.lan:8052/"})
+    assert r.headers.get("access-control-allow-origin") == "http://nas.lan:8052/"

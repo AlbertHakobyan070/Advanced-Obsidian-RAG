@@ -46,6 +46,25 @@ TEXTS = [
     "a < b, and <th is not a tag; nor is <thinker>.",
     "Before <THINK>shouted reasoning</THINK>after [1].",
     "Alpha is the first letter [1].\n\n**CONFIDENCE：** MEDIUM",    # a fullwidth colon
+    # mid-sentence prose is not a label, wherever a piece starts
+    "Its confidence: low values mean doubt [1].\nCONFIDENCE: HIGH",
+    "<think>x</think>Its confidence: low is fine [1].\n\nCONFIDENCE: LOW",
+]
+# A label on the answer's own line, after a bullet, or after a dash (critic's probe, S2):
+# the generator reads and cuts each one, so a delta must never show it either.
+SAME_LINE = [
+    "The answer [1]. CONFIDENCE: MEDIUM",
+    "Պատասխան [1]։ CONFIDENCE: HIGH",
+    "答案［1］ CONFIDENCE: HIGH",
+    "答案【1】！ CONFIDENCE: HIGH",
+    "Answer [1].\n\n- CONFIDENCE: HIGH",
+    "Answer [1].\n\n> CONFIDENCE: MEDIUM",
+    "Answer [1] — Confidence: High",
+    "One. Two [1]. **Confidence:** Low",
+]
+TEXTS += SAME_LINE + [
+    "Stats [1]. Confidence intervals widen as n shrinks [2].\nCONFIDENCE: HIGH",
+    "- Alpha [1].\n- Beta [2].\n\nCONFIDENCE: LOW",
 ]
 
 
@@ -55,6 +74,18 @@ def test_every_chunking_shows_what_done_keeps_and_drops_nothing_else(text):
     expected = CONFIDENCE_RE.sub("", _THINK_RE.sub("", text))
     for pieces in _splits(text):
         assert _shown(pieces).strip() == expected.strip(), pieces
+
+
+@pytest.mark.parametrize("text", SAME_LINE)
+def test_a_label_after_a_sentence_end_a_bullet_or_a_dash_never_shows(text):
+    for pieces in _splits(text):
+        assert "onfidence" not in _shown(pieces).lower(), pieces
+
+
+def test_a_sentence_that_starts_with_confidence_is_released_once_it_is_not_a_label():
+    view = DisplayText()
+    assert view.feed("Stats [1]. Confid") == "Stats [1]."      # may become a same-line label
+    assert view.feed("ence int") == " Confidence int"          # "Confidence i...": it cannot
 
 
 def test_an_unclosed_reasoning_block_is_withheld():

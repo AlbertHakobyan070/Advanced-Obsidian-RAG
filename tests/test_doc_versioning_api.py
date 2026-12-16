@@ -232,3 +232,79 @@ def test_schema_documents_every_versions_route_and_kind(api):
     for kind in ("versions_scan", "versions_adopt", "versions_update"):
         assert schema["job_kinds"][kind]["permission"] == "mutating"
     assert "restarts :8051" in schema["job_kinds"]["versions_update"]["note"]
+
+
+# ---- review 0.36, item 9 ----
+
+class _Stop(BaseException):
+    """Ends the timer's loop in the test thread (BaseException: the loop now catches Exception)."""
+
+
+def test_the_versions_timer_survives_any_error_and_scans_on(api, monkeypatch):
+    """It caught only VersioningError: a locked or torn config.yaml (OSError, YAMLError from
+    _vcfg) or a ValueError from enqueue ended the daemon thread, and every scheduled scan
+    stopped with no sign. Each round's failure is logged and the next round runs."""
+    import json
+    import threading
+    m, main, real = api.m, threading.current_thread(), time
+    _set(api, scan_every_min=1)
+    rounds = []
+
+    class Clock:
+        """One sleep() is one timer round, and an hour passes per round, in this thread only:
+        the real timer thread, if it wakes meanwhile, gets the real time module."""
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def sleep(self, s):
+            if threading.current_thread() is not main:
+                return real.sleep(s)
+            rounds.append(s)
+            if len(rounds) > 4:
+                raise _Stop
+
+        def monotonic(self):
+            return real.monotonic() + (3600 * len(rounds) if threading.current_thread() is main else 0)
+    monkeypatch.setattr(m, "time", Clock())
+    failures = [OSError("config.yaml is locked"), yaml.YAMLError("config.yaml is torn")]
+    real_vcfg = m._vcfg
+
+    def vcfg():
+        if failures and threading.current_thread() is main:
+            raise failures.pop(0)
+        return real_vcfg()
+    monkeypatch.setattr(m, "_vcfg", vcfg)
+    queued = []
+
+    def enqueue(kind, params, after=""):
+        queued.append(kind)
+        if len(queued) == 1:
+            raise ValueError("enqueue refused this one")
+        return SimpleNamespace(public=lambda: {})
+    monkeypatch.setattr(m, "enqueue", enqueue)
+    monkeypatch.setattr(m, "_JOBS", {})
+    logged = []
+    monkeypatch.setattr(m, "log", SimpleNamespace(
+        warning=lambda *a, **k: logged.append(a[0] % a[1:]),
+        exception=lambda *a, **k: logged.append(a[0] % a[1:]), info=lambda *a, **k: None))
+
+    with pytest.raises(_Stop):
+        m._versions_timer()
+
+    assert queued == ["versions_scan", "versions_scan"]       # the refused round, then the next
+    assert len(logged) == 3, json.dumps(logged)
+
+
+def test_a_versions_call_that_cannot_read_its_files_is_a_readable_error(api, monkeypatch):
+    """An OSError (a scan file held open, a permission refused) was a bare 500 traceback."""
+    import json
+
+    def locked(*a, **k):
+        raise PermissionError(13, "Access is denied", "scan-x.json")
+    monkeypatch.setattr(vscan, "status", locked)
+
+    r = api.m.versions_status()
+
+    assert getattr(r, "status_code", None) == 500
+    body = json.loads(r.body)
+    assert body["ok"] is False and "PermissionError" in body["error"] and "Access is denied" in body["error"]

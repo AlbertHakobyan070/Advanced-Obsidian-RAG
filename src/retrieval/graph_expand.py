@@ -40,7 +40,8 @@ import unicodedata
 from typing import Any
 
 from src.ingestion.canvas_loader import decode_canvas_edges, decode_canvas_files, norm_vault_path as _norm_path
-from src.knowledge_map.walk import load_maps, node_id as _km_node_id, node_pages, parse_node_id, seed_text
+from src.knowledge_map.walk import (UnknownMapNodeError, load_maps, node_id as _km_node_id, node_pages,
+                                    parse_node_id, seed_text)
 from src.ingestion.obsidian_parser import MAX_WIKILINKS as _WIKILINKS_CAP   # parse_file stores extract_wikilinks(body)[:MAX_WIKILINKS]; stdlib + yaml at import
 from src.retrieval.retriever import RetrievedDoc
 from src.utils.config_loader import Config
@@ -866,12 +867,16 @@ class GraphExpander:
         same caps, direction and edge_types as a canvas walk. Every reached node is then
         bridged to the PDF's own indexed chunks on its quotes' pages: map nodes are labelled
         generated (navigation); the bridged chunks are the evidence. A map whose PDF has no
-        chunks still walks, and the result says so."""
+        chunks still walks, and the result says so. A map.json that cannot be read is left
+        out and named (stats.maps_skipped, the note): the rest walk. With every staged map
+        skipped the walk still answers, empty, so it can say why rather than read as "none
+        staged"."""
         if not self.knowledge_maps or self.km_staging is None:
             return None
-        maps = {m.rel: m for m in load_maps(self.km_staging)}
+        skipped: list[dict] = []
+        maps = {m.rel: m for m in load_maps(self.km_staging, skipped)}
         self._km_vecs = {r: v for r, v in self._km_vecs.items() if r in maps}
-        if not maps:
+        if not maps and not skipped:
             return None
         d_cap = self.max_depth if depth is None else int(depth)
         hop_cap = self.max_per_hop if max_per_hop is None else int(max_per_hop)
@@ -889,7 +894,9 @@ class GraphExpander:
                 else:
                     seeds.append((m, p[1], None))
             if unknown:
-                raise ValueError(f"unknown knowledge-map node id(s): {unknown}")
+                # A node of a skipped map is unknown too: say which maps could not be read.
+                raise UnknownMapNodeError(f"unknown knowledge-map node id(s): {unknown}" + (
+                    f"; map(s) skipped as unreadable: {skipped}" if skipped else ""))
         else:
             if not (query and str(query).strip()):
                 return None                          # nothing to seed a map from
@@ -913,7 +920,8 @@ class GraphExpander:
                     "source_file": m.source_file, "canvas_node_id": nid,
                     "canvas_group": (m.nodes.get(n.get("section")) or {}).get("title"),
                     "canvas_degree": len(m.adj.get(nid, [])), "canvas_part": None,
-                    "score": round(float(score), 4) if score else None,
+                    # A query seed's cosine, 0.0 included; None = not scored (an id seed, a hop).
+                    "score": round(float(score), 4) if score is not None else None,
                     "text": n.get("summary") or "", "kind": "map", "file_type": "map",
                     "heading": None, "page_start": min(pages) if pages else None,
                     "page_end": max(pages) if pages else None, "provenance": "generated",
@@ -976,12 +984,16 @@ class GraphExpander:
                       "caps": {"depth": d_cap, "max_per_hop": hop_cap, "max_total": total_cap,
                                "bridge_max_total": self.bridge_max_total},
                       "filtered_edges": filtered, "bridges": len(bridge_nodes), "maps": len(maps),
-                      "map_pdf_not_indexed": not_indexed},
+                      "map_pdf_not_indexed": not_indexed, "maps_skipped": skipped},
             "paths": _paths(tree),
         }
         if not_indexed:
             result["note"] = (f"the mapped PDF(s) {', '.join(not_indexed)} are not in the index, so "
                               "their map nodes have no evidence chunks: index the PDF to answer from it")
+        if skipped:
+            msg = (f"staged map(s) {', '.join(s['map'] for s in skipped)} could not be read and were "
+                   "left out of the walk (stats.maps_skipped gives each reason): fix or re-run the map")
+            result["note"] = f"{result['note']} {msg}" if result.get("note") else msg
         return result
 
     def with_maps(self, result: dict, query: str | None = None, *, seed_ids: list[str] | None = None,
@@ -1014,12 +1026,21 @@ class GraphExpander:
 
     def _map_seeds(self, query: str, maps: list, k: int) -> list[tuple]:
         """The k non-hub map nodes the query leads to, over every staged map. First the
-        nodes resting on the mapped PDF's own best pages (a dense search of its indexed
-        chunks, in hit order), then every other node; within each group, by cosine on the
-        node's title + summary (vectors cached per map until map.json changes). Measured on
-        the CBA law with EG2: Armenian questions hit 5/20 expected articles by node vectors
-        alone, 13/20 through the law's own pages (a chunk carries the article's full text,
-        a node a short English title)."""
+        nodes resting on the best pages of the mapped PDFs (ONE dense search of all their
+        indexed chunks, in hit order), then every other node of a map whose PDF has a page
+        among those hits; within each group, by cosine on the node's title + summary
+        (vectors cached per map until map.json changes). Measured on the CBA law with EG2:
+        Armenian questions hit 5/20 expected articles by node vectors alone, 13/20 through
+        the law's own pages (a chunk carries the article's full text, a node a short
+        English title).
+
+        One search, not one per map: Chroma's query has no distance cutoff, so a search of
+        each PDF alone would hand every staged map a first page, whatever the question, and
+        an unrelated book's first page would tie the relevant one's. In one hit list the pages
+        compete, and a map whose PDF has no page in it seeds nothing. When no mapped PDF
+        has a page there (none is indexed yet), the cosine alone ranks every map's nodes,
+        so such a map still walks. Ranks are keyed by (PDF, page): several chapter maps
+        can share one PDF, and so share its pages' ranks."""
         import numpy as np
         if not query.strip():
             return []
@@ -1027,24 +1048,32 @@ class GraphExpander:
         qn = float(np.linalg.norm(q))
         if qn == 0.0:
             return []
+        vecs = {m.rel: self._map_vectors(m) for m in maps}
+        maps = [m for m in maps if vecs[m.rel][0]]     # a map with no node to seed is not searched
+        files = {_norm_path(m.source_file) for m in maps if m.source_file}
+        forms = list(dict.fromkeys(f for m in maps if m.source_file for f in _forms(m.source_file)))
+        # One $in, unbatched: a dense hit list split over several queries could not be
+        # merged back into one ranking (_dense_search returns no distances). An empty $in
+        # is refused by Chroma, so no mapped PDF means no search.
+        hits = (self.retriever._dense_search(q.tolist(), max(k, 6), where={"source_file": {"$in": forms}})
+                if forms else [])
+        page_rank: dict[tuple[str, int], int] = {}
+        for _, _, meta in hits:
+            sf = _norm_path(meta.get("source_file") or "")
+            if sf not in files:
+                continue
+            a, b = meta.get("page_start"), meta.get("page_end")
+            for p in range(int(a), int(b) + 1) if a is not None and b is not None else ():
+                page_rank.setdefault((sf, p), len(page_rank))
+        hit_files = {sf for sf, _ in page_rank}
         scored = []
         for m in maps:
-            ids, mat = self._map_vectors(m)
-            if not ids:
-                continue
-            hits = (self.retriever._dense_search(q.tolist(), max(k, 6),
-                                                 where={"source_file": {"$in": _forms(m.source_file)}})
-                    if m.source_file else [])
             want = _norm_path(m.source_file)
-            page_rank: dict[int, int] = {}
-            for _, _, meta in hits:
-                if _norm_path(meta.get("source_file") or "") != want:
-                    continue
-                a, b = meta.get("page_start"), meta.get("page_end")
-                for p in range(int(a), int(b) + 1) if a is not None and b is not None else ():
-                    page_rank.setdefault(p, len(page_rank))
+            if hit_files and want not in hit_files:
+                continue                         # its PDF lost to the other maps' pages
+            ids, mat = vecs[m.rel]
             for nid, s in zip(ids, mat @ (q / qn)):
-                rank = min((page_rank[p] for p in node_pages(m.nodes[nid]) if p in page_rank),
+                rank = min((page_rank[(want, p)] for p in node_pages(m.nodes[nid]) if (want, p) in page_rank),
                            default=len(page_rank) + 1)
                 scored.append((rank, -float(s), m.rel, nid, m))
         scored.sort(key=lambda t: t[:4])

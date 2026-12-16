@@ -17,6 +17,7 @@ except the two guard tests that deliberately read config.yaml, because their
 whole point is that code and config agree.
 """
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -76,6 +77,49 @@ def test_browse_rejects_a_non_folder(tmp_path):
     f.write_text("x", encoding="utf-8")
     assert M.browse(str(f)).status_code == 404
 
+
+
+# Network (UNC) and device paths are refused by their TEXT: asking Windows whether \\host\x is a
+# folder already connects to host and offers this account's NTLM hash (review 0.36, item 4).
+REMOTE_PATHS = [r"\\203.0.113.5\x", "//203.0.113.5/x", r"\\attacker@SSL\x", r"/\203.0.113.5\x",
+                r"\\?\UNC\203.0.113.5\x", r"\\.\pipe\x", r"\??\UNC\203.0.113.5\x"]
+
+
+@pytest.fixture
+def remote_touches(monkeypatch):
+    """Path.is_dir / iterdir RECORD a network or device path instead of touching it, so a check
+    that still reaches the filesystem fails fast, with no SMB connection tried; any other path
+    goes to the real call."""
+    touched = []
+    real_is_dir, real_iterdir = Path.is_dir, Path.iterdir
+
+    def remote(p):
+        return str(p).replace("\\", "/").startswith(("//", "/??/"))
+    monkeypatch.setattr(Path, "is_dir", lambda self, *a, **k: (touched.append(str(self)) or False)
+                        if remote(self) else real_is_dir(self, *a, **k))
+    monkeypatch.setattr(Path, "iterdir", lambda self, *a, **k: (touched.append(str(self)) or iter(()))
+                        if remote(self) else real_iterdir(self, *a, **k))
+    return touched
+
+
+@needs_config
+@pytest.mark.parametrize("path", REMOTE_PATHS)
+def test_browse_refuses_a_network_or_device_path_before_touching_it(path, remote_touches):
+    r = M.browse(path)
+    assert remote_touches == [], "the filesystem was asked about a remote path"
+    assert r.status_code == 400 and "UNC" in r.body.decode()
+
+
+@needs_config
+@pytest.mark.parametrize("path", REMOTE_PATHS)
+def test_the_vault_switch_and_the_vault_path_setting_refuse_one_too(path, remote_touches, monkeypatch, tmp_path):
+    monkeypatch.setattr(M, "ROOT", tmp_path)          # whatever happens, never the real config.yaml
+    r = M.vaults_switch(M.VaultSwitchIn(path=path))
+    assert remote_touches == [] and r.status_code == 400
+    monkeypatch.setattr("src.utils.config_loader.load_config", lambda *a, **k: Config({}, tmp_path))
+    monkeypatch.setattr(M, "_torch_devices", lambda: ({}, ["auto", "cpu"]))
+    r = M.settings_update(M.SettingsIn(changes={"parser.vault_path": path}))
+    assert remote_touches == [] and r.status_code == 400 and "UNC" in r.body.decode()
 
 @needs_config
 def test_browse_roots_on_posix_are_real_directories(monkeypatch, tmp_path):
@@ -349,6 +393,24 @@ def test_vault_containment_compares_components_not_string_prefixes(tmp_path):
     assert M._vault_contains(vault, inside)
     assert not M._vault_contains(vault, sibling_with_same_prefix)
 
+
+
+@needs_config
+def test_a_destination_through_a_link_to_the_vault2_sibling_is_refused(monkeypatch, tmp_path):
+    """_resolve_vault_dest compared string prefixes, and <vault>2 starts with <vault>: a junction
+    inside the vault pointing at that sibling passed as inside (review 0.36, item 6)."""
+    vault, sibling = tmp_path / "Vault", tmp_path / "Vault2"
+    vault.mkdir()
+    sibling.mkdir()
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(vault / "Linked"), str(sibling)],
+                       check=True, capture_output=True)
+    else:
+        os.symlink(sibling, vault / "Linked", target_is_directory=True)
+    monkeypatch.setattr(M, "_vault_root", lambda: vault)
+    with pytest.raises(ValueError, match="escapes the vault"):
+        M._resolve_vault_dest("Linked")
+    assert M._resolve_vault_dest("Notes")[1] == "Notes"            # a real folder inside: made
 
 @needs_config
 def test_per_vault_chroma_roots_stay_siblings():

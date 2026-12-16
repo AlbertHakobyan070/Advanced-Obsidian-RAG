@@ -45,10 +45,34 @@ _MARK = r"[*_`#]{0,4}"
 #
 # The trailing \b is load-bearing: without it "My confidence: lower bounds are
 # covered in lecture 4" parses as LOW.
+#
+# The label must also START somewhere a label can: at the start of a line, or
+# after a sentence's end on the same line ("... [2]. CONFIDENCE: HIGH", a model
+# that dropped the line break). Mid-sentence prose such as "the classifier's
+# confidence: low values mean ..." is not a label: matched anywhere, it set the
+# answer's level and was cut out of the answer text. The whitespace before a
+# label (the blank line the prompt asks for) goes with it, as it always did.
+#
+# "A sentence's end" is every script the vaults write in, not only ASCII: the
+# Armenian full stop ։ (the Armenian demo vault ends every sentence with it),
+# fullwidth ！？． and closing brackets (a model that writes 【1】 or ［1］ ends its
+# sentences that way too), closing quotes, an ellipsis, and an en or em dash
+# ("... [1] — Confidence: High"; the dash stays in the text, the label starts
+# after it). Each of these, and a line that is a Markdown bullet or blockquote
+# ("- CONFIDENCE: HIGH", "> CONFIDENCE: MEDIUM"), was read as UNKNOWN and left the
+# label standing in the answer. Not a hyphen: it joins words, and "self-confidence:
+# low after the exam" is prose. The cost of each addition is prose that puts
+# "confidence: <level>" right after one ("... fine — confidence: low values are
+# rare"): it reads as a label, as prose after a full stop always could.
+#
+# LABEL_START is that start on its own, for src/generation/stream_display.py,
+# which must hold back whatever may still turn into a label.
+_LABEL_AFTER = r".!?。։！？．)）\]］】〕»”…–—"
+LABEL_START = re.compile(rf"^[ \t]*(?:[-*+>•][ \t]*)?|(?<=[{_LABEL_AFTER}])", re.MULTILINE)
 CONFIDENCE_RE = re.compile(
-    rf"{_MARK}\s*CONFIDENCE\s*{_MARK}\s*[:：]\s*{_MARK}\s*"
+    rf"\s*(?:{LABEL_START.pattern})[ \t]*{_MARK}[ \t]*CONFIDENCE[ \t]*{_MARK}[ \t]*[:：][ \t]*{_MARK}[ \t]*"
     rf"(HIGH|MEDIUM|LOW)\b{_MARK}",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # Citation bracket pairs: ASCII, fullwidth, CJK lenticular, tortoise-shell.
@@ -58,5 +82,32 @@ CONFIDENCE_RE = re.compile(
 #
 # Deliberately NOT matched: grouped markers like `[1, 2]`. Supporting them
 # would also match numpy-style indexing `a[1, 2]`, which is ordinary content
-# in this corpus, and the prompt asks for `[1], [2]` anyway.
-CITATION_RE = re.compile(r"[\[［【〔](\d{1,3})[\]］】〕]")
+# in this corpus, and the prompt asks for `[1], [2]` anyway. Nor is a number
+# in double brackets (`df[[2]]`, R's list indexing, an Obsidian-style [[2]]):
+# the lookbehind refuses an ASCII `[` right before the marker, which is all
+# [[2]] needs. A `]` right after it is allowed: a marker that ends a bracketed
+# aside ("[as lecture 3 says [2]]") is still a citation.
+CITATION_RE = re.compile(r"(?<!\[)[\[［【〔](\d{1,3})[\]］】〕]")
+
+# Code the answer quotes: a fenced block, or an inline `span`. The prompt asks
+# the model to copy code exactly, and `scores[0]` or `x[2]` in it is indexing,
+# not a citation. Readers of markers go through citation_numbers() or
+# without_code_markers(), which leave the code's words in place.
+#
+# A fence opens at the start of a line (``` or ~~~, three or more) and is code
+# only once a line starting with the same fence closes it. An unclosed fence, a
+# ``` mentioned mid-sentence or a ~~~ divider is not code: read to the end of
+# the text, each one took every marker after it, and the audit then called a
+# cited answer uncited.
+_CODE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1|`[^`\n]+`",
+                      re.DOTALL | re.MULTILINE)
+
+
+def without_code_markers(text: str) -> str:
+    """`text` with every marker-shaped `[n]` inside code blanked out; the rest as it was."""
+    return _CODE_RE.sub(lambda m: CITATION_RE.sub(" ", m.group(0)), text or "")
+
+
+def citation_numbers(text: str) -> list[int]:
+    """Every citation marker's number in `text`, in order, code excluded."""
+    return [int(n) for n in CITATION_RE.findall(without_code_markers(text))]

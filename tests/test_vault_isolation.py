@@ -186,3 +186,91 @@ def test_a_single_folder_inbox_of_the_users_choosing_is_kept(management_module, 
     m.vaults_switch(m.VaultSwitchIn(path=str(vault)))
     assert _disk(tmp_path, "webui.inbox_dir") == "Drop"
     assert sorted(p.name for p in vault.iterdir()) == ["Drop"]
+
+
+def test_versioning_scopes_travel_with_their_vault(management_module, monkeypatch, tmp_path):
+    """versioning.scopes are folders of ONE vault: left global, every scheduled scan after a
+    switch failed with "not a folder" (review 0.36, item 10). A new vault starts with none, and
+    the list comes back a list (the snapshot kept every value as its str())."""
+    m = management_module
+    _setup(m, monkeypatch, tmp_path)
+    vault_a, vault_b = tmp_path / "Vault A", tmp_path / "Vault B"
+    vault_a.mkdir()
+    vault_b.mkdir()
+    m.vaults_switch(m.VaultSwitchIn(path=str(vault_a)))
+    m._persist_section_keys(tmp_path / "config.yaml", {"versioning.scopes": ["Courses", "Books"]})
+
+    m.vaults_switch(m.VaultSwitchIn(path=str(vault_b)))
+    assert _disk(tmp_path, "versioning.scopes") == []
+    m.vaults_switch(m.VaultSwitchIn(path=str(vault_a)))
+    assert _disk(tmp_path, "versioning.scopes") == ["Courses", "Books"]
+
+
+def test_a_config_without_a_versioning_block_still_switches(management_module, monkeypatch, tmp_path):
+    """A config.yaml from before 0.35.2 has no versioning: block, and the switch writes every
+    VAULT_KEYS key: versioning.scopes failed every switch with "no such key". Absent means []
+    (the whole vault), so it is skipped and the block is not created (review 0.36.x, item 4)."""
+    m = management_module
+    _setup(m, monkeypatch, tmp_path)
+    cfg = tmp_path / "config.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text[:text.index("\nversioning:")] + "\n", encoding="utf-8")
+    vault_a, vault_b = tmp_path / "Vault A", tmp_path / "Vault B"
+    vault_a.mkdir()
+    vault_b.mkdir()
+    for target in (vault_a, vault_b, vault_a):       # scaffold, scaffold, restore
+        out = m.vaults_switch(m.VaultSwitchIn(path=str(target)))
+        assert getattr(out, "status_code", 200) == 200, json.loads(out.body)["error"]
+        assert "versioning.scopes" not in out["written"]
+    assert "versioning" not in yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert _disk(tmp_path, "pdf.output_file") == "data/vaults/vault_a/pdf_chunks.jsonl"
+
+
+def test_a_vault_snapshotted_without_the_block_comes_back_with_a_list(management_module, monkeypatch, tmp_path):
+    """Absent means [] when a vault is snapshotted too: recorded as null, a vault that left while
+    the block was missing came back as scopes: null once config.yaml had the block, which versioning
+    refuses ("must be a list") on every scan and update."""
+    m = management_module
+    _setup(m, monkeypatch, tmp_path)
+    cfg = tmp_path / "config.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    cut = text.index("\nversioning:")
+    cfg.write_text(text[:cut] + "\n", encoding="utf-8")
+    vault_a, vault_b = tmp_path / "Vault A", tmp_path / "Vault B"
+    vault_a.mkdir()
+    vault_b.mkdir()
+    m.vaults_switch(m.VaultSwitchIn(path=str(vault_a)))
+    m.vaults_switch(m.VaultSwitchIn(path=str(vault_b)))     # A snapshotted with no block
+    cfg.write_text(cfg.read_text(encoding="utf-8") + text[cut + 1:], encoding="utf-8")   # the block is back
+    m.vaults_switch(m.VaultSwitchIn(path=str(vault_a)))
+    assert _disk(tmp_path, "versioning.scopes") == []
+
+
+def test_any_other_missing_vault_key_still_fails_the_switch(management_module, monkeypatch, tmp_path):
+    """Only versioning.scopes may be absent: any other VAULT_KEYS key missing from config.yaml is
+    still a 400 naming it, never a switch that leaves the previous vault's value in place."""
+    m = management_module
+    _setup(m, monkeypatch, tmp_path)
+    cfg = tmp_path / "config.yaml"
+    lines = cfg.read_text(encoding="utf-8").split("\n")
+    cfg.write_text("\n".join(ln for ln in lines if not ln.lstrip().startswith("vault_tree_root:")),
+                   encoding="utf-8")
+    new = tmp_path / "Vault B"
+    new.mkdir()
+    r = m.vaults_switch(m.VaultSwitchIn(path=str(new)))
+    assert getattr(r, "status_code", 200) == 400 and "webui.vault_tree_root" in json.loads(r.body)["error"]
+
+
+def test_the_switch_refuses_a_vault_path_naming_an_env_variable(management_module, monkeypatch, tmp_path):
+    """parser.vault_path is expanded at load like every string: a folder named ${...} (an inbox
+    dest_dir can make one) would carry that variable, a key, into GET /api/vaults and /api/settings."""
+    m = management_module
+    _setup(m, monkeypatch, tmp_path)
+    named = tmp_path / "${OPENAI_API_KEY}"
+    named.mkdir()
+    before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+
+    r = m.vaults_switch(m.VaultSwitchIn(path=str(named)))
+
+    assert getattr(r, "status_code", 200) == 400 and "${" in json.loads(r.body)["error"]
+    assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before

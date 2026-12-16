@@ -89,3 +89,94 @@ def test_a_page_range_top_up_of_an_indexed_inbox_pdf_is_queued(inbox):
 
     assert r["ok"] is True and [k for k, _ in inbox.queued] == ["ingest_pdfs", "index_append"]
     assert inbox.queued[0][1]["pages"] == "51-100"
+
+
+# ---- a group's output, checked before anything moves (review 0.36, item 7a) ----
+
+@pytest.mark.parametrize("output", ["src/x.py", "data/notes.txt", "../escape_chunks.jsonl",
+                                    "C:/elsewhere_chunks.jsonl", "data/sub/deeper_chunks.jsonl",
+                                    "data/pdf_chunks.jsonl", "data/chunks.jsonl"])
+def test_a_bad_group_output_is_refused_before_any_file_moves(inbox, monkeypatch, tmp_path, output):
+    """groups[].output was checked only inside the enqueue loop, so a bad one in group 1 raised
+    AFTER group 0 was queued and its files moved. It must be a *_chunks.jsonl directly in the
+    active vault's data folder (the sparse rebuild's union), and no lane's canonical file."""
+    m = inbox.m
+    monkeypatch.setattr(m, "DATA_DIR", tmp_path / "data")
+    groups = [m.CustomGroupIn(kind="pdf", files=["A.pdf"], dest_dir="Moved"),
+              m.CustomGroupIn(kind="code", files=["B.pdf"], output=output)]
+
+    r = m.ingest_custom(m.CustomIngestIn(groups=groups, force=True))
+
+    assert getattr(r, "status_code", 200) == 400, "a bad output got past the plan check"
+    assert any("group 1" in p for p in json.loads(r.body)["problems"])
+    assert inbox.queued == []
+    assert sorted(p.name for p in inbox.folder.iterdir()) == ["A.pdf", "B.pdf"]
+
+
+def test_a_good_group_output_is_still_queued(inbox, monkeypatch, tmp_path):
+    m = inbox.m
+    monkeypatch.setattr(m, "DATA_DIR", tmp_path / "data")
+    groups = [m.CustomGroupIn(kind="code", files=["B.pdf"], output="data/mine_chunks.jsonl")]
+
+    r = m.ingest_custom(m.CustomIngestIn(groups=groups, force=True))
+
+    assert r["ok"] is True and inbox.queued[0][1]["output"] == "data/mine_chunks.jsonl"
+
+
+# ---- the inbox upload (review 0.36, item 7b) ----
+
+def _upload(m, monkeypatch, *files):
+    from fastapi.testclient import TestClient
+    monkeypatch.setitem(m.app.state._state, "guard_settings", None)
+    return TestClient(m.app, base_url="http://127.0.0.1").post(
+        "/api/upload", files=[("files", (name, data)) for name, data in files])
+
+
+def test_an_upload_over_the_cap_is_a_413_and_leaves_no_partial_file(inbox, monkeypatch, tmp_path):
+    """There was no cap: an upload of any size streamed into the vault. webui.upload_max_mb holds
+    while each file is copied; the file over it is deleted, the ones before it stay, named."""
+    m = inbox.m
+    monkeypatch.setattr(m, "CFG", Config({"pdf": {"vault_path": str(tmp_path / "vault")},
+                                          "webui": {"inbox_dir": "Inbox", "upload_max_mb": 0.001}}, tmp_path))
+    r = _upload(m, monkeypatch, ("small.md", b"x" * 100), ("big.pdf", b"y" * 5000))
+    assert r.status_code == 413, "the upload was not capped"
+    assert "webui.upload_max_mb" in r.json()["error"] and r.json()["saved"] == ["small.md"]
+    assert sorted(p.name for p in inbox.folder.iterdir()) == ["A.pdf", "B.pdf", "small.md"]
+
+
+def _cap(m, monkeypatch, tmp_path, cap):
+    monkeypatch.setattr(m, "CFG", Config({"pdf": {"vault_path": str(tmp_path / "vault")},
+                                          "webui": {"inbox_dir": "Inbox", "upload_max_mb": cap}}, tmp_path))
+
+
+def test_a_null_upload_cap_means_no_cap(inbox, monkeypatch, tmp_path):
+    """webui.upload_max_mb: null made every upload a 500 (float(None)). Null is "off", as elsewhere
+    in config.yaml: no cap (review 0.36.x, item 5)."""
+    _cap(inbox.m, monkeypatch, tmp_path, None)
+    r = _upload(inbox.m, monkeypatch, ("big.pdf", b"y" * 5000))
+    assert r.status_code == 200 and r.json()["saved"] == ["big.pdf"]
+
+
+@pytest.mark.parametrize("cap", ["500MB", "500", True, 0, -1])
+def test_a_bad_upload_cap_is_an_error_naming_the_key(inbox, monkeypatch, tmp_path, cap):
+    """A cap that is not a number (true reads as 1 MB in float()) or not above 0 is the config's
+    fault: a 500 naming the key, before any file is written."""
+    _cap(inbox.m, monkeypatch, tmp_path, cap)
+    r = _upload(inbox.m, monkeypatch, ("small.md", b"x" * 100))
+    assert r.status_code == 500, f"upload_max_mb: {cap!r} answered {r.status_code}"
+    assert "webui.upload_max_mb" in r.json()["error"] and r.json()["ok"] is False
+    assert sorted(p.name for p in inbox.folder.iterdir()) == ["A.pdf", "B.pdf"]
+
+
+def test_an_upload_never_overwrites_and_runs_off_the_event_loop(inbox, monkeypatch):
+    """The name is claimed with "xb", which fails when it exists, so two uploads of one name each
+    get their own file instead of racing an exists() check; and a plain def runs in the
+    threadpool, so a large copy no longer blocks every other request of the console."""
+    import inspect
+    m = inbox.m
+    (inbox.folder / "x.md").write_bytes(b"original")
+    r = _upload(m, monkeypatch, ("x.md", b"new"), ("x.md", b"newer"))
+    assert r.status_code == 200 and r.json()["saved"] == ["x (2).md", "x (3).md"]
+    assert (inbox.folder / "x.md").read_bytes() == b"original"
+    assert (inbox.folder / "x (3).md").read_bytes() == b"newer"
+    assert not inspect.iscoroutinefunction(m.upload)

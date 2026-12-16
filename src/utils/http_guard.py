@@ -15,7 +15,8 @@ checks, in this order:
      401. Exempt: GET /health (probes), any OPTIONS (a preflight cannot carry it),
      and whatever the service adds (the console adds its page shell, GET /).
 
-Every refusal is JSON naming the setting to change.
+Every refusal is JSON naming the setting to change. install_cors puts CORS in front of the
+guard for exactly the origins check 2 trusts.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -133,8 +135,8 @@ def install_guard(app, settings: Callable[[], GuardSettings], *,
                   exempt: Iterable[tuple[str, str]] = ()) -> None:
     """Put the guard in front of `app`'s routes.
 
-    Call it BEFORE the app adds its CORSMiddleware. Starlette runs the middleware
-    added last outermost, so CORS then wraps the guard and decorates its refusals:
+    Call it BEFORE install_cors. Starlette runs the middleware added last
+    outermost, so CORS then wraps the guard and decorates its refusals:
     the console page reads :8051's 401 across ports, and without CORS headers the
     browser would hide it.
 
@@ -146,3 +148,30 @@ def install_guard(app, settings: Callable[[], GuardSettings], *,
     open_routes = frozenset({("GET", "/health"), *((m.upper(), p) for m, p in exempt)})
     app.state.guard_settings = None
     app.add_middleware(_Guard, owner=app, settings=settings, open_routes=open_routes)
+
+
+class _GuardCORS(CORSMiddleware):
+    """CORS for exactly the origins the guard trusts with a write (GuardSettings.allowed_origins).
+
+    It was every localhost port (allow_origin_regex), while the guard pins writes and never
+    checks Origin on a read: with no token set, the default, a page on any other local port
+    (Jupyter, Streamlit, a dev server) could READ history, settings, chunks and job logs. The
+    settings are the guard's own: read on first use and kept in the same app.state slot."""
+
+    def __init__(self, app, *, owner, settings: Callable[[], GuardSettings]):
+        super().__init__(app, allow_methods=["*"], allow_headers=["*"])
+        self.owner, self.settings = owner, settings
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        state = self.owner.state
+        if state.guard_settings is None:
+            try:
+                state.guard_settings = self.settings()
+            except ValueError:           # a malformed security.* value: the guard answers the
+                return False             # request itself with a JSON 500 naming it; trust no one
+        return origin.rstrip("/").lower() in state.guard_settings.allowed_origins
+
+
+def install_cors(app, settings: Callable[[], GuardSettings]) -> None:
+    """CORS from the guard's settings. Call it AFTER install_guard (see there for why)."""
+    app.add_middleware(_GuardCORS, owner=app, settings=settings)

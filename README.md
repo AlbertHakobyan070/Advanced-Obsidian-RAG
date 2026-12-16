@@ -338,7 +338,8 @@ needed, no tokens spent. Management operations carry a `read` / `mutating` /
   See **[MCP server](docs/mcp.md)**.
 - **A request guard.** Both services, and the MCP server over HTTP, accept only
   a loopback `Host` (or one listed in `security.allowed_hosts`) and refuse a
-  state-changing request from a foreign `Origin`. Set `RAG_API_TOKEN` and every
+  state-changing request from a foreign `Origin`; a browser page may read their
+  answers only from an origin the guard trusts. Set `RAG_API_TOKEN` and every
   request also needs `Authorization: Bearer <token>`, apart from `GET /health`,
   CORS preflights and the console's page shell. The token decides who may call;
   the tiers say what a caller should confirm first. See

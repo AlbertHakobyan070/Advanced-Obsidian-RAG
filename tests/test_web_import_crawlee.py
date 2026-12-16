@@ -90,7 +90,7 @@ def _install_fake_crawlee(monkeypatch, pages=None, errors=None, extra_installed=
                     async def content(html=pages[req.url]):
                         return html
                     await self._handler(types.SimpleNamespace(
-                        request=req, page=types.SimpleNamespace(content=content)))
+                        request=req, page=types.SimpleNamespace(content=content, url=req.url)))
 
     crawlee = types.ModuleType("crawlee")
     crawlee.Request = Request

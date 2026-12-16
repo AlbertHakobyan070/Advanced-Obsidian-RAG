@@ -45,6 +45,7 @@ from src.embeddings.sidecar import (
     check_collection, delete_sidecar, ids_digest, iter_ids, make_sidecar, sidecar_path,
     stored_dimension, unstamped_warning, write_sidecar)
 from src.index_ops import ReplaceRequired, append_conflicts
+from src.utils.atomic_io import atomic_open, atomic_write_text
 from src.utils.chroma_client import persistent_client
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
@@ -244,7 +245,11 @@ def build_sparse_union(chunks_file: Path, bm25_index: Path,
     payload = {"bm25": bm25, "ids": ids, "documents": texts, "metadatas": metas}
     bm25_index = Path(bm25_index)
     bm25_index.parent.mkdir(parents=True, exist_ok=True)
-    with open(bm25_index, "wb") as f:
+    # Whole or not at all, and the meta only after the pickle: a dump that dies (an OOM on
+    # the multi-GB payload, a cancel) leaves the old pickle AND the old meta, never a
+    # truncated pickle beside a meta that still vouches for the old count (the console's
+    # index-health card compares the dense count to that meta and would call it in sync).
+    with atomic_open(bm25_index, "wb") as f:
         pickle.dump(payload, f)
     write_sparse_meta(bm25_index, len(ids))
     log.info("Sparse index rebuilt over union: %d docs", len(ids))
@@ -260,7 +265,7 @@ def write_sparse_meta(bm25_index: Path, count: int) -> Path:
     checks can report the sparse count WITHOUT unpickling the multi-GB payload
     (which would spike RAM on the 16 GB box)."""
     meta_path = Path(str(bm25_index) + ".meta.json")
-    meta_path.write_text(json.dumps({
+    atomic_write_text(meta_path, json.dumps({
         "count": count,
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }), encoding="utf-8")
@@ -674,8 +679,11 @@ class Embedder:
             "metadatas": [c.metadata for c in chunks],
         }
         self.bm25_index.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.bm25_index, "wb") as f:
+        with atomic_open(self.bm25_index, "wb") as f:              # see build_sparse_union
             pickle.dump(payload, f)
+        # The meta too, after the pickle: without it a full rebuild left the last union
+        # build's count beside this pickle, and the health card compared against that.
+        write_sparse_meta(self.bm25_index, len(chunks))
         log.info("Sparse index built: %d docs -> %s", len(chunks), self.bm25_index.name)
         if self.sparse_backend == "tantivy":
             from src.retrieval import sparse_tantivy

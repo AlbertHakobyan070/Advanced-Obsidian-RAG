@@ -81,6 +81,12 @@ Point `base_url` at the agent's API server's address rather than
 KoboldCPP's when you want the agent in the loop, or keep it on KoboldCPP
 for raw single-pass RAG.
 
+## Security note
+
+Local is not private from the rest of the machine: every process and every browser
+tab on it can reach `:8051` and `:8052`. On a machine you share, set `RAG_API_TOKEN`
+before starting them (see [Security](docs/api.md#security)).
+
 ## Quality note for a small local model
 
 A 4-5B param Q8 model is capable but smaller than flagship closed-source

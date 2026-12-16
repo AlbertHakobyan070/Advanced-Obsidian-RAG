@@ -50,7 +50,6 @@ from typing import Annotated, Any, Iterator, Literal, Optional
 
 import yaml
 from fastapi import FastAPI, Query, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -62,12 +61,13 @@ from src import index_ops
 from src.index_ops import DROP, HYPE_SIDECAR, rewrite_jsonl
 from src.generation.citation_audit import AUDIT_MODES, resolve_mode
 from src.retrieval.sparse_tantivy import SPARSE_BACKENDS
+from src.utils.atomic_io import atomic_write_text
 from src.utils.branding import CONSOLE_API_TITLE, CONSOLE_SERVICE
 from src.utils.chroma_client import persistent_client
 from src.utils import lane_guard
 from src.utils import release
 from src.utils.config_loader import Config, load_config
-from src.utils.http_guard import guard_settings, install_guard
+from src.utils.http_guard import guard_settings, install_cors, install_guard
 from src.utils.release import PRODUCT_VERSION
 from src.utils.logger import configure_logging, get_logger
 
@@ -95,15 +95,14 @@ _STARTED_COMMIT = (release.git_head(ROOT) or {}).get("commit")
 # The request guard goes on BEFORE CORS: Starlette runs the middleware added last
 # outermost, so CORS wraps the guard and its refusals carry CORS headers. CFG is
 # read when the first request arrives, not here. The page shell GET / needs no
-# token: it holds no data, and it must load before it can ask for one.
-install_guard(app, lambda: guard_settings(CFG, own_port=int(CFG.get("webui.port", 8052))),
-              exempt={("GET", "/")})
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# token: it holds no data, and it must load before it can ask for one. CORS
+# answers the guard's origins only, never every local port (install_cors).
+def _guard_settings():
+    return guard_settings(CFG, own_port=int(CFG.get("webui.port", 8052)))
+
+
+install_guard(app, _guard_settings, exempt={("GET", "/")})
+install_cors(app, _guard_settings)
 
 # ============================================================================
 # JSONL streaming (the "\n"-only rule, without loading 200MB files into RAM)
@@ -295,6 +294,51 @@ _ORDER: list[str] = []
 _QUEUE: "Queue[str]" = Queue()
 _PROCS: dict[str, subprocess.Popen] = {}
 _jobs_lock = threading.Lock()
+
+# Each job runs in a process group of its own, so a cancel ends what the job started
+# too (an OCR engine, a headless browser, a pip run), not only main.py: terminate() on
+# the child alone left those running and writing. Its own group also means the
+# terminal's Ctrl-C no longer reaches a job, so the console ends its jobs' groups
+# itself when it exits (_end_running_jobs, registered with atexit).
+_JOB_GROUP = ({"start_new_session": True} if os.name != "nt"
+              else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
+
+
+def _terminate_tree(proc: subprocess.Popen) -> None:
+    """End `proc` and every process it started (its process group / tree)."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            done = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                  capture_output=True, timeout=30)
+            # 128 is "no such process": it ended between poll() and here. Any other non-zero is
+            # a tree that did not die (access denied, a child stuck in a driver): say so.
+            if done.returncode not in (0, 128):
+                log.warning("taskkill could not end the process tree of pid %s (rc %s): %s",
+                            proc.pid, done.returncode,
+                            (done.stderr or done.stdout or b"").decode(errors="replace").strip())
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("could not end the process tree of pid %s (%s); terminating it alone",
+                    proc.pid, e)
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+
+def _end_running_jobs() -> None:
+    with _jobs_lock:
+        procs = list(_PROCS.values())
+    for proc in procs:
+        _terminate_tree(proc)
+
+
+import atexit as _atexit  # noqa: E402  (beside its one use)
+_atexit.register(_end_running_jobs)
 
 
 def _safe_rel(p: str, *, default_dir: str = "data") -> str:
@@ -611,6 +655,16 @@ def _build_argv(kind: str, prm: dict) -> list[str]:
         pdf, chapter, pages = prm.get("pdf"), prm.get("chapter"), prm.get("pages")
         if not isinstance(pdf, str) or not pdf.strip():
             raise ValueError("pdf is required: the path of the PDF to map")
+        # main.py takes map's pdf with nargs="?", so "--estimate=C:/Users" would be read as THAT
+        # option (an inventory of any folder), not as a file. Nothing after it is positional.
+        if pdf.strip().startswith("-"):
+            raise ValueError(f"pdf must be a path, not an option: {pdf!r} (a file whose name starts "
+                             f"with '-' can be given as ./{pdf.strip()})")
+        # The run's scout.py asks is_file() of an absolute pdf before it checks the vault, and asking
+        # that of \\host\share\a.pdf connects to host and offers this account's NTLM hash: refused
+        # here by its text, before anything (the job, _km_busy's resolve()) touches it.
+        if refused := _remote_path_refusal(pdf.strip()):
+            raise ValueError(refused)
         if bool(chapter) == bool(pages):
             raise ValueError("pass exactly one of chapter or pages")
         if pages and not re.fullmatch(r"\d+-\d+", str(pages)):
@@ -962,7 +1016,10 @@ def _worker() -> None:
         job = _JOBS.get(jid)
         if job is None or job.status == "cancelled" or _skip_if_blocked(job):
             continue
-        job.status, job.started = "running", time.time()
+        with _jobs_lock:                    # a cancel between the check above and here wins
+            if job.status == "cancelled":
+                continue
+            job.status, job.started = "running", time.time()
         try:
             with open(job.log_file, "ab") as lf:
                 lf.write((" ".join(job.argv) + "\n\n").encode())
@@ -975,15 +1032,27 @@ def _worker() -> None:
                 env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
                 proc = subprocess.Popen(
                     job.argv, cwd=str(ROOT), stdout=lf,
-                    stderr=subprocess.STDOUT, env=env,
+                    stderr=subprocess.STDOUT, env=env, **_JOB_GROUP,
                 )
-                _PROCS[jid] = proc
+                with _jobs_lock:
+                    _PROCS[jid] = proc
+                    # A cancel that landed while the child was starting found no process
+                    # to end: end it now, before it changes anything.
+                    cancelled_at_start = job.status == "cancelled"
+                if cancelled_at_start:
+                    _terminate_tree(proc)
                 rc = proc.wait()
                 if job.status != "cancelled" and (note := _killed_note(rc)):
                     lf.write(note.encode())
-            job.returncode = rc
-            if job.status != "cancelled":
-                job.status = "done" if rc == 0 else "failed"
+            # Under the lock jobs_cancel takes, which refuses once this process has ended: so a
+            # "cancelled" here was set while the job still ran, and a job that finished on its own is
+            # never relabelled (that skipped its auto-restart, and /retry would run it again). An exit
+            # 0 is done whatever the flag says: a cancel's kill exits 1 (taskkill /F) or -15, and on
+            # POSIX poll() cannot see an exit wait() has not reaped yet, so a cancel can land there.
+            with _jobs_lock:
+                job.returncode = rc
+                if job.status != "cancelled" or rc == 0:
+                    job.status = "done" if rc == 0 else "failed"
         except Exception as e:
             job.returncode = -1
             job.status = "failed"
@@ -994,7 +1063,8 @@ def _worker() -> None:
                 pass
         finally:
             job.ended = time.time()
-            _PROCS.pop(jid, None)
+            with _jobs_lock:
+                _PROCS.pop(jid, None)
             # Rewrite the record with the terminal status, so a later session
             # can tell a completed ingest from one that never finished.
             _write_job_record(job)
@@ -1059,19 +1129,23 @@ def _versions_timer() -> None:
     last = time.monotonic()
     while True:
         time.sleep(60)
+        # Anything that escapes ends this daemon thread, and every scheduled scan with it, with
+        # no sign: a locked or torn config.yaml (OSError, YAMLError from _vcfg), or enqueue
+        # refusing (ValueError). Logged; the next round tries again a minute later.
         try:
             s = settings(_vcfg())
+            every = s["scan_every_min"] if s["enabled"] else None
+            if not every or time.monotonic() - last < every * 60:
+                continue
+            last = time.monotonic()
+            with _jobs_lock:
+                busy = any(j.kind == "versions_scan" and j.status in ("queued", "running") for j in _JOBS.values())
+            if not busy:
+                enqueue("versions_scan", {"scope": "monitored"})
         except VersioningError as e:
             log.warning("versions timer: %s", e)
-            continue
-        every = s["scan_every_min"] if s["enabled"] else None
-        if not every or time.monotonic() - last < every * 60:
-            continue
-        last = time.monotonic()
-        with _jobs_lock:
-            busy = any(j.kind == "versions_scan" and j.status in ("queued", "running") for j in _JOBS.values())
-        if not busy:
-            enqueue("versions_scan", {"scope": "monitored"})
+        except Exception:
+            log.exception("versions timer: this round failed; the next runs in a minute")
 
 
 threading.Thread(target=_versions_timer, daemon=True, name="versions-timer").start()
@@ -1432,6 +1506,39 @@ def doc_preview(source_file: str, n: int = 3) -> dict:
     return {"source_file": source_file, "chunks": out, "meta": d}
 
 
+def _index_writers_busy() -> list[Job]:
+    """The queued or running jobs a document delete must wait for, and why each kind is here.
+
+    Queued or running, as each writes what the delete rewrites and so undoes it:
+      index_append      re-upserts its file's rows, then rebuilds the sparse index from the JSONLs
+      ingest_*          rewrites its chunk file; ocrstudio_ingest too (its ocrstudio_*_chunks.jsonl)
+      index_rebuild     rebuilds both indexes from chunks.jsonl
+      versions_update   rewrites the chunk JSONLs and the parents sidecar
+      build_hype        writes the HyPE sidecar and collection, from the chunks it read at its start
+      graph_embed       writes the graph twin collection, a copy of the chunks
+    Running only, as each just reads: rebuild_* reads the JSONLs, and build_tantivy reads the BM25
+    pickle (which a delete leaves as it is: listed so a delete never overlaps an index build). A
+    running reader must block: it reads the JSONLs as the delete rewrites them, and on Windows it
+    holds the one it is reading open, so the delete's replace of that file fails, and by then
+    Chroma has already lost the rows (the delete empties Chroma first). Queued, such a job runs
+    after the delete and reads what it left.
+
+    What the queued exemption buys, exactly: the console's Delete always sends rebuild: true (a
+    retag with rebuild: true queues one the same way), so each delete queues a rebuild_bm25 of its
+    own, and an idle worker starts it within milliseconds. In practice, then, the next delete meets
+    that rebuild RUNNING and is a 409 naming it until it finishes (minutes on a large vault). The
+    exemption matters only while the worker is busy with another job, one that does not block a
+    delete (a web fetch, an eval run), so the rebuild still waits in the queue: a delete then goes
+    ahead, where counting the queued rebuild made it a 409 until that rebuild had run."""
+    with _jobs_lock:
+        return [j for j in _JOBS.values()
+                if j.status == "running" and (j.kind.startswith("rebuild_") or j.kind == "build_tantivy")
+                or j.status in ("queued", "running") and (
+                    j.kind.startswith("ingest_") or j.kind in (
+                        "index_append", "ocrstudio_ingest", "index_rebuild", "versions_update",
+                        "build_hype", "graph_embed"))]
+
+
 @app.post("/api/documents/delete")
 def documents_delete(body: DeleteIn) -> dict:
     """
@@ -1442,6 +1549,15 @@ def documents_delete(body: DeleteIn) -> dict:
     a collection is mid re-embed. Restart the query endpoint afterwards.
     `keep_jsonls` names chunk files whose rows stay (an unknown name is a 400).
     """
+    # Refused (409) while an index-writing job is queued or running too, before anything is
+    # touched: such a job undoes the delete (_index_writers_busy names the kinds, and why each).
+    # refuse_if_building covers the re-embeds.
+    busy = _index_writers_busy()
+    if busy:
+        return JSONResponse({"ok": False, "error": (
+            f"{', '.join(f'job {j.id} ({j.kind}, {j.status})' for j in busy)} writes the index, and "
+            f"would undo a delete made now. Wait for it to finish (or cancel it), then repeat. "
+            f"Nothing was deleted.")}, status_code=409)
     targets = {s for s in body.source_files if s}
     keep = {n.lower() for n in body.keep_jsonls}
     unknown = sorted(keep - {p.name.lower() for p in chunk_files()})
@@ -1470,8 +1586,8 @@ def documents_delete(body: DeleteIn) -> dict:
         chroma_deleted = _chroma_delete_by_source(targets)
     except index_ops.StoreBusy as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
-    except Exception as e:
-        return {"ok": False, "error": f"ChromaDB delete failed: {type(e).__name__}: {e}"}
+    except Exception as e:                   # other collections may be emptied already: say so
+        return _chroma_delete_failed(e)
 
     try:
         removed = _jsonl_remove_sources(targets, jsonl_names)
@@ -1863,13 +1979,32 @@ def jobs_retry(jid: str) -> dict:
 
 @app.post("/api/jobs/{jid}/cancel")
 def jobs_cancel(jid: str) -> dict:
-    job = _JOBS.get(jid)
-    if not job:
-        return JSONResponse({"error": "no such job"}, status_code=404)
-    proc = _PROCS.get(jid)
-    job.status = "cancelled"
-    if proc and proc.poll() is None:
-        proc.terminate()
+    """Cancel a queued or running job: a running one's whole process tree is ended.
+    A job that already ended is a 409: relabelling a finished index job "cancelled"
+    would let /retry run it again, and it would skip the auto-restart its change needs."""
+    with _jobs_lock:
+        job = _JOBS.get(jid)
+        if not job:
+            return JSONResponse({"error": "no such job"}, status_code=404)
+        if job.status not in ("queued", "running"):
+            return JSONResponse({"ok": False, "error": f"job is {job.status}: only a queued or "
+                                                      f"running job can be cancelled"},
+                                status_code=409)
+        proc = _PROCS.get(jid)
+        # Its process has already ended: the job finished on its own, and the worker is about to
+        # record how (done or failed, under this lock). A cancel now would relabel a finished job.
+        if proc is not None and proc.poll() is not None:
+            return JSONResponse({"ok": False, "error": f"job {jid} has already finished (its process "
+                                                      f"ended): there is nothing to cancel"},
+                                status_code=409)
+        was = job.status
+        job.status = "cancelled"
+        if was == "queued":
+            job.ended = time.time()         # never runs: the worker skips it
+    if proc is not None:
+        _terminate_tree(proc)
+    if was == "queued":
+        _write_job_record(job)              # a running job's record is written as it ends
     return {"ok": True, "job": job.public()}
 
 # ---- uploads into the vault inbox ----
@@ -1882,23 +2017,46 @@ def _inbox() -> Path:
 
 
 @app.post("/api/upload")
-async def upload(files: list[UploadFile]) -> dict:
-    """Save files INTO the vault inbox; ingest them with an Inbox-scoped job."""
+def upload(files: list[UploadFile]) -> dict:
+    """Save files INTO the vault inbox; ingest them with an Inbox-scoped job.
+
+    Plain def, so the copy runs in the threadpool, not on the event loop. Each file is held to
+    webui.upload_max_mb WHILE it is copied (413: that file is deleted, the ones saved before it
+    stay and are named), and its name is claimed with "xb", which fails when the name exists:
+    two uploads of one name each get their own file, where an exists() check let both write it."""
     inbox = _inbox()
+    cap_mb = CFG.get("webui.upload_max_mb", 500)
+    # null is "off", as elsewhere in config.yaml: no cap. Anything else must be a number of MB above 0
+    # (float() read true as 1 MB, and null was a 500 on every upload): said before a file is written.
+    if cap_mb is not None and (isinstance(cap_mb, bool) or not isinstance(cap_mb, (int, float)) or cap_mb <= 0):
+        return JSONResponse({"ok": False, "saved": [], "inbox": str(inbox),
+                             "error": f"webui.upload_max_mb must be null (no cap) or a number of MB above "
+                                      f"0, got {cap_mb!r} (config.yaml): nothing was saved"}, status_code=500)
     saved = []
     for uf in files:
         name = re.sub(r"[^\w.\- ()\[\]]", "_", Path(uf.filename or "upload").name)
         dest = inbox / name
         for i in itertools.count(2):        # never overwrite
-            if not dest.exists():
+            try:
+                out = open(dest, "xb")
                 break
-            dest = inbox / f"{Path(name).stem} ({i}){Path(name).suffix}"
-        with open(dest, "wb") as out:
-            while True:
-                blob = await uf.read(1 << 20)
-                if not blob:
+            except FileExistsError:
+                dest = inbox / f"{Path(name).stem} ({i}){Path(name).suffix}"
+        size, over = 0, False
+        with out:
+            while blob := uf.file.read(1 << 20):
+                size += len(blob)
+                if cap_mb is not None and size > cap_mb * 1024 * 1024:
+                    over = True
                     break
                 out.write(blob)
+        if over:
+            dest.unlink()
+            return JSONResponse({"ok": False, "saved": saved, "inbox": str(inbox),
+                                 "error": f"{name} is larger than webui.upload_max_mb ({cap_mb} MB) "
+                                          f"and was not saved"
+                                          + (f"; saved before it: {', '.join(saved)}" if saved else "")},
+                                status_code=413)
         saved.append(dest.name)
     return {"ok": True, "saved": saved, "inbox": str(inbox),
             "hint": "Click 'Ingest inbox now' (POST /api/ingest_inbox) to "
@@ -2061,7 +2219,7 @@ def _resolve_vault_dest(dest_dir: str) -> tuple[Path, str]:
     if ".." in rel.split("/") or re.match(r"^([A-Za-z]:|/)", rel):
         raise ValueError(f"destination must be vault-relative: {dest_dir!r}")
     dest = (vault / rel).resolve()
-    if not str(dest).lower().startswith(str(vault).lower()):
+    if not _vault_contains(vault, dest):         # components: <vault>2 is a sibling, not inside
         raise ValueError("destination escapes the vault")
     dest.mkdir(parents=True, exist_ok=True)
     return dest, dest.relative_to(vault).as_posix()
@@ -2255,6 +2413,25 @@ def import_promote(body: ImportPromoteIn) -> dict:
 
 # ---- custom-jobs designer: per-group file-scoped ingest ----
 
+_GROUP_LANES = {"pdf": "pdf", "code": "code", "nb": "notebooks", "md": "markdown"}
+
+
+def _check_group_output(output: str, kind: str) -> None:
+    """A custom group's `output`, checked in the plan pass, BEFORE any file moves or job is
+    queued: a *_chunks.jsonl directly in the active vault's data folder (exactly the files the
+    sparse rebuild's union reads, chunk_files()), and no lane's canonical file, since a group is
+    a scoped run (lane_guard). Raises ValueError naming what is wrong."""
+    out = Path(_vault_data_path(output))           # drive, '..' and alias spellings raise here
+    if not out.is_absolute() or out.parent != DATA_DIR.resolve():
+        raise ValueError(f"output {output!r} must be a file directly in the data folder "
+                         f"(data/<name>_chunks.jsonl, i.e. {DATA_DIR})")
+    if not out.name.lower().endswith("_chunks.jsonl"):
+        raise ValueError(f"output {output!r} must end in _chunks.jsonl, the files the sparse "
+                         f"rebuild reads")
+    lane_guard.refuse_scoped_canonical(CFG, _GROUP_LANES[kind], str(out), True)
+    lane_guard.refuse_other_lanes_file(CFG, str(out), _GROUP_LANES[kind])
+
+
 @app.post("/api/ingest_custom")
 def ingest_custom(body: CustomIngestIn) -> dict:
     """
@@ -2286,6 +2463,11 @@ def ingest_custom(body: CustomIngestIn) -> dict:
         for n in g.files:
             if n not in have:
                 problems.append(f"group {gi}: {n!r} is not in the inbox")
+        if g.output and g.kind in _GROUP_LANES:   # in the enqueue loop it raised after earlier moves
+            try:
+                _check_group_output(g.output, g.kind)
+            except ValueError as e:
+                problems.append(f"group {gi}: {e}")
         if g.dest_dir:
             try:
                 dests[gi] = _resolve_vault_dest(g.dest_dir)
@@ -2426,6 +2608,20 @@ def _vault_contains(vault: Path, candidate: Path) -> bool:
         return False
 
 
+def _remote_path_refusal(path: str) -> str | None:
+    r"""Why `path` is refused before any filesystem call, or None when it is a local path.
+
+    Refused: network (UNC) and device paths, \\server\share and //server/share (one thing on
+    Windows, as is any mix of the two slashes), \\?\... and \\.\... (which take any name as
+    given, a UNC one too) and \??\... (the NT namespace, passed through as written). Merely
+    asking Windows whether \\host\x is a folder connects to host and offers this account's
+    NTLM hash, so the TEXT is checked. A mapped drive letter is a local path: still allowed."""
+    if str(path).replace("\\", "/").startswith(("//", "/??/")):
+        return (f"{path!r} is a network (UNC) or device path, refused before any filesystem "
+                f"call: use a local folder or a mapped drive letter")
+    return None
+
+
 def _rag_lookup() -> dict[str, tuple[str, dict]]:
     """manifest keyed by lowercase-posix source_file -> (original_key, doc).
     The original key is what /api/documents/retag and /delete expect."""
@@ -2533,12 +2729,18 @@ class VersionsKeepIn(BaseModel):
 
 
 def _versions_call(fn, *a, **kw):
-    """A versioning call whose refusal is a 400 naming why (404: no such scan or version)."""
+    """A versioning call whose refusal is a 400 naming why (404: no such scan or version), and
+    whose OSError (a scan file held open, a permission refused) is a 500 naming it, not a bare
+    traceback."""
     from src.versioning.state import VersioningError
     try:
         return fn(*a, **kw)
     except (VersioningError, FileNotFoundError) as e:
         return _refuse(e)
+    except OSError as e:
+        return JSONResponse({"ok": False, "error": f"the versioning files could not be read or written "
+                                                    f"({type(e).__name__}: {e}); retry once whatever "
+                                                    f"holds them lets go"}, status_code=500)
 
 
 def _versions_job(kind: str, params: dict):
@@ -3990,12 +4192,24 @@ def _persist_section_keys(cfg_path: Path, changes: dict[str, Any]) -> list[str]:
                 + sval + m.group("post")
             written.append(dotted)
         if written:
-            cfg_path.write_text("\n".join(lines), encoding="utf-8")
+            atomic_write_text(cfg_path, "\n".join(lines))
         return written
 
 
 class SettingsIn(BaseModel):
     changes: dict[str, Any] = Field(min_length=1)
+
+
+# load_config expands ${NAME} inside EVERY string value from the environment, and the environment
+# holds .env's API keys (config_loader.expand_env). A value carrying one, stored through this API,
+# reads a secret back out of a read-tier GET (agents call those unprompted), or carries it to
+# another host inside a base_url. So no route here writes a NEW ${ into config.yaml; text the file
+# already holds at that key is no new value (a whole form posted back), and a reference the owner
+# wants (the container's ${RAG_HOST_HOME}) is written into config.yaml by hand, where it still
+# expands when the services load it.
+_ENV_REF_REFUSAL = ("a value containing '${' is refused here: config.yaml expands ${NAME} from the "
+                    "environment, which holds the API keys in .env, so it would read a secret back "
+                    "out. Write such a reference into config.yaml by hand")
 
 
 def _embedding_provider_values(cfg) -> list[str]:
@@ -4047,15 +4261,17 @@ def settings() -> dict:
     from src.retrieval.reranker import KNOWN_RERANKERS, RERANK_PROFILES
     gpu, device_choices = _torch_devices()
     vlm_presets = sorted((disk_cfg.get("pdf.vlm_ocr_presets") or {}).keys())
+    # Every value as config.yaml SPELLS it (raw_get): a ${VAR} shows as written, never as the
+    # secret load_config expands it to (_ENV_REF_REFUSAL). Only strings differ between the two.
     editable = {}
     for key, spec in EDITABLE_SETTINGS.items():
-        editable[key] = {**spec, "value": disk_cfg.get(key)}
+        editable[key] = {**spec, "value": disk_cfg.raw_get(key)}
     editable["generation.provider"]["values"] = provider_names
     editable["canvas.augment.provider"]["values"] = ["null"] + provider_names
     editable["canvas.augment.provider"]["value"] = (
-        disk_cfg.get("canvas.augment.provider") or "null")
+        disk_cfg.raw_get("canvas.augment.provider") or "null")
     # Blank, not None: the label says "blank = the backend's own".
-    editable["canvas.augment.model"]["value"] = disk_cfg.get("canvas.augment.model") or ""
+    editable["canvas.augment.model"]["value"] = disk_cfg.raw_get("canvas.augment.model") or ""
     editable["retrieval.cross_encoder_device"]["values"] = _with_current(
         device_choices, disk_cfg.get("retrieval.cross_encoder_device"))
     # "null" is a real, selectable value: it turns the preset OFF and falls back
@@ -4065,16 +4281,16 @@ def settings() -> dict:
     # YAML null round-trips as the literal string "null" through the dropdown,
     # so an untouched "no preset" config doesn't read back as a pending change.
     editable["pdf.vlm_ocr.preset"]["value"] = (
-        disk_cfg.get("pdf.vlm_ocr.preset") or "null")
+        disk_cfg.raw_get("pdf.vlm_ocr.preset") or "null")
     # Same "null" round-trip as the preset above.
     editable["graph.embedding_provider"]["values"] = [
         "null", "local", *(disk_cfg.get("embedding.providers") or {})]
     editable["graph.embedding_provider"]["value"] = (
-        disk_cfg.get("graph.embedding_provider") or "null")
+        disk_cfg.raw_get("graph.embedding_provider") or "null")
     # Same "null" round-trip. A value outside the list (a bare YAML off reads as false, which
     # :8051 refuses) is offered as its own option, spelt as the page spells it, so saving
     # another field cannot quietly rewrite it to the list's first entry.
-    audit_mode = disk_cfg.get("generation.audit_mode")
+    audit_mode = disk_cfg.raw_get("generation.audit_mode")
     shown = "null" if audit_mode is None else audit_mode
     editable["generation.audit_mode"]["value"] = shown
     editable["generation.audit_mode"]["values"] = _with_current(
@@ -4083,7 +4299,7 @@ def settings() -> dict:
     # What runs, read as Reranker.from_config reads it: the code default when the key is
     # absent (every config.yaml written before it), lower-cased otherwise, and any other
     # value offered as its own option; else the page would post its first option on every save.
-    backend = str(disk_cfg.get("retrieval.cross_encoder_backend", "torch")).lower()
+    backend = str(disk_cfg.raw_get("retrieval.cross_encoder_backend", "torch")).lower()
     editable["retrieval.cross_encoder_backend"]["value"] = backend
     editable["retrieval.cross_encoder_backend"]["values"] = _with_current(
         editable["retrieval.cross_encoder_backend"]["values"], backend)
@@ -4159,6 +4375,10 @@ def settings_update(body: SettingsIn) -> dict:
                 return JSONResponse({"ok": False, "error": f"{key}: {bad[0]!r} is not a vault-relative folder "
                                                            f"(no '..', drive, '#' or control character)"},
                                     status_code=400)
+            if any("${" in f for f in folders):      # _ENV_REF_REFUSAL says why
+                if folders == disk_cfg.raw_get(key):
+                    continue                         # what the file already says: nothing to write
+                return JSONResponse({"ok": False, "error": f"{key}: {_ENV_REF_REFUSAL}"}, status_code=400)
             changes[key] = folders
             restarts.add(spec["restart"])
             continue
@@ -4186,6 +4406,11 @@ def settings_update(body: SettingsIn) -> dict:
                 sval = check_prefix(str(value), key)
             except ValueError as e:
                 return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        if "${" in sval:                     # _ENV_REF_REFUSAL says why
+            if sval == disk_cfg.raw_get(key):
+                continue                     # what the file already says: nothing to write, and
+                                             # the checks below would test the unexpanded text
+            return JSONResponse({"ok": False, "error": f"{key}: {_ENV_REF_REFUSAL}"}, status_code=400)
         if not sval and not spec.get("allow_empty"):
             return JSONResponse({"ok": False, "error": f"{key}: empty value"},
                                 status_code=400)
@@ -4206,6 +4431,8 @@ def settings_update(body: SettingsIn) -> dict:
                     {"ok": False, "error": f"{key}: '..' is not allowed"},
                     status_code=400)
             sval = norm
+        if spec["kind"] == "dir" and (refused := _remote_path_refusal(sval)):
+            return JSONResponse({"ok": False, "error": f"{key}: {refused}"}, status_code=400)
         if spec["kind"] == "dir" and not Path(sval).is_dir():
             return JSONResponse(
                 {"ok": False,
@@ -4401,26 +4628,49 @@ _EXTRA_KEY_ENVS = {
 }
 
 
+# What a key variable named in config.yaml (or by a caller) must look like: a credential
+# name, never one of the variables that steer an interpreter, a package manager, TLS or a
+# proxy. config.yaml is itself writable through POST /api/providers/add, so a name it
+# declares is not trusted on that alone: without this, a provider added with
+# api_key_env: PYTHONPATH (or LD_PRELOAD, HTTPS_PROXY, RAG_API_TOKEN ...) would let the .env
+# writer set that variable for every job the worker spawns.
+_KEY_ENV_SHAPE = re.compile(r"[A-Z][A-Z0-9_]{0,58}_(API_KEY|KEY|TOKEN|SECRET|PAT)")
+_UNSAFE_ENV_PREFIX = re.compile(
+    r"(PYTHON|LD_|DYLD_|PIP_|UV_|CONDA|VIRTUAL_ENV|SSL_|REQUESTS_|CURL_|GIT_|SSH_|NODE_|NPM_|"
+    r"PLAYWRIGHT|RAG_|NOETRIX|HF_|HUGGING|TRANSFORMERS|TORCH|AWS_|AZURE_|GOOGLE_APPLICATION|"
+    r"GCLOUD|KUBE|DOCKER)")
+
+
+def _key_env_ok(name: str) -> bool:
+    """True for a name that can hold a provider credential and nothing else (see above)."""
+    return bool(_KEY_ENV_SHAPE.fullmatch(name)) and not _UNSAFE_ENV_PREFIX.match(name)
+
+
+def _builtin_key_envs() -> set[str]:
+    """The key names the code itself declares: trusted as they are."""
+    from src.llm.provider_catalog import CATALOG
+    names = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}   # the reserved lanes
+    names |= set(_EXTRA_KEY_ENVS)
+    # The built-in catalog's names too, so a key can be saved before its provider is added.
+    names |= {e["api_key_env"] for e in CATALOG if e.get("api_key_env")}
+    return names
+
+
 def _known_key_envs(disk_cfg) -> set[str]:
     """Env-var names this config actually reads a key from.
 
     The writer accepts ONLY these. A console endpoint that writes arbitrary
     NAME=VALUE pairs into .env is a way to set PATH or PYTHONPATH for every
     job the worker spawns; restricting it to names the provider registry
-    already declares keeps it to what it is for.
+    already declares keeps it to what it is for. A name only config.yaml declares
+    must also pass _key_env_ok: the config is writable through this API.
     """
-    from src.llm.provider_catalog import CATALOG
-    names = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}   # the reserved lanes
-    names |= set(_EXTRA_KEY_ENVS)
-    # The built-in catalog's names too, so a key can be saved before its provider is added.
-    names |= {e["api_key_env"] for e in CATALOG if e.get("api_key_env")}
-    for spec in (disk_cfg.get("providers", {}) or {}).values():
-        env = (spec or {}).get("api_key_env")
-        if env:
-            names.add(str(env))
-    for dotted in ("pdf.vlm_ocr.api_key_env",):
-        env = disk_cfg.get(dotted)
-        if env:
+    names = _builtin_key_envs()
+    declared = [(spec or {}).get("api_key_env")
+                for spec in (disk_cfg.get("providers", {}) or {}).values()]
+    declared += [disk_cfg.get(dotted) for dotted in ("pdf.vlm_ocr.api_key_env",)]
+    for env in declared:
+        if env and _key_env_ok(str(env)):
             names.add(str(env))
     return names
 
@@ -4449,8 +4699,49 @@ def _write_env_var(path: Path, name: str, value: str) -> str:
             kept.append("")
         kept.append(f"{name}={value}")
         kept.append("")
-    path.write_text("\n".join(kept), encoding="utf-8")
+    # Whole or not at all (a half-written .env loses every key), and owner-only on POSIX.
+    atomic_write_text(path, "\n".join(kept), mode=0o600)
     return "set" if value else "cleared"
+
+
+def _store_key(disk_cfg, name: str, value: str, *, custom: bool = False) -> str:
+    """Check `value` for the key variable `name`, then write it into .env and this process: the
+    one writer of provider keys (POST /api/providers/key, and POST /api/providers/add when the key
+    is typed again to move a provider). `custom`: `name` is a new custom endpoint's variable,
+    already checked by _provider_spec (no provider declares it yet). Returns "set" | "cleared";
+    ValueError for a refusal, OSError when .env cannot be written."""
+    if not custom and name not in _known_key_envs(disk_cfg):
+        raise ValueError(f"{name!r} is not an api_key_env named by this config's providers")
+    # Any control character, not only CR and LF: none is part of a key (a tab or a DEL is a paste
+    # gone wrong), and a NUL is worse than wrong. It went into .env, and only after that did
+    # os.environ[name] = value raise ("embedded null character"), so the route answered a tidy 400
+    # with the NUL on disk and every process started later died in load_dotenv. Checked before
+    # anything is written; the answer names the character, never the key around it.
+    bad = next((c for c in value if ord(c) < 32 or ord(c) == 0x7f), None)
+    if bad is not None:
+        raise ValueError(f"{name}: the key contains a control character (U+{ord(bad):04X}), which "
+                         f"no key holds; type it again")
+    # python-dotenv expands ${NAME} inside .env values, so GROQ_API_KEY=${OPENAI_API_KEY} holds the
+    # OpenAI key from the next load on: a key "typed again" must not be a way to name another one.
+    if "${" in value:
+        raise ValueError(f"{name}: a key containing '${{' is refused: .env expands ${{NAME}}, so it "
+                         f"would hold another variable's value, not this key")
+    expected_prefix = None
+    for spec in (disk_cfg.get("providers", {}) or {}).values():
+        spec = spec or {}
+        if spec.get("api_key_env") == name and spec.get("api_key_prefix"):
+            expected_prefix = str(spec["api_key_prefix"])
+            break
+    if value and expected_prefix and not value.startswith(expected_prefix):
+        raise ValueError(f"{name} has the wrong key type; this provider expects "
+                         f"a key beginning with {expected_prefix!r}")
+    action = _write_env_var(_env_file(), name, value)
+    if value:
+        os.environ[name] = value
+    else:
+        os.environ.pop(name, None)
+    log.info("provider key %s %s (value not logged)", name, action)
+    return action
 
 
 @app.post("/api/providers/key")
@@ -4463,38 +4754,14 @@ def provider_key(body: ProviderKeyIn) -> dict:
     separate process and still needs one.
     """
     from src.utils.config_loader import load_config as _load
-    disk_cfg = _load()
     name = body.env.strip()
-    if name not in _known_key_envs(disk_cfg):
-        return JSONResponse(
-            {"ok": False, "error": f"{name!r} is not an api_key_env named by "
-                                   f"this config's providers"}, status_code=400)
-    value = body.value.strip()
-    if any(c in value for c in "\r\n"):
-        return JSONResponse({"ok": False, "error": "key contains a newline"},
-                            status_code=400)
-    expected_prefix = None
-    for spec in (disk_cfg.get("providers", {}) or {}).values():
-        spec = spec or {}
-        if spec.get("api_key_env") == name and spec.get("api_key_prefix"):
-            expected_prefix = str(spec["api_key_prefix"])
-            break
-    if value and expected_prefix and not value.startswith(expected_prefix):
-        return JSONResponse(
-            {"ok": False,
-             "error": f"{name} has the wrong key type; this provider expects "
-                      f"a key beginning with {expected_prefix!r}"},
-            status_code=400)
     try:
-        action = _write_env_var(_env_file(), name, value)
+        action = _store_key(_load(), name, body.value.strip())
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     except OSError as e:
         return JSONResponse({"ok": False, "error": f"cannot write .env: {e}"},
                             status_code=500)
-    if value:
-        os.environ[name] = value
-    else:
-        os.environ.pop(name, None)
-    log.info("provider key %s %s (value not logged)", name, action)
     return {"ok": True, "env": name, "action": action,
             "note": f"{name} {action} in .env. Restart :8051 for the query API "
                     f"to pick it up (this console already has it)."}
@@ -4607,7 +4874,7 @@ def _write_checked(path: Path, lines: list[str], check) -> None:
     data = yaml.safe_load(text)
     if not check(data):
         raise ValueError("the edit did not read back as intended; config.yaml was not changed")
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text)
 
 
 def _add_provider_block(path: Path, provider_id: str, block: dict) -> None:
@@ -4708,24 +4975,54 @@ class ProviderModelsIn(BaseModel):
     api_key_env: str | None = None    # a custom endpoint's key variable
 
 
+def _same_url(a: str | None, b: str | None) -> bool:
+    return (a or "").strip().rstrip("/").lower() == (b or "").strip().rstrip("/").lower()
+
+
 def _provider_spec(cfg, body) -> dict:
     """What a provider call should use: config.yaml's entry, else the catalog's, else the
-    custom endpoint the body describes; the body's base_url overrides either."""
+    custom endpoint the body describes; the body's base_url overrides either.
+
+    The result's "send_key" says whether the stored key may go with the call. A key is
+    only ever sent to the base_url it is stored for (config.yaml's, else the catalog's):
+    a caller-supplied URL is a way to hand OPENAI_API_KEY to any server, and this route
+    is reachable by agents. A custom endpoint's key variable must be a credential name
+    that no known provider uses, for the same reason."""
     from src.llm.provider_catalog import entry
-    spec = dict(((cfg.get("providers", {}) or {}).get(body.id)) or entry(body.id) or {})
-    if not spec:
+    stored = dict(((cfg.get("providers", {}) or {}).get(body.id)) or entry(body.id) or {})
+    spec = dict(stored)
+    custom = not spec
+    if custom:
         if not (body.base_url and body.kind):
             raise ValueError(f"{body.id!r} is neither configured nor in the catalog: give its "
                              f"base_url and kind")
         spec = {"kind": body.kind}
         if body.api_key_env:
-            spec["api_key_env"] = body.api_key_env
+            env = body.api_key_env.strip()
+            if not _key_env_ok(env):
+                raise ValueError(f"api_key_env {env!r} must be a credential name such as "
+                                 f"MYHOST_API_KEY (not an interpreter, proxy or TLS variable)")
+            if env in _builtin_key_envs() or env in _known_key_envs(cfg):
+                raise ValueError(f"api_key_env {env!r} already holds another provider's key: "
+                                 f"a custom endpoint needs its own variable")
+            # One set in this environment for something else (GH_TOKEN, another tool's key) is a
+            # stored credential all the same: it would go to this caller's URL on Test, and on
+            # every call after Add. A key typed into the request (Add's api_key) is no way round
+            # that: _store_key would overwrite the variable in .env and in this process, which
+            # every job inherits, so the other tool would get this endpoint's key.
+            if os.environ.get(env):
+                raise ValueError(f"api_key_env {env!r} already holds a value in this environment "
+                                 f"(another tool's credential, perhaps), which would go to "
+                                 f"{body.base_url!r}: a custom endpoint needs a variable of its own, "
+                                 f"so name a new one such as MYHOST_API_KEY")
+            spec["api_key_env"] = env
     if body.base_url:
         if not re.match(r"https?://", body.base_url):
             raise ValueError("base_url must start with http:// or https://")
         spec["base_url"] = body.base_url.strip()
     if spec.get("api_key_env") and not _ENV_NAME.fullmatch(str(spec["api_key_env"])):
         raise ValueError(f"api_key_env {spec['api_key_env']!r} must look like NAME_API_KEY")
+    spec["send_key"] = custom or _same_url(spec.get("base_url"), stored.get("base_url"))
     return spec
 
 
@@ -4749,6 +5046,15 @@ def providers_models(body: ProviderModelsIn) -> dict:
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     env = spec.get("api_key_env")
+    if env and not spec["send_key"]:
+        if not spec.get("api_key_optional"):
+            return JSONResponse(
+                {"ok": False, "error": f"{body.id}'s key ({env}) is only sent to its saved base_url, "
+                                       f"not to {spec.get('base_url')!r}. To move the provider there, "
+                                       f"Add it with this base_url and its key typed again (api_key), "
+                                       f"then list its models"},
+                status_code=400)
+        env = None                       # keyless is allowed here: ask without the key
     key = os.environ.get(env, "") if env else ""
     if env and not key and not spec.get("api_key_optional"):
         return JSONResponse({"ok": False, "error": f"set {env} first (the key box on this card)"},
@@ -4764,6 +5070,9 @@ def providers_models(body: ProviderModelsIn) -> dict:
 class ProviderAddIn(ProviderModelsIn):
     model: str
     label: str | None = None          # a custom endpoint's display name
+    # The provider's key, typed again: what moves a provider whose key is set to another
+    # base_url. Written to .env as POST /api/providers/key writes it.
+    api_key: str | None = None
 
 
 @app.post("/api/providers/add")
@@ -4778,25 +5087,75 @@ def providers_add(body: ProviderAddIn) -> dict:
     model = body.model.strip()
     if not model or any(c in model for c in "\r\n"):
         return JSONResponse({"ok": False, "error": "pick a model"}, status_code=400)
+    for field, value in (("model", body.model), ("base_url", body.base_url), ("label", body.label)):
+        if value and "${" in value and value.strip() != cfg.raw_get(f"providers.{body.id}.{field}"):
+            return JSONResponse({"ok": False, "error": f"{field}: {_ENV_REF_REFUSAL}"}, status_code=400)
+    providers = cfg.get("providers", {}) or {}
+    # (variable, its .env value, its os.environ value) from before a typed key replaced them: put
+    # back when the config write then fails, or the provider keeps its OLD base_url with the NEW key
+    # in its variable, and the next call sends that key to the old host. Cleared once a config write
+    # has landed: base_url may have moved by then, and the old key must not follow it there.
+    put_back = None
     try:
-        if body.id in (cfg.get("providers", {}) or {}):
+        # A stored key is only ever sent to the base_url it is stored for (_provider_spec), and
+        # this route is what WRITES base_url: the next Test, and :8051 after its restart, read
+        # the moved entry with the key attached. So a provider whose key variable HOLDS a value
+        # moves only when the same request carries the key, typed again, and that key is written
+        # FIRST: a failed .env write leaves the URL where it was, never moved with the old key.
+        # A keyless provider, or one whose variable holds nothing yet, has no credential to
+        # follow it. A custom endpoint's variable gets the same rule inside _provider_spec.
+        known = (providers.get(body.id) or {}) if body.id in providers else entry(body.id)
+        spec = _provider_spec(cfg, body) if known is None else None
+        env = (known if known is not None else spec).get("api_key_env")
+        if (known is not None and body.base_url and env and os.environ.get(env) and not body.api_key
+                and not _same_url(body.base_url, known.get("base_url"))
+                and body.base_url.strip() != cfg.raw_get(f"providers.{body.id}.base_url")):
+            raise ValueError(f"{body.id}'s key ({env}) is set, and it would follow this entry to "
+                             f"{body.base_url.strip()!r}: a stored key only goes to the base_url it "
+                             f"was saved for. To move the provider, send its key again in the same "
+                             f"request (api_key)")
+        if body.api_key:
+            if not env:
+                raise ValueError(f"{body.id} names no api_key_env, so there is no key to store")
+            from dotenv import dotenv_values
+            try:
+                held = (dotenv_values(_env_file(), interpolate=False).get(env), os.environ.get(env))
+                _store_key(cfg, env, body.api_key.strip(), custom=spec is not None)
+            except OSError as e:         # .env not written, so nothing moved either
+                return JSONResponse({"ok": False, "error": f"cannot write .env: {e}"}, status_code=500)
+            put_back = (env, *held)
+        if body.id in providers:
             changes = {f"providers.{body.id}.model": model}
             if body.base_url:
                 if not re.match(r"https?://", body.base_url):
                     raise ValueError("base_url must start with http:// or https://")
                 changes[f"providers.{body.id}.base_url"] = body.base_url.strip()
             written = _persist_section_keys(path, changes)
+            put_back = None              # base_url is on disk: the typed key goes with it now
             e = entry(body.id)
             if e:
                 extra = {k: v for k, v in provider_block(body.id, model).items()
                          if k in ("max_tokens_param", "reasoning_efforts", "thinking_headroom")}
-                written += [f"providers.{body.id}.{k}" for k in _add_provider_keys(path, body.id, extra)]
+                try:
+                    written += [f"providers.{body.id}.{k}" for k in _add_provider_keys(path, body.id, extra)]
+                except (ValueError, OSError) as fields_error:
+                    # The first write has landed: model, and base_url when the provider moved, with a
+                    # typed key stored before it, which stays, as it goes with the new base_url. The
+                    # answer below said "config.yaml was not changed" or "cannot write config.yaml",
+                    # so a move that had happened read as one that had not. Say what is on disk; only
+                    # the catalog fields the entry lacks are missing.
+                    moved = f", so {body.id} now points at {body.base_url.strip()}" if body.base_url else ""
+                    key = f"; the typed key is stored in {env} and stays" if body.api_key else ""
+                    return JSONResponse({"ok": False, "written": written, "error": (
+                        f"saved in part: {', '.join(written)} written to config.yaml and kept{moved}{key}. "
+                        f"Only the second edit, adding the catalog fields the entry lacks, failed "
+                        f"({fields_error}). Restart :8051 to use the change.")},
+                        status_code=400 if isinstance(fields_error, ValueError) else 500)
             action = "updated"
         else:
             if entry(body.id):
                 block = provider_block(body.id, model, body.base_url)
             else:
-                spec = _provider_spec(cfg, body)
                 block = {"label": (body.label or body.id).strip(), "kind": spec["kind"],
                          "base_url": spec["base_url"], "model": model}
                 if spec.get("api_key_env"):
@@ -4804,8 +5163,36 @@ def providers_add(body: ProviderAddIn) -> dict:
             _add_provider_block(path, body.id, block)
             written = [f"providers.{body.id}"]
             action = "added"
-    except ValueError as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except Exception as e:
+        kept = ""
+        if put_back:
+            name, env_value, os_value = put_back
+            if os_value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = os_value
+            try:
+                _write_env_var(_env_file(), name, env_value or "")     # "" removes it: it was not there
+            except OSError as put_error:
+                # A full disk fails both writes. os.environ holds the old value again (above), but
+                # .env keeps the typed key though config.yaml did not change, and the next start
+                # loads it: a provider that was moving then sends that key to its old host. Only a
+                # hand edit fixes that now, so the answer names the variable and says so, where the
+                # put-back's OSError escaped as a bare 500 that said nothing of it.
+                fix = (f"put {name}'s previous key back in .env" if env_value
+                       else f"remove {name} from .env")
+                return JSONResponse({"ok": False, "error": (
+                    f"config.yaml was not written ({e}), and the typed key could not be taken back out "
+                    f"of .env ({put_error}): {name} there still holds the key you typed. Before the "
+                    f"next restart, {fix} by hand (this console's environment is already as it "
+                    f"was).")}, status_code=500)
+            kept = f"; the typed key was not kept: {name} holds what it held before"
+        if isinstance(e, ValueError):
+            return JSONResponse({"ok": False, "error": f"{e}{kept}"}, status_code=400)
+        if isinstance(e, OSError):
+            return JSONResponse({"ok": False, "error": f"config.yaml was not written ({e}){kept}" if put_back
+                                 else f"cannot write config.yaml: {e}"}, status_code=500)
+        raise
     log.info("provider %s %s (model %s)", body.id, action, model)
     return {"ok": True, "id": body.id, "action": action, "written": written, "restart": ":8051",
             "note": f"{body.id} {action} in config.yaml. Restart :8051 to use it."}
@@ -4823,6 +5210,8 @@ def providers_pin(body: ProviderPinIn) -> dict:
     model = body.model.strip()
     if not model or any(c in model for c in "\r\n"):
         return JSONResponse({"ok": False, "error": "no model"}, status_code=400)
+    if "${" in model:                    # a model id never needs one: _ENV_REF_REFUSAL
+        return JSONResponse({"ok": False, "error": f"model: {_ENV_REF_REFUSAL}"}, status_code=400)
     try:
         added = _pin_provider_model(ROOT / "config.yaml", body.id, model)
     except ValueError as e:
@@ -5715,11 +6104,12 @@ def ocrstudio_page_save(body: StudioPageIn) -> dict:
     angle is measured now and stored as a number, so the page renders the same
     way every time after."""
     from src.ocr_studio import render
-    from src.ocr_studio.pages import assemble_page
+    from src.ocr_studio.pages import assemble_page, check_figures, figures_root
     try:
         p, rel = _studio_doc(body.path)
         _studio_check_page(_studio_store(), rel, body.page)
         data = dict(body.data)
+        check_figures(data, figures_root(CFG))   # a figure path is the client's: export zips it
         ops = render.validate_ops(data.get("ops"))
         if any(o["op"] == "deskew" and o.get("angle") is None for o in ops):
             img, _ = render.render(p, body.page, _studio_opt("preview_dpi", 110))
@@ -6078,7 +6468,7 @@ def ocrstudio_export(body: StudioExportIn):
     import io
     import zipfile
     from src.ocr_studio.ingest import PAGE_SETS
-    from src.ocr_studio.pages import assemble_page
+    from src.ocr_studio.pages import assemble_page, check_figures, figures_root
     if body.pages not in PAGE_SETS:
         return _refuse(ValueError(f"pages must be one of {PAGE_SETS}"))
     if not body.paths:
@@ -6105,6 +6495,8 @@ def ocrstudio_export(body: StudioExportIn):
             for n, pg in store.pages(rel).items():
                 if (working and n not in working) or (body.pages == "done" and pg.get("status") != "done"):
                     continue
+                # again here: a page stored before figures were checked on save
+                check_figures(pg, figures_root(CFG))
                 for r in pg.get("regions") or []:
                     if r.get("type") == "figure" and r.get("figure") and not Path(r["figure"]).is_file():
                         raise ValueError(f"{rel} page {n}: the figure crop of region {r['id']} is "
@@ -6192,6 +6584,8 @@ def browse(path: str = "") -> dict:
     if not path:
         return {"path": "", "parent": None, "sep": os.sep,
                 "dirs": _browse_roots()}
+    if refused := _remote_path_refusal(path):          # read tier, a GET: no Origin check
+        return JSONResponse({"error": refused}, status_code=400)
     p = Path(path)
     if not p.is_dir():
         return JSONResponse({"error": f"not a folder: {path}"}, status_code=404)
@@ -6248,7 +6642,11 @@ VAULT_KEYS = ["parser.vault_path", "paths.chunks_file", "paths.chroma_dir",
               "ocr_studio.upload_dir", "knowledge_map.staging_dir",
               # Labelled questions about ONE corpus: left global, every vault's
               # Eval tab showed (and reviewed) another vault's questions.
-              "eval.sets_dir"]
+              "eval.sets_dir",
+              # The monitored folders, vault-relative: left global, every scheduled scan
+              # after a switch failed with "not a folder". (Every other versioning.* key
+              # is a policy, and the versions themselves live in the vault's data dir.)
+              "versioning.scopes"]
 
 # What a key holds in a FRESH vault, and in a vault registered before the key
 # joined VAULT_KEYS (backfill), relative to that vault's own data dir. Keys
@@ -6274,6 +6672,7 @@ _VAULT_FRESH_VALUES = {
     "webui.inbox_dir": "Inbox",
     "ocr_studio.upload_dir": "OCR Studio",
     "graph.embedding_provider": "null",
+    "versioning.scopes": [],
 }
 
 # Registry lives at a vault-INDEPENDENT path (DATA_DIR follows the per-vault
@@ -6299,12 +6698,17 @@ def _save_vaults(vaults: list[dict]) -> None:
         {"vaults": vaults}, indent=2, ensure_ascii=False).encode("utf-8"))
 
 
-def _fresh_settings_snapshot() -> dict[str, str]:
+def _fresh_settings_snapshot() -> dict[str, Any]:
     from src.utils.config_loader import load_config as _load
     disk = _load()
     # None stays "null" (written back unquoted): as "" it would come back as an
-    # empty STRING, and graph.embedding_provider: "" is not "unset".
-    return {k: "null" if (v := disk.get(k)) is None else str(v) for k in VAULT_KEYS}
+    # empty STRING, and graph.embedding_provider: "" is not "unset". A list
+    # (versioning.scopes) stays a list: its str() would be written back as one string. An ABSENT
+    # versioning.scopes (no versioning: block before 0.35.2) is [], the whole vault, never null:
+    # versioning refuses a null once the config has the block (see vaults_switch).
+    return {k: "null" if (v := disk.get(k, [] if k == "versioning.scopes" else None)) is None
+            else v if isinstance(v, list) else str(v)
+            for k in VAULT_KEYS}
 
 
 def _merge_into(src: Path, dest: Path) -> None:
@@ -6433,6 +6837,13 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
     the current one (empty corpus is a valid state; ingest fills it).
     Nothing hot-applies: restart :8051 + :8052 after switching.
     """
+    # The path becomes parser.vault_path, which load_config expands like every string: a folder
+    # named ${OPENAI_API_KEY} (an inbox dest_dir can make one) would put the key into GET
+    # /api/vaults and /api/settings (_ENV_REF_REFUSAL).
+    refused = _remote_path_refusal(body.path) or (
+        f"{body.path!r}: {_ENV_REF_REFUSAL}" if "${" in body.path else None)
+    if refused:
+        return JSONResponse({"ok": False, "error": refused}, status_code=400)
     target = Path(body.path)
     if not target.is_dir():
         return JSONResponse({"ok": False,
@@ -6516,8 +6927,15 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
         if body.label:
             tgt["label"] = body.label
         tgt["last_used"] = time.strftime("%Y-%m-%d %H:%M")
+        # versioning.scopes absent from config.yaml (one from before 0.35.2 has no versioning:
+        # block) means [], the whole vault: it is not written, where a missing key fails the switch.
+        # The registry keeps the vault's own value, for when the config gains the block. Every other
+        # key stays strict: a missing one would leave the previous vault's value in place.
+        cfg_path, changes = ROOT / "config.yaml", tgt["settings"]
+        if "scopes" not in ((yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("versioning") or {}):
+            changes = {k: v for k, v in changes.items() if k != "versioning.scopes"}
         try:
-            written = _persist_section_keys(ROOT / "config.yaml", tgt["settings"])
+            written = _persist_section_keys(cfg_path, changes)
         except ValueError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
         _save_vaults(vaults)
@@ -7416,7 +7834,9 @@ def api_schema() -> dict:
             "POST /api/upload": {
                 "permission": "mutating",
                 "purpose": "save PDF(s) INTO the vault inbox (multipart 'files'). "
-                           "Does not index — follow with /api/ingest_inbox."},
+                           "Does not index — follow with /api/ingest_inbox. A file over "
+                           "webui.upload_max_mb is refused (413; the files before it stay, "
+                           "listed in `saved`)."},
             "POST /api/ingest_inbox": {
                 "permission": "mutating",
                 "purpose": "the sanctioned inbox lane: dup-check -> ingest -> "
@@ -7564,9 +7984,13 @@ def api_schema() -> dict:
                            "configured or not, key set or not (last four characters "
                            "only), its effort levels and docs link."},
             "POST /api/providers/models": {
-                "permission": "read",
+                # mutating, not read: it sends a stored credential over the network, and an
+                # agent must not do that unprompted. The key only ever goes to the base_url it
+                # is saved for; an override that differs is a 400 unless the call is keyless.
+                "permission": "mutating",
                 "purpose": "a provider's live model list (GET {base_url}/models with "
-                           "its key). Contacts the provider; writes nothing.",
+                           "its key). Contacts the provider; writes nothing. The key is "
+                           "sent only to the provider's saved base_url.",
                 "body": {"id": "catalog or configured provider id",
                          "base_url": "optional override", "kind": "custom only",
                          "api_key_env": "custom only"}},
@@ -7577,7 +8001,10 @@ def api_schema() -> dict:
                            "lacks). Needs a :8051 restart.",
                 "body": {"id": "provider id", "model": "a model id from the live list",
                          "base_url": "optional", "kind": "custom only",
-                         "api_key_env": "custom only", "label": "custom only"}},
+                         "api_key_env": "custom only", "label": "custom only",
+                         "api_key": "optional: the provider's key typed again, written to .env; "
+                                    "required (else 400) to move a provider whose key is set "
+                                    "to another base_url"}},
             "POST /api/providers/pin": {
                 "permission": "mutating",
                 "purpose": "add a model to providers.<id>.models, the list the Query "
@@ -7627,7 +8054,8 @@ def api_schema() -> dict:
                            "the environment an update lands in (python, venv, "
                            "container + note). No internet: latest comes from check"},
             "POST /api/fetch-engines/{name}/check": {
-                "permission": "read",
+                # runs uv/pip as a subprocess against PyPI: not a plain read
+                "permission": "mutating",
                 "purpose": "latest version on PyPI plus a DRY RUN of the upgrade "
                            "(uv or pip): `changes` lists every package it would move, "
                            "so an upgrade that drags numpy/torch is seen first. "

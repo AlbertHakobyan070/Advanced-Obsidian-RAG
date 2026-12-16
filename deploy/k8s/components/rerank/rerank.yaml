@@ -20,6 +20,7 @@ spec:
     spec:
       # llama-server reads LLAMA_ARG_* variables; keep injected service variables out.
       enableServiceLinks: false
+      automountServiceAccountToken: false   # no Kubernetes API calls (see base/rag.yaml)
       securityContext:
         seccompProfile:
           type: RuntimeDefault

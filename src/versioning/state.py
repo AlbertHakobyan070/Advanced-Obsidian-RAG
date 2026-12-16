@@ -5,7 +5,10 @@
   state.json.lock        O_EXCL, held while a writer reads, edits and writes state.json
   history/<sha1(key)[:16]>/<n>.jsonl, meta.json   a document's previous versions
 A record whose basis is None only carries a document's own keep_history (set_keep on a
-document with no record yet): every reader treats it as "no record".
+document with no record yet), or the history an interrupted update of an unknown document
+saved: every reader treats it as "no record". A record's pending_n names the history version
+an update saved in its step 1, until its step 7 writes the record without it: the re-run of an
+interrupted update reads it, and neither saves that version again nor loses it.
 """
 from __future__ import annotations
 
@@ -63,8 +66,16 @@ def require_enabled(cfg) -> dict:
 
 
 def norm_key(sf) -> str:
-    """One file however a loader spelled it: NFC, '\\' -> '/', no leading '/', casefolded."""
-    return unicodedata.normalize("NFC", str(sf)).replace("\\", "/").lstrip("/").casefold()
+    """One file however a loader spelled it: NFC, '\\' -> '/', no leading '/', lower-cased.
+
+    lower(), not casefold(): casefold also folds ß to ss and the Armenian ligature և to եւ, so
+    Straße.md and Strasse.md, distinct files on NTFS and on every case-sensitive disk, shared one
+    key, one record and one history. A name whose casefold() and lower() differ (ß, և, a final
+    ς, the ﬁ ligatures...) therefore has a new key: a record written under its old key is no
+    longer found (the scan skips it; it stays in state.json, and its history folder, named by
+    the old key, with it), and the document reads unknown until it is adopted or updated. Every
+    other name keeps the key it had, so its record, history folder and snapshot rows match."""
+    return unicodedata.normalize("NFC", str(sf)).replace("\\", "/").lstrip("/").lower()
 
 
 def iso(ns: int | None = None) -> str:
@@ -142,24 +153,33 @@ def keep_of(rec: dict | None, default: int) -> int:
     return default if k is None else k
 
 
-def write_meta(cfg, key: str, rec: dict) -> None:
+def write_meta(cfg, key: str, rec: dict) -> list[str]:
+    """Write the document's meta.json; with no version left, delete it and the folder. The folder
+    goes only when nothing else is in it: a file no version lists (a version an interrupted
+    update wrote before its entry was recorded, a temp file) stays, and its path is returned for
+    the caller to report. rmdir() on such a folder raised, and failed every later update and
+    keep of the document."""
     d = history_dir(cfg, key)
-    if not rec.get("history"):
-        if d.is_dir():
-            (d / "meta.json").unlink(missing_ok=True)
-            d.rmdir()                       # every version file is already gone: OSError if not
-        return
-    _atomic_write(d / "meta.json", json.dumps({"source_file": rec["source_file"], "versions": rec["history"]},
-                                              ensure_ascii=False, indent=1).encode("utf-8"))
+    if rec.get("history"):
+        _atomic_write(d / "meta.json", json.dumps({"source_file": rec["source_file"], "versions": rec["history"]},
+                                                  ensure_ascii=False, indent=1).encode("utf-8"))
+        return []
+    if not d.is_dir():
+        return []
+    (d / "meta.json").unlink(missing_ok=True)
+    left = sorted(str(p) for p in d.iterdir())
+    if not left:
+        d.rmdir()
+    return left
 
 
-def prune(cfg, key: str, rec: dict, keep: int) -> int:
-    """Keep the newest `keep` versions of rec["history"]; delete the others' files. Returns how many went."""
+def prune(cfg, key: str, rec: dict, keep: int) -> tuple[int, list[str]]:
+    """Keep the newest `keep` versions of rec["history"]; delete the others' files. Returns how
+    many went, and the files left in a folder that has no version (write_meta)."""
     hist = sorted(rec.get("history") or [], key=lambda h: h["n"])
     drop = hist[:-keep] if keep else hist
     d = history_dir(cfg, key)
     for h in drop:
         (d / f"{h['n']}.jsonl").unlink(missing_ok=True)
     rec["history"] = hist[len(drop):]
-    write_meta(cfg, key, rec)
-    return len(drop)
+    return len(drop), write_meta(cfg, key, rec)

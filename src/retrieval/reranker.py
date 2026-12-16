@@ -33,6 +33,7 @@ Usage:
 from __future__ import annotations
 
 import re
+import threading
 import time
 
 from src.retrieval.laya_reranker import LayaScorer
@@ -221,6 +222,9 @@ class Reranker:
         self.http_model = http_model or model_name
         self.http_timeout = int(http_timeout)
         self._model = None
+        # :8051 runs requests on a thread pool: two first requests must not each load
+        # the cross-encoder (minutes and 2 GB for bge-reranker-v2-m3 on CPU).
+        self._model_lock = threading.Lock()
 
         # ---- rerank instruction ------------------------------------------
         # WHAT IT IS FOR. A cross-encoder answers "how relevant is this passage
@@ -283,7 +287,7 @@ class Reranker:
             model_name=cfg.get(
                 "retrieval.cross_encoder_model", "cross-encoder/ms-marco-MiniLM-L-6-v2"
             ),
-            top_k=cfg.get("retrieval.rerank_top_k", 5),
+            top_k=cfg.get("retrieval.rerank_top_k", 7),
             mode=mode,
             max_length=cfg.get("retrieval.cross_encoder_max_length", 512),
             device=cfg.get("retrieval.cross_encoder_device", "auto"),
@@ -455,25 +459,29 @@ class Reranker:
 
     def _get_model(self):
         if self._model is None:
-            self._check_backend()
-            log.info("Loading cross-encoder: %s (backend=%s, max_length=%d, device=%s)",
-                     self.model_name, self.backend, self.max_length,
-                     self.device or "auto")
-            t0 = time.time()
-            if self.backend == "onnx":
-                from src.retrieval.onnx_reranker import OnnxCrossEncoder
-                self._model = OnnxCrossEncoder(self.model_name, self.onnx_file,
-                                               self.max_length)
-            elif self.backend == "torch":
-                from sentence_transformers import CrossEncoder
-                kwargs: dict = {"max_length": self.max_length}
-                if self.device:
-                    kwargs["device"] = self.device
-                self._model = CrossEncoder(self.model_name, **kwargs)
-            # Big rerankers (bge-reranker-v2-m3 is 568M params / 2.2 GB) take
-            # minutes to load on CPU the first time. Say so, or the first query
-            # after a restart looks like a hang.
-            log.info("cross-encoder ready in %.1fs", time.time() - t0)
+            with self._model_lock:
+                # Checked again under the lock: a request that waited here while
+                # another loaded the model must take that one, not load it again.
+                if self._model is None:
+                    self._check_backend()
+                    log.info("Loading cross-encoder: %s (backend=%s, max_length=%d, device=%s)",
+                             self.model_name, self.backend, self.max_length,
+                             self.device or "auto")
+                    t0 = time.time()
+                    if self.backend == "onnx":
+                        from src.retrieval.onnx_reranker import OnnxCrossEncoder
+                        self._model = OnnxCrossEncoder(self.model_name, self.onnx_file,
+                                                       self.max_length)
+                    elif self.backend == "torch":
+                        from sentence_transformers import CrossEncoder
+                        kwargs: dict = {"max_length": self.max_length}
+                        if self.device:
+                            kwargs["device"] = self.device
+                        self._model = CrossEncoder(self.model_name, **kwargs)
+                    # Big rerankers (bge-reranker-v2-m3 is 568M params / 2.2 GB) take
+                    # minutes to load on CPU the first time. Say so, or the first query
+                    # after a restart looks like a hang.
+                    log.info("cross-encoder ready in %.1fs", time.time() - t0)
         return self._model
 
     def rerank(
@@ -487,7 +495,12 @@ class Reranker:
         overrides the configured ranking criterion; pass "" to switch it off
         for one call while the config keeps it on.
         """
-        k = top_k or self.top_k
+        # `top_k or self.top_k` read an explicit 0 as unset and returned the default
+        # k instead; HTTP refuses it (ge=1), a CLI, MCP or Python caller did not.
+        k = self.top_k if top_k is None else top_k
+        if k < 1:
+            raise ValueError(f"rerank top_k must be >= 1, got {k}: it is how many "
+                             "reranked candidates are kept")
         m = (mode or self.mode).lower()
         if m not in RERANK_MODES:
             raise ValueError(f"rerank mode must be one of {RERANK_MODES}, "

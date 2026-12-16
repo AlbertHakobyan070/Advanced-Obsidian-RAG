@@ -51,6 +51,10 @@ Configuration, all environment variables:
     EMBED_DEVICE           cuda    cuda | cuda:N | cpu. Pick the physical card
                                    with CUDA_VISIBLE_DEVICES (index 0 inside).
     EMBED_HOST / EMBED_PORT  127.0.0.1 / 8104
+    EMBED_MAX_INPUTS       1024    texts in one /v1/embeddings request; more is a 400
+    EMBED_MAX_BODY_BYTES   67108864 (64 MiB) request body cap, both routes: a larger
+                                   Content-Length is a 413, a missing one a 411, one
+                                   that is not a positive integer a 400
 
 Standard library HTTP server on purpose: the verified venv already holds the
 whole dependency set, and one GPU serialises requests anyway.
@@ -68,8 +72,10 @@ CPU-only project venv:
                          best first, top_n long (default: every document)
 
     RERANK_MODEL     BAAI/bge-reranker-v2-m3
-    EMBED_MAX_SEQ_LENGTH, EMBED_BATCH_SIZE, EMBED_DEVICE, EMBED_HOST / EMBED_PORT
-                     as above (the config's rerank_http.base_url says :8101)
+    EMBED_MAX_SEQ_LENGTH, EMBED_BATCH_SIZE, EMBED_DEVICE, EMBED_HOST / EMBED_PORT,
+    EMBED_MAX_BODY_BYTES
+                     as above (the config's rerank_http.base_url says :8101); `documents`
+                     has no count cap of its own, only the body cap
 
   * The bare name is accepted because retrieval.rerank_http.model names the model
     that way (`bge-reranker-v2-m3`); any other id is a 400.
@@ -95,6 +101,17 @@ log = logging.getLogger("embed-sidecar")
 
 DEFAULT_MODEL = "google/embeddinggemma-2"
 DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
+# Request limits (EMBED_MAX_INPUTS, EMBED_MAX_BODY_BYTES). Every request waits on the one
+# model lock, and its body is read whole before that, so both are bounded. The project's
+# largest requests: an index batch is embedding.batch_size texts (100 shipped, editable in
+# the console), and the knowledge-map graph walk embeds every node of one chapter map in a
+# single call (node_cap 40, raised by gap-fill: low hundreds). 1024 clears both with room
+# to spare. The body cap is 1024 of the longest chunks any lane writes (canvas nodes run to
+# ~9.4k characters, ~10k with their Connections footer) at 6 bytes a character, a \uXXXX
+# escape apiece (the worst case, non-Latin text such as the Armenian vault): ~61 MB.
+# ponytail: the cap is per request; N requests at once can hold N bodies before the lock.
+DEFAULT_MAX_INPUTS = 1024
+DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
 
 
 class RequestError(Exception):
@@ -108,14 +125,18 @@ class EmbedService:
     or a fake in tests)."""
 
     def __init__(self, model, model_id: str, device: str, max_seq_length: int,
-                 truncate_dim: int | None, batch_size: int, versions: dict | None = None):
+                 truncate_dim: int | None, batch_size: int, versions: dict | None = None,
+                 max_inputs: int = DEFAULT_MAX_INPUTS):
         if max_seq_length < 1:
             raise ValueError(f"max_seq_length must be a positive integer, got {max_seq_length}")
+        if max_inputs < 1:
+            raise ValueError(f"max_inputs must be a positive integer, got {max_inputs}")
         self.model = model
         self.model_id = model_id
         self.device = device
         self.max_seq_length = max_seq_length
         self.batch_size = batch_size
+        self.max_inputs = max_inputs
         self.native_dim = int(model.get_embedding_dimension())
         if truncate_dim is not None and not 1 <= truncate_dim <= self.native_dim:
             raise ValueError(f"truncate_dim {truncate_dim} is outside 1..{self.native_dim}")
@@ -157,6 +178,9 @@ def embeddings_response(service: EmbedService, body: dict) -> dict:
         texts = [texts]
     if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
         raise RequestError("input must be a string or a non-empty list of strings")
+    if len(texts) > service.max_inputs:                  # one request would hold the lock that long
+        raise RequestError(f"input holds {len(texts)} texts; this server embeds at most "
+                           f"{service.max_inputs} per request (EMBED_MAX_INPUTS)")
     fmt = body.get("encoding_format", "float")
     if fmt not in ("float", "base64"):
         raise RequestError(f"encoding_format must be 'float' or 'base64', got {fmt!r}")
@@ -233,11 +257,17 @@ def rerank_response(service: RerankService, body: dict) -> dict:
             "results": [{"index": i, "relevance_score": scores[i]} for i in order]}
 
 
-def make_handler(service: EmbedService | RerankService):
+def make_handler(service: EmbedService | RerankService,
+                 max_body_bytes: int = DEFAULT_MAX_BODY_BYTES):
+    if max_body_bytes < 1:
+        raise ValueError(f"max_body_bytes must be a positive integer, got {max_body_bytes}")
     route, respond = (("/v1/rerank", rerank_response) if isinstance(service, RerankService)
                       else ("/v1/embeddings", embeddings_response))
 
     class Handler(BaseHTTPRequestHandler):
+        def _refuse(self, status: int, message: str) -> None:
+            self._send(status, {"error": {"message": message, "type": "invalid_request_error"}})
+
         def _send(self, status: int, payload: dict) -> None:
             raw = json.dumps(payload).encode("utf-8")
             self.send_response(status)
@@ -256,8 +286,26 @@ def make_handler(service: EmbedService | RerankService):
             if self.path != route:
                 self._send(404, {"error": {"message": f"no route POST {self.path}"}})
                 return
+            # The body is read whole, so its length is checked before a byte is: a length
+            # nobody bounds is unbounded memory, and rfile.read(-1) on a negative one blocks
+            # until the peer hangs up. A refused body is never read; the connection closes.
+            length = self.headers.get("Content-Length")
+            if length is None:
+                self._refuse(411, "Content-Length is required")
+                return
             try:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                size = int(length)
+            except ValueError:
+                size = 0
+            if size < 1:
+                self._refuse(400, f"Content-Length must be a positive integer, got {length!r}")
+                return
+            if size > max_body_bytes:
+                self._refuse(413, f"the body is {size} bytes; this server takes at most "
+                                  f"{max_body_bytes} (EMBED_MAX_BODY_BYTES)")
+                return
+            try:
+                body = json.loads(self.rfile.read(size))
                 self._send(200, respond(service, body))
             except (RequestError, ValueError) as e:        # ValueError covers bad JSON
                 self._send(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
@@ -313,7 +361,8 @@ def load_service() -> EmbedService:
                         _env_int("EMBED_TRUNCATE_DIM", None), _env_int("EMBED_BATCH_SIZE", 16),
                         versions={"torch": torch.__version__,
                                   "sentence_transformers": sentence_transformers.__version__,
-                                  "transformers": transformers.__version__})
+                                  "transformers": transformers.__version__},
+                        max_inputs=_env_int("EMBED_MAX_INPUTS", DEFAULT_MAX_INPUTS))
 
 
 def load_rerank_service() -> RerankService:
@@ -346,8 +395,9 @@ def main() -> None:
         raise SystemExit(f"SIDECAR_TASK={task!r}: must be 'embed' or 'rerank'")
     service = load_rerank_service() if task == "rerank" else load_service()
     host, port = os.environ.get("EMBED_HOST", "127.0.0.1"), _env_int("EMBED_PORT", 8104)
+    handler = make_handler(service, _env_int("EMBED_MAX_BODY_BYTES", DEFAULT_MAX_BODY_BYTES))
     log.info("ready: %s", json.dumps(service.health()))
-    ThreadingHTTPServer((host, port), make_handler(service)).serve_forever()
+    ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
 if __name__ == "__main__":

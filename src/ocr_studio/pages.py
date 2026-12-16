@@ -51,6 +51,30 @@ def figures_root(cfg) -> Path:
             else cfg.project_root / "data" / "figures")
 
 
+def figure_inside(fig: str, root: Path) -> bool:
+    """True when `fig` is a file path under the figure folder `root`. A region's figure
+    comes back from the client on every page save, and export zips that file: without
+    this, a region naming ~/.ssh/id_rsa or .env would put that file into the download."""
+    # The TEXT is judged first: resolve() on Windows opens the path, and opening \\host\share
+    # connects to that host and offers this account's NTLM hash to whoever runs it. Same rule
+    # as manage_api._remote_path_refusal (UNC, \\?\, \\.\ and \??\): keep them in step.
+    if fig.replace("\\", "/").startswith(("//", "/??/")):
+        return False
+    try:
+        return Path(fig).resolve().is_relative_to(Path(root).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def check_figures(page: dict, root: Path) -> None:
+    """ValueError naming the first region whose figure lies outside `root`."""
+    for r in page.get("regions") or []:
+        f = r.get("figure") if isinstance(r, dict) else None
+        if f and not figure_inside(str(f), root):
+            raise ValueError(f"region {r.get('id')}: its figure {str(f)!r} is not a crop under "
+                             f"the figure folder ({root}); OCR the region again to make one")
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     """Temp file + replace, retried while Windows holds the target open."""
     path.parent.mkdir(parents=True, exist_ok=True)

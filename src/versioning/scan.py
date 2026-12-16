@@ -91,15 +91,33 @@ def _alias(key: str) -> str | None:
     return key.replace("/_ingested/", "/") if "/_ingested/" in key else None
 
 
+def _inside(vault: Path, p: Path) -> bool:
+    """Whether `p` lies in the vault, by lexically normalised absolute paths. Never resolve(): a
+    vault may hold a junction or symlink to another drive, and what is under it is the vault's.
+    The separator keeps <vault>2/x.md out, whose path string starts with the vault's."""
+    root = os.path.normcase(os.path.normpath(os.path.abspath(vault)))
+    q = os.path.normcase(os.path.normpath(os.path.abspath(p)))
+    return q == root or q.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def inside_vault(vault: Path, source_file) -> bool:
+    """Whether a source_file names a path in the vault: not a drive path (C:/x), and no .. that
+    climbs out of it."""
+    return _inside(vault, vault / _posix(source_file))
+
+
 def resolve_file(vault: Path, source_file) -> Path | None:
-    """The vault file a source_file names: itself, else its _ingested/ twin; None if neither."""
+    """The vault file a source_file names: itself, else its _ingested/ twin; None if neither. None
+    as well for a path outside the vault, whether or not a file is there, decided before the disk
+    is asked: POST /api/versions/plan is a read-tier route agents call unprompted, and its answers
+    for an existing and a missing file outside the vault probed the disk."""
     rel = _posix(source_file)
     p = vault / rel
-    if p.is_file():
+    if _inside(vault, p) and p.is_file():
         return p
     head, name = posixpath.split(rel)
     q = vault / head / "_ingested" / name
-    return q if q.is_file() else None
+    return q if _inside(vault, q) and q.is_file() else None
 
 
 def indexed_sources(cfg) -> dict[str, dict]:
@@ -194,8 +212,8 @@ def maps_outdated(cfg, vault: Path) -> list[dict]:
     from src.knowledge_map import staged
     out = []
     for m in staged.list_maps(cfg.path("knowledge_map.staging_dir")):
-        src = vault / _posix(m["source_file"] or "")
-        cur = staged.sha256_of(src) if m["source_file"] and src.is_file() else None
+        src = resolve_file(vault, m["source_file"]) if m["source_file"] else None   # an archived inbox PDF too
+        cur = staged.sha256_of(src) if src else None
         if cur != m["sha256"]:
             out.append({"path": m["path"], "label": m["label"], "source_file": m["source_file"],
                         "sha256": m["sha256"], "current_sha256": cur})
@@ -221,13 +239,28 @@ def scan(cfg, scope: str = "all", indexed_only: bool = False, label: str | None 
 
     exts = lane_exts(cfg)
     skip = set(TREE_SKIP) | set(cfg.get("parser.skip_dirs") or [])
+    indexed = {k: v for k, v in indexed_sources(cfg).items() if in_scope(k)}
+    # A record under a key its own source_file no longer has (a casefold() key, from before
+    # norm_key lower-cased) belongs to no current name: shown, it read as the file "recorded once,
+    # no longer indexed" beside the same file's own row, for good. It stays in state.json.
+    records = {k: r for k, r in load_state(cfg)["files"].items()
+               if recorded(r) and in_scope(k) and norm_key(r["source_file"]) == k}
+    known = indexed.keys() | records.keys()
+    # Files whose names have one key (NFC and NFD names on NTFS, case on a case-sensitive disk)
+    # are distinct to the disk but one document here. One overwrote the other in `disk`, so the
+    # scan showed one; now the row names them all (twins, never updatable) and describes the one
+    # spelled as indexed or recorded.
+    spelled = {k: _posix((indexed.get(k) or records[k])["source_file"]) for k in known}
     disk: dict[str, tuple] = {}
+    twins: dict[str, set] = {}
     for root in folders or [""]:
         for rel, size, mt in _walk(vault, root, set().union(*exts.values()), skip):
-            disk[norm_key(rel)] = (rel, size, mt)
-    indexed = {k: v for k, v in indexed_sources(cfg).items() if in_scope(k)}
-    records = {k: r for k, r in load_state(cfg)["files"].items() if recorded(r) and in_scope(k)}
-    known = indexed.keys() | records.keys()
+            k = norm_key(rel)
+            if k in disk and disk[k][0] != rel:
+                twins.setdefault(k, {disk[k][0]}).add(rel)
+                if rel != spelled.get(k):
+                    continue
+            disk[k] = (rel, size, mt)
 
     at = {k: v for k, v in disk.items() if k in known}            # known key -> where it is on disk
     new = {k: v for k, v in disk.items() if k not in known}
@@ -235,6 +268,8 @@ def scan(cfg, scope: str = "all", indexed_only: bool = False, label: str | None 
         a = _alias(dk)
         if a in known and a not in at:
             at[a] = new.pop(dk)
+            if dk in twins:
+                twins[a] = twins.pop(dk)
     for k in known - at.keys():         # not walked (another extension, a skipped folder): look directly
         p = resolve_file(vault, (indexed.get(k) or records[k])["source_file"])
         if p is not None:
@@ -282,6 +317,8 @@ def scan(cfg, scope: str = "all", indexed_only: bool = False, label: str | None 
             if hashed[rel] == rec.get("sha256"):
                 files[k].update(state="moved", moved_to=rel)
                 break
+    for k, paths in twins.items():
+        files[k]["twins"] = sorted(paths)
     if indexed_only:
         files = {k: e for k, e in files.items() if e["state"] != "new"}
 
@@ -367,8 +404,16 @@ def status(cfg) -> dict:
             "maps_outdated": got[1].get("maps_outdated", []) if got else []}
 
 
+def twins_why(paths) -> str:
+    """Why files whose names have one norm key are not updated (a scan row and a plan alike)."""
+    return (f"{' and '.join(paths)} are distinct files versioning cannot tell apart (its key ignores case "
+            f"and Unicode normalization): rename one of them, then update")
+
+
 def row_why_not(e: dict) -> str | None:
     """Why a snapshot row cannot be updated as it stands (plan's refusals, without a re-parse)."""
+    if e.get("twins"):
+        return twins_why(e["twins"])
     state = e["state"]
     if state == "unchanged":
         return "unchanged"
@@ -400,7 +445,8 @@ def changes(cfg, scan: str = "latest", state: str = "changed", path: str = "") -
     files = live_files(snap, recs)
     rows = []
     for k, e in files.items():
-        if (e["state"] == "unchanged") if state == "changed" else (e["state"] != state):
+        changed = e["state"] != "unchanged" or bool(e.get("twins"))    # twins show, to be renamed apart
+        if (not changed) if state == "changed" else (e["state"] != state):
             continue
         p = norm_key(e["path"])
         if pre and p != pre and not p.startswith(pre + "/"):

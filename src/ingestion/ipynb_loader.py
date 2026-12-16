@@ -67,6 +67,7 @@ from src.ingestion.obsidian_parser import (
 )
 # Reuse the script gate from pdf_loader so "skip Armenian" behaves identically.
 from src.ingestion.pdf_loader import detect_script, should_skip_script
+from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
 from src.utils.provenance import ProvenanceRule, provenance_rule, stamp_generated
@@ -576,9 +577,10 @@ class NotebookLoader:
     def ingest_vault(self, verbose: bool = True) -> Path:
         """Walk the vault and write every chunk to output_file.
 
-        The output is opened with "w", so that file is REPLACED. A scoped run
-        (include_path / include_files) left on the default output truncates
-        the canonical data/ipynb_chunks.jsonl down to that scope; the
+        That file is REPLACED, once the walk finishes (the chunks go to a temp
+        file beside it, so a run that dies midway leaves the old file whole).
+        A scoped run (include_path / include_files) left on the default output
+        truncates the canonical data/ipynb_chunks.jsonl down to that scope; the
         console's _build_argv refuses that, a direct CLI run does not. Give
         every scoped run its own output file."""
         files = self.discover_files()
@@ -588,7 +590,7 @@ class NotebookLoader:
         written = 0
         seen_ids: set[str] = set()
         dupes = 0
-        with open(self.output_file, "w", encoding="utf-8") as out_f:
+        with atomic_open(self.output_file, "w", encoding="utf-8") as out_f:
             for idx, f in enumerate(files, 1):
                 if verbose:
                     log.info("[%d/%d] %s", idx, len(files), f.relative_to(self.vault_path))

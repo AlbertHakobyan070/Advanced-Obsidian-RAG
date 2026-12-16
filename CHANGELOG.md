@@ -15,6 +15,128 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.36.0] - 2026-12-16
+
+A hardening release, from a full code review. The console renders untrusted text safely, stored
+keys and `.env` secrets stay where they belong, writes to the data that cannot be regenerated are
+crash-safe, and document versioning and the knowledge-map walk recover from the failures the review
+reproduced. Answer quality was measured again with Claude Haiku 5.5 and Sonnet 5.5 (below).
+
+### Security
+- The console sanitises every Markdown render (notes, imported pages, source chunks, answers).
+  Active elements, event handlers, `style`, `id`, `name`, `data-*`, a label's `for`, every class
+  but code's `language-*`, and `javascript:` / `vbscript:` links are removed, so rendered text can
+  neither run script nor work one of the console's own controls. An image loads only from `data:`
+  or `blob:`; any other image becomes a chip that loads nothing until it is clicked, so an answer
+  can no longer make the browser fetch an address while it streams. Task-list checkboxes stay, disabled. A Content-Security-Policy backs this up, and the
+  CDN files (marked and KaTeX) are pinned by their hashes, so a changed file no longer loads.
+- The console keeps the API token for the current tab only: a new tab asks again.
+- Sources reach the model as `<source>` elements, and the prompts say their text is data, never
+  instructions.
+- Settings can no longer read a secret back: `POST /api/settings` refuses a new `${VAR}`
+  reference (the services expand them from the environment), and `GET /api/settings` shows values
+  as written. Provider fields, picker models, vault paths and `.env` keys refuse one too.
+- A stored provider key is sent only to that provider's saved address. Moving a provider whose key
+  is set to another address takes the key typed again in the same request (the console's Add sends
+  what its key box holds), a custom endpoint's key variable must be credential-shaped and not
+  already hold a value, and `POST /api/providers/models` is `mutating` (it sends a credential over
+  the network). A typed key holding a control character is refused before `.env` is written (a NUL
+  there stopped every later start), and a failed move puts the stored key back.
+- Cross-origin reads are allowed only from the origins the request guard trusts (the console and
+  `security.allowed_origins`), no longer from any localhost port.
+- Network and device paths (`\\server\share`, `\\?\`, `\\.\`) are refused by the folder browser,
+  folder settings and the vault switch before anything touches them. A knowledge-map job refuses a
+  `pdf` that reads as an option, a custom ingest refuses an output outside the data folder or onto
+  a lane's own chunk file, and a fetched file's destination must stay inside the vault through
+  links too.
+- Uploads are capped by `webui.upload_max_mb`: over the cap is a `413` that keeps the files
+  already saved, and an upload never overwrites an existing file.
+- OCR Studio figures must lie under the figures folder, and a network or device path is refused
+  before anything touches it. The MCP bridge asks before
+  `POST /api/fetch-engines/{name}/check`, now `mutating`, and lets read-tier agents post only to
+  the routes on its read allowlist.
+- Web import refuses a public page that redirects to a loopback, private or link-local address:
+  the `requests` backend checks every hop, and the browser backends and the PDF print check the
+  address the page ended at.
+- `POST /api/versions/plan` gives a path outside the vault one answer whether or not a file is
+  there, so it no longer shows which files exist outside the vault.
+- The embedding sidecar refuses an oversized request or batch (`EMBED_MAX_BODY_BYTES`,
+  `EMBED_MAX_INPUTS`), and the Kubernetes pods no longer mount a service-account token.
+
+### Fixed
+- Primary data is written crash-safe. Every loader writes its chunk JSONL to a temporary file and
+  swaps it in when the run succeeds, so a failed or cancelled ingest leaves the previous file whole
+  (it used to be emptied at the start), and the PDF loader archives its PDFs only after the swap.
+  The BM25 index and its count file, `config.yaml` and `.env` are written the same way; where a
+  container mounts `config.yaml` and `.env` as single files, the write falls back to rewriting the
+  file in place, as before. Chunk files never take that fallback: `dedup_jsonl.py` and every
+  rewrite (deletes, retags, document updates) replace them whole, each writer through a temporary
+  file of its own (two writers used to share one and could interleave their rows), and a refused
+  replace says whether the new content was kept and where.
+- Document versioning:
+  - an update interrupted after it rewrote the chunk files can be run again to completion; it used
+    to fail on every retry and could lose a kept version;
+  - each chunk file changes in one step, so an update killed between two files recovers;
+  - files whose names only case-folding merged (`Straße.md` and `Strasse.md`, Armenian `և` and
+    `եւ`) are separate documents again: updating one deleted the other's rows;
+  - a mapped PDF the inbox archived no longer reads as outdated.
+- The knowledge-map walk skips and names a `map.json` it cannot read, which used to break every
+  graph walk, and ranks map seeds in one ranking across all maps.
+- Retrieval: a transient Chroma error no longer switches the HyPE lane off until restart, and the
+  echo's new `lanes_failed` names a lane that failed (`hype` now says whether the lane ran). The
+  lazy loads are thread-safe (concurrent first requests loaded the cross-encoder twice).
+  `top_k: 0` is an error. The metadata boost matches a tag where a word starts: `art` no longer
+  matches `particle`, while an Armenian case ending on a tag still counts.
+- A graph walk refuses `rerank: none`, which silently cut every walked chunk: under the `fast`
+  profile (or any call, preset or vault that sets `rerank: none`), `POST /evidence_pack` with
+  `graph: true` is now a `400` that says so. The console's graph view is unaffected.
+- Generation: an empty or refused reply is an error, never an empty answer. The `CONFIDENCE` line
+  and citations are also read after an Armenian full stop, fullwidth punctuation, a bullet or a
+  blockquote, and never inside code. A leading reasoning block is stripped. The knowledge-map step
+  retries an empty reply with feedback.
+- LLM calls have a time limit and a retry budget: 300 s per attempt and one retry by default. HyDE
+  gets one short attempt, query decomposition keeps its retries, and a long Claude reply streams
+  when it would outlast the limit.
+- Jobs: a cancel takes the jobs lock and ends the job's whole process tree, cancelling a finished
+  job is a `409`, and jobs no longer receive the console's Ctrl-C.
+- Deleting a document is a `409` while a job that would undo it is queued or running (an ingest,
+  an append, a document update, a HyPE or graph build) or while a sparse rebuild is running, and a
+  Chroma failure part way is a `500` that says what may already be gone. The rebuild a delete queues
+  starts at once, so remove several documents by selecting them and deleting them together.
+- The versions timer survives any error, a versions call that cannot read its files answers with
+  the reason, and `versioning.scopes` travels with its vault.
+- The bench's graph warm-up reranks with the arm's own mode.
+
+### Added
+- `generation.max_context_chars`, off by default: a cap on the context sent to the model. The
+  answer's `generation.sources_dropped` counts the sources it cut.
+- `webui.upload_max_mb`, the console's upload cap.
+- The timeout settings are documented in both configs: `generation.timeout_s` and `max_retries`
+  (also per provider entry), `retrieval.hyde_timeout_s`, `retrieval.decompose.timeout_s`.
+- Four eval questions, two code and two personal, so every suite holds its target.
+
+### Changed
+- The HyDE cache key includes the backend and its address, so drafts made through a live provider
+  are drafted again once.
+- Versioning record keys no longer case-fold. A document whose name holds `ß`, `և`, a final `ς` or a
+  ligature reads unknown until it is adopted or updated again.
+- Answers parsed by this release can score differently from older run records under the judge
+  (more confidence labels read, code skipped). Re-judge an old run before comparing it.
+
+### Measured
+- Answer tier on the dev split (201 questions; the shipped pipeline as `default-k10`, answers from
+  its first 7 chunks), generated through the `claude` provider and judged by Claude Opus 5.5:
+  - Claude Haiku 5.5: nugget recall 0.805 [0.754, 0.854], citation precision 0.979, abstention
+    accuracy 0.864 on the 22 unanswerable questions.
+  - Claude Sonnet 5.5: nugget recall 0.834 [0.787, 0.880], citation precision 0.998, abstention
+    accuracy 0.955.
+  - Paired over the 176 questions both runs judged, Sonnet 5.5 recalls more nuggets than Haiku
+    5.5: +0.030 [+0.007, +0.055].
+  - Retrieval on the same run: nDCG@10 0.759 [0.709, 0.808], recall@10 0.875. It is unchanged
+    from 0.35.2: run through the 0.35.2 code, every one of the 179 answerable questions gets the
+    same ranked list.
+  These are advisory: the judge has not been calibrated against the owner's own grading.
+
 ## [0.35.2] - 2026-12-11
 
 ### Added

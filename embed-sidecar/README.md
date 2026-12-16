@@ -70,6 +70,8 @@ $env:HF_HUB_CACHE = "<runtime-dir>\.cache\huggingface\hub"
 | `EMBED_BATCH_SIZE` | `16` | GPU batch inside one request (32 doubled VRAM for no speed) |
 | `EMBED_DEVICE` | `cuda` | `cuda`, `cuda:N` or `cpu` (explicit; there is no silent fallback) |
 | `EMBED_HOST` / `EMBED_PORT` | `127.0.0.1` / `8104` | listen address |
+| `EMBED_MAX_INPUTS` | `1024` | texts in one request; more is HTTP 400 (the project sends `embedding.batch_size` texts, 100 shipped) |
+| `EMBED_MAX_BODY_BYTES` | `67108864` (64 MiB) | request body cap: a larger `Content-Length` is HTTP 413, a missing one 411, one that is not a positive integer 400 |
 
 Check it: `curl.exe http://127.0.0.1:8104/health`.
 
@@ -163,4 +165,5 @@ POST /v1/rerank   {"model", "query", "documents": [str], "top_n"?}
 
 `relevance_score` is the raw logit. `EMBED_MAX_SEQ_LENGTH` (default 512, as the
 in-process `cross_encoder_max_length`) caps each (query, document) pair, and
-`EMBED_BATCH_SIZE`, `EMBED_DEVICE`, `EMBED_HOST` work as in embed mode.
+`EMBED_BATCH_SIZE`, `EMBED_DEVICE`, `EMBED_HOST` and `EMBED_MAX_BODY_BYTES` work as in
+embed mode (`documents` has no count cap of its own, only the body cap).

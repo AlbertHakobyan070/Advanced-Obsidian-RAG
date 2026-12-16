@@ -29,6 +29,21 @@ NOT_EXPOSED: dict[str, str] = {
     "POST /api/ocrstudio/upload": "takes a multipart file upload",
 }
 
+# The only non-GET routes that may keep the "read" tier their service declares. A read
+# tool runs without asking the user (tools.py drops the prompt metadata for read), so a
+# POST that a service labels "read" by mistake would become an op an injected prompt can
+# fire unprompted. Any other non-GET route a service calls "read" is served as "mutating"
+# here: a new read POST must be added to this list on purpose, after review.
+READ_POSTS: frozenset[str] = frozenset({
+    # :8051: retrieval and grounded answers (no state change; /query, /answer and
+    # /compare may call the configured generation backend, as documented)
+    "POST /search", "POST /graph/expand", "POST /answer", "POST /evidence_pack",
+    "POST /query", "POST /query/stream", "POST /compare", "POST /compare/stream",
+    # :8052: previews and plans that write nothing and send no credential
+    "POST /api/canvas/preview", "POST /api/ocrstudio/propose", "POST /api/ocrstudio/export",
+    "POST /api/rerank/check", "POST /api/versions/plan",
+})
+
 _REF_PREFIX = "#/components/schemas/"
 _PATH_PARAM = re.compile(r"\{[^}]*\}")
 
@@ -139,6 +154,18 @@ def _route(service: str, method: str, path: str, op: dict, tier: str, purpose: s
                  tuple(path_params), tuple(query_params), body)
 
 
+_READ_POSTS_NORM = frozenset(norm_key(k) for k in READ_POSTS)
+
+
+def vetted_tier(key: str, tier: str) -> str:
+    """The tier the bridge serves a route at: the declared one, except that a non-GET
+    route outside READ_POSTS is never "read" (see READ_POSTS)."""
+    method = key.split(" ", 1)[0].upper()
+    if tier == "read" and method not in ("GET", "HEAD") and norm_key(key) not in _READ_POSTS_NORM:
+        return "mutating"
+    return tier
+
+
 def build_routes(openapi: dict, tiers: dict, purposes: dict, service: str) -> dict[str, Route]:
     """Every tiered, exposed route of one service, keyed by Route.key."""
     components = openapi.get("components", {}).get("schemas", {})
@@ -153,6 +180,10 @@ def build_routes(openapi: dict, tiers: dict, purposes: dict, service: str) -> di
                 log.warning("%s %s has no tier in its capability map, so it is not exposed over MCP",
                             service, key)
                 continue
+            tier = vetted_tier(key, tier)
+            if tier != tiers.get(norm_key(key)):
+                log.warning("%s %s calls itself read but is not in READ_POSTS: served as mutating, "
+                            "so a client asks before it runs", service, key)
             routes[key] = _route(service, method.upper(), path, op, tier,
                                  purposes.get(norm_key(key)) or op.get("summary", ""), components)
     return routes

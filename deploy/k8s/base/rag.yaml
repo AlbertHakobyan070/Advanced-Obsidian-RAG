@@ -46,6 +46,10 @@ spec:
       # RAG_CONSOLE_PORT=tcp://10.x.x.x:8052 -- the very variables the entrypoint and
       # healthcheck.sh read as port NUMBERS. The pod would crash on `--port tcp://...`.
       enableServiceLinks: false
+      # No container in this stack calls the Kubernetes API, so none gets the service
+      # account's token mounted: there it would only be a credential for whoever took
+      # over the process. Every workload here sets the same.
+      automountServiceAccountToken: false
       containers:
         - name: rag
           # No tag here: each overlay sets name and tag through `images:`.

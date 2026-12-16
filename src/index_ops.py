@@ -55,13 +55,20 @@ def rewrite_jsonl(path, fix, *, dry_run: bool = False, tag: str = "bak") -> int:
     like manage_api.iter_jsonl_lines. Returns the replaced plus dropped line count.
 
     Only when that count is > 0 and not dry_run: the new file is written beside the
-    old as <name>.tmp, the original is copied to <name>.<tag>-<stamp>.bak
+    old as <name>.<pid>.<thread>.tmp, the original is copied to <name>.<tag>-<stamp>.bak
     (FileExistsError if that name is taken: a second rewrite inside one second;
     every caller is idempotent, so a retry heals), then the tmp replaces it."""
+    from src.utils.atomic_io import _replace, _swap_error, _tmp_path
     path = Path(path)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = _tmp_path(path)
     n = 0
-    out = None if dry_run else open(tmp, "wb")
+    # The temp file is this call's alone: named for this process and thread, and created
+    # exclusively ("xb"). A fixed <name>.tmp opened "wb" was shared, so a second writer of
+    # the same file (a versions_update job beside a console delete, two console requests)
+    # truncated the first one's temp mid-write, and a temp holding both writers' rows and
+    # NUL bytes replaced the JSONL. A name taken anyway raises FileExistsError here, before
+    # the try, so the finally below never deletes a file someone else made.
+    out = None if dry_run else open(tmp, "xb")
     try:
         with open(path, "rb") as f:
             for raw in f:
@@ -85,6 +92,13 @@ def rewrite_jsonl(path, fix, *, dry_run: bool = False, tag: str = "bak") -> int:
                 if out is not None:
                     out.write(keep)
         if out is not None:
+            if n:
+                # On disk before the rename that publishes it: a rename can reach the disk
+                # first, and a power cut then leaves a zero-length chunk file (the JSONLs
+                # cannot be regenerated). Only when the tmp will be kept: a pass that
+                # changed nothing discards it, so it is not worth a sync.
+                out.flush()
+                os.fsync(out.fileno())
             out.close()
             if n:
                 bak = path.with_name(f"{path.name}.{tag}-{time.strftime('%Y%m%d-%H%M%S')}.bak")
@@ -92,7 +106,13 @@ def rewrite_jsonl(path, fix, *, dry_run: bool = False, tag: str = "bak") -> int:
                     raise FileExistsError(f"{bak} exists: {path.name} was rewritten twice inside "
                                           f"one second. Retry in a second; {path.name} is as it was.")
                 shutil.copy2(path, bak)
-                os.replace(tmp, path)
+                try:
+                    # With atomic_io's retries (about 3 s) for a PermissionError: an antivirus scan or
+                    # an indexer holding the file for a moment. A bare os.replace gave up at once, and
+                    # in a console delete that failure comes after Chroma has already lost the rows.
+                    _replace(tmp, path)
+                except OSError as e:            # the finally below deletes tmp: say so
+                    raise _swap_error(e, tmp, path, kept=False) from e
     finally:
         if out is not None:
             out.close()

@@ -156,10 +156,9 @@ unset) and restart the services. The MCP server reads it from the environment
 and sends it on every call; an HTTP client must send it to the MCP server too.
 See [Security](api.md#security).
 
-A known limit: the console keeps the token in the browser's local storage, and
-the note content it renders is not sanitised, so a crafted note could read it.
-Use a token with a vault you trust. The MCP server and other non-browser
-callers keep it in their own environment and are unaffected.
+The console keeps the token for the current tab only (session storage) and
+sanitises everything it renders; see [Security](api.md#security). The MCP server
+and other non-browser callers keep it in their own environment.
 
 ## Connect a client
 
@@ -276,7 +275,7 @@ The `mcp:` block of `config.yaml`:
 |---|---|
 | `port` | The HTTP port (`--http` only). |
 | `startup_retry_s` | How long the first `tools/list` waits for both services: one that refuses connections, or `:8051`'s `/schema` answering `503` while the pipeline loads. Each request is capped by what is left of the wait. |
-| `timeouts_s` | The server's own HTTP timeout per call to the services: `default`, `query`, `compare`, and `job_log_margin`, added to a job-log call's `wait`. With `gated` or `full` [citation audits](api.md#citation-audit) (or profile `strict`), set `query`, and any SDK `timeout`, above retrieval + generation + about three times `generation.audit.timeout_s` (the client's retries), and `compare` above the retrieval of every branch plus one generation with its audit (a query-mode `/compare` retrieves one branch at a time, then generates all of them at once, up to `branch_limits.query`), or the bridge gives up before the answers the fail-soft audit keeps. |
+| `timeouts_s` | The server's own HTTP timeout per call to the services: `default`, `query`, `compare`, and `job_log_margin`, added to a job-log call's `wait`. With `gated` or `full` [citation audits](api.md#citation-audit) (or profile `strict`), set `query`, and any SDK `timeout`, above retrieval + generation + about twice `generation.audit.timeout_s` (one attempt plus the client's `max_retries`, 1 by default), and `compare` above the retrieval of every branch plus one generation with its audit (a query-mode `/compare` retrieves one branch at a time, then generates all of them at once, up to `branch_limits.query`), or the bridge gives up before the answers the fail-soft audit keeps. |
 | `search_defaults` | `include_text` and `max_sources` for `noetrix_search`, filled in only when the agent left them unset. |
 
 The service URLs come from the existing keys (`webui.rag_api`, `webui.port`);

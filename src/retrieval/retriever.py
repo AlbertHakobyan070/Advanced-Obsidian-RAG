@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import pickle
 import re
+import threading
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from pathlib import Path
@@ -68,6 +69,16 @@ LANES = ("dense", "sparse", "dense_code", "sparse_code",
 ROUTE_TANTIVY = "generated_mode route needs retrieval.sparse_backend: bm25s in config.yaml"
 # A file filter ranks the same spans as route, so it needs that vector too (spec §5.7).
 FILTER_TANTIVY = "source_file needs retrieval.sparse_backend: bm25s in config.yaml"
+
+
+class LaneError(RuntimeError):
+    """A lane failed THIS call: Chroma errored opening or querying its collection.
+    retrieve() runs the search without it and names it in the trace's lanes_failed,
+    because one lane failing must not kill the search, and must not pass for a lane
+    that ran and found nothing either. Raised only around the Chroma calls: a refusal
+    (another embedder's vectors, an unreadable sidecar) is no lane failure and raises
+    as itself."""
+
 
 def _clean_lane_weights(raw, where: str) -> dict[str, float]:
     """Validate a lane_weights mapping. Unknown lane names are an ERROR, not a
@@ -214,6 +225,7 @@ class HybridRetriever:
     _file_cache = None               # (payload, files) behind _file_rows()
     _id_cache = None                 # (payload, ids) behind _id_rows()
     _vec_cache = None                # (payload, {row: unit vector}) behind _span_vectors()
+    _hype_col = None                 # _get_hype_collection's: None unopened, False checked absent
 
     def __init__(
         self,
@@ -287,6 +299,12 @@ class HybridRetriever:
         self._bm25_payload = None
         self._hype_col = None
         self._hype_missing_logged = False
+        # :8051 serves requests from a thread pool, so the first requests after a start
+        # can reach a lazy loader together: without these, each would unpickle the BM25
+        # payload (hundreds of MB) or open the HyPE collection itself. One lock per
+        # loader, so a slow unpickle never holds up the HyPE lane.
+        self._bm25_lock = threading.Lock()
+        self._hype_lock = threading.Lock()
 
     @classmethod
     def from_config(cls, cfg: Config, embedder: Embedder) -> "HybridRetriever":
@@ -355,8 +373,12 @@ class HybridRetriever:
 
     def _get_bm25(self):
         if self._bm25_payload is None:
-            with open(self.bm25_index, "rb") as f:
-                self._bm25_payload = pickle.load(f)
+            with self._bm25_lock:
+                # Checked again under the lock: a request that waited here while
+                # another loaded the payload must take that one, not load it again.
+                if self._bm25_payload is None:
+                    with open(self.bm25_index, "rb") as f:
+                        self._bm25_payload = pickle.load(f)
         return self._bm25_payload
 
     def _get_hype_collection(self):
@@ -365,28 +387,41 @@ class HybridRetriever:
 
         A collection that EXISTS but was embedded by another embedder raises
         EmbeddingMismatchError: failing soft there would be the lane quietly
-        matching queries against another model's questions."""
+        matching queries against another model's questions.
+
+        Only Chroma's "does not exist" (chromadb 1.5.9 raises NotFoundError for it)
+        is remembered as absent. Any other error opening the collection (a locked
+        file, a passing Chroma fault) raises LaneError and caches nothing, so this
+        call's lane fails and the next call opens it again: remembering it as absent
+        switched the lane off until a restart."""
         if self._hype_col is None:
-            client = persistent_client(self.chroma_dir)
-            try:
-                col = client.get_collection(self.hype_collection)
-            except Exception:
-                if not self._hype_missing_logged:
-                    log.info("HyPE lane requested but collection %r doesn't "
-                             "exist — run build_hype.py first (lane skipped).",
-                             self.hype_collection)
-                    self._hype_missing_logged = True
-                self._hype_col = False           # sentinel: checked, absent
-            else:
-                # Outside the try: a mismatch must surface, not read as "not built yet".
-                if check_collection(self.embedder, self.chroma_dir,
-                                    self.hype_collection, role="hype") is None:
-                    log.warning(unstamped_warning(
-                        self.hype_collection,
-                        sidecar_path(self.chroma_dir, self.hype_collection),
-                        self.embedder.spec,
-                        command=f"rag stamp --collection {self.hype_collection}"))
-                self._hype_col = col
+            with self._hype_lock:
+                if self._hype_col is None:       # again: another request may have opened it
+                    from chromadb.errors import NotFoundError   # chromadb loads lazily, as in persistent_client
+                    client = persistent_client(self.chroma_dir)
+                    try:
+                        col = client.get_collection(self.hype_collection)
+                    except NotFoundError:
+                        if not self._hype_missing_logged:
+                            log.info("HyPE lane requested but collection %r doesn't "
+                                     "exist — run build_hype.py first (lane skipped).",
+                                     self.hype_collection)
+                            self._hype_missing_logged = True
+                        self._hype_col = False           # sentinel: checked, absent
+                    except Exception as e:
+                        raise LaneError(f"opening the HyPE collection {self.hype_collection!r} "
+                                        f"failed ({type(e).__name__}: {e}); the next call tries "
+                                        "again") from e
+                    else:
+                        # Outside the try: a mismatch must surface, not read as "not built yet".
+                        if check_collection(self.embedder, self.chroma_dir,
+                                            self.hype_collection, role="hype") is None:
+                            log.warning(unstamped_warning(
+                                self.hype_collection,
+                                sidecar_path(self.chroma_dir, self.hype_collection),
+                                self.embedder.spec,
+                                command=f"rag stamp --collection {self.hype_collection}"))
+                        self._hype_col = col
         return self._hype_col or None
 
     def _drop_rule(self) -> ProvenanceRule:
@@ -537,7 +572,10 @@ class HybridRetriever:
     def _hype_search(self, qvec: list[float], top_k: int) -> list[tuple[str, str, dict]]:
         """HyPE lane: match the query against hypothetical QUESTIONS, then map
         hits back to their parent chunks (deduped, first-hit order). Two cheap
-        Chroma calls; empty list on any failure."""
+        Chroma calls; an empty list when the collection has not been built.
+        LaneError when Chroma fails opening or querying it: retrieve() then runs
+        the search without the lane and reports it failed, where an empty list
+        here used to pass for a lane that ran and found nothing."""
         col = self._get_hype_collection()
         if col is None:
             return []
@@ -557,8 +595,7 @@ class HybridRetriever:
                      zip(got["ids"], got["documents"], got["metadatas"])}
             return [(pid, *by_id[pid]) for pid in parent_ids if pid in by_id]
         except Exception as e:
-            log.warning("HyPE lane failed soft: %s", e)
-            return []
+            raise LaneError(f"the HyPE query failed ({type(e).__name__}: {e})") from e
 
     # ---- route (generated_mode route, spec §5.4) ----
 
@@ -807,7 +844,9 @@ class HybridRetriever:
         hype adds the HYPOTHETICAL-QUESTION LANE (build_hype.py): the query is
         matched against questions generated per chunk, and hits map back to
         their parent chunks. None = follow retrieval.hype.enabled. Fail-soft
-        when the collection has not been built.
+        when the collection has not been built (the lane is skipped), and when
+        Chroma errors on it (the search runs without it; trace.lanes_failed
+        names it).
 
         lane_weights reweights the RRF fusion per lane, merged over the
         configured defaults. A weight of 0 does NOT remove the lane: its
@@ -831,8 +870,8 @@ class HybridRetriever:
 
         trace (a StageTrace) collects this call's per-stage timings — embed,
         one "lane.<name>" per lane that ran, fuse, boost; bm25 and route under
-        route — each lane's candidate count, and trace.route. None = nobody is
-        listening.
+        route — each lane's candidate count, trace.route, and trace.lanes_failed
+        (set only once a lane fails). None = nobody is listening.
 
         generated_mode (retrieval.generated_mode, spec §5.1): off = generated
         chunks compete as evidence, and every lane helper is called exactly as
@@ -946,14 +985,27 @@ class HybridRetriever:
         # HyPE's generated parents are router hits, but only when the hype lane runs.
         hype_generated: list[tuple[str, str, dict]] = []
         if hype_on and want("hype"):
+            hype_failed = False
             with tr.span("lane.hype"):
-                rows = self._hype_search(qvec, self.hype_top_k)
-                # Outside _hype_search's fail-soft try, so a provenance error raises.
+                try:
+                    rows = self._hype_search(qvec, self.hype_top_k)
+                except LaneError as e:
+                    log.warning("HyPE lane failed, searching without it: %s", e)
+                    # On the trace instance: StageTrace declares no lanes_failed field
+                    # (yet). Deduped, as a decomposed search runs one retrieve() per
+                    # branch on the same trace.
+                    tr.lanes_failed = sorted({*getattr(tr, "lanes_failed", ()), "hype"})
+                    rows, hype_failed = [], True
+                # Outside that try, so a provenance error raises.
                 if drop:
                     is_gen = [provenance_of(m, rule) == "generated" for _, _, m in rows]
                     hype_generated = [r for r, g in zip(rows, is_gen) if g]
                     rows = [r for r, g in zip(rows, is_gen) if not g]
-                active_lanes.append(("hype", rows))
+                # A collection that was never built is a lane skipped, not one that ran
+                # and found nothing, so it is not in the trace's lanes (or the echo's hype). A lane
+                # that failed is in lanes_failed, and is not also a lane that ran with 0 rows.
+                if self._hype_col is not False and not hype_failed:
+                    active_lanes.append(("hype", rows))
         found_via: dict[str, list[dict]] = {}
         if routed_on:
             taken = {cid for _, results in active_lanes for cid, _, _ in results}
@@ -1059,8 +1111,16 @@ class HybridRetriever:
                 else:
                     user_tags = [str(t).strip().lower() for t in raw_tags]
                 for tag in (course_name, course_code, domain, *user_tags):
-                    if (tag and tag not in ("unknown", "general")
-                            and len(tag) >= 3 and tag in q):
+                    # Named where a word STARTS with the tag: a substring test boosted
+                    # "art" for "particle". Only the left edge is checked, because
+                    # Armenian adds its case endings to the stem (արվեստ → արվեստի) and
+                    # an inflected form must still count; the price is that a word that
+                    # merely begins with a short tag ("art" in "artificial") counts too.
+                    # (?<!\w) rather than \b, which never matches before a tag that
+                    # starts with a symbol; \w is Unicode-aware for str patterns, so
+                    # Armenian and Cyrillic tags follow the same rule.
+                    if (tag and tag not in ("unknown", "general") and len(tag) >= 3
+                            and re.search(rf"(?<!\w){re.escape(tag)}", q)):
                         doc.score *= 1.15
                         doc.debug["metadata_boost"] = tag
                         boosted += 1

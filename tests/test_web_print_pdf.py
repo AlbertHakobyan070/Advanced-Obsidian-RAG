@@ -14,9 +14,11 @@ class _Timeout(Exception):
 class _Page:
     def __init__(self, calls):
         self.calls = calls
+        self.url = "about:blank"
 
     def goto(self, url, wait_until, timeout):
         self.calls.append(("goto", wait_until))
+        self.url = url      # a real Page reports where it ended up; _print_pdf checks it (no redirect here)
 
     def wait_for_load_state(self, state, timeout):
         self.calls.append(("idle", state))

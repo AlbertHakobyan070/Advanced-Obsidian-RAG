@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 
 from src.knowledge_map.locate import norm
-from src.utils.citations import CITATION_RE
+from src.utils.citations import CITATION_RE, without_code_markers
 
 AUDIT_MODES = ("off", "deterministic", "gated", "full")
 
@@ -120,6 +120,8 @@ def check(text: str, docs: list, min_coverage: float) -> dict:
     citation the method can measure; a citation whose citing units have no
     content words at all (an answer that is only "[1]") has no sentence to
     measure, and the probe skipped it too."""
+    # `x[0]` inside quoted code is indexing, not a citation (src/utils/citations.py)
+    text = without_code_markers(text)
     found = {int(n) for n in CITATION_RE.findall(text)}
     in_range = {n for n in found if 1 <= n <= len(docs)}
     dropped = sorted(found - in_range)

@@ -324,7 +324,8 @@ def test_the_console_preview_hides_the_staged_frontmatter():
     fn = html[html.index("async function previewFile("):]
     fn = fn[:fn.index("\n}\n")]
     found = re.search(r'text\.replace\(/(.+?)/,""\)', fn)
-    assert found and "marked.parse(body)" in fn and "marked.parse(text)" not in fn
+    # rendered through the sanitising helper, from the stripped body, never the raw text
+    assert found and "setMd(box,body)" in fn and "marked.parse(" not in fn
     strip = re.compile(found.group(1))
     for nl in ("\n", "\r\n"):
         staged = web_import._SOURCE_FRONTMATTER.replace("\n", nl) + "# Page" + nl + nl + "body"

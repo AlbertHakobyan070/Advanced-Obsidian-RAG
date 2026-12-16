@@ -86,6 +86,21 @@ def test_schema_error_reasks():
     assert "rejected" in f.calls[1]["user"]
 
 
+@pytest.mark.parametrize("error", ["EmptyReplyError", "RefusalError"])
+def test_an_empty_or_refused_reply_is_rejected_and_reasked_with_why(error):
+    # The client raises on a reply with no answer text (0.35.3); before, it came back as ""
+    # and _validate rejected it as invalid_json, so the next attempt heard why (spec 3.6).
+    # A model that wrote nothing is not a failed request: same outcome, same feedback.
+    from src.llm import llm_client
+    err = getattr(llm_client, error)("gpt-oss-120b returned an empty reply (finish_reason 'stop')")
+    f = Factory({("p", "gpt-oss-120b"): [err, _resp('{"answer": "x"}')]})
+    r, attempts = _runner(f)
+    assert r.call("sys", "usr", Out, "u").answer == "x"
+    assert [a["outcome"] for a in attempts] == ["invalid_json", "ok"]
+    assert attempts[0]["error"] == f"{error}: {err}"
+    assert "Your previous reply was rejected" in f.calls[1]["user"] and "empty reply" in f.calls[1]["user"]
+
+
 def test_served_mismatch_counts_as_failure():
     f = Factory({("p", "gpt-oss-120b"): [_resp('{"answer": "bad"}', "dots-studio/dots-3-note-preview:free")],
                  ("p", "llama-3.2-90b"): [_resp('{"answer": "good"}', "meta/llama-3.2-90b-instruct")]})

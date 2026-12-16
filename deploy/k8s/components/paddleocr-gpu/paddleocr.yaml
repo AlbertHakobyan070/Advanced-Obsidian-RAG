@@ -22,6 +22,7 @@ spec:
         app.kubernetes.io/component: ocr
     spec:
       enableServiceLinks: false      # see base/rag.yaml
+      automountServiceAccountToken: false   # no Kubernetes API calls (see base/rag.yaml)
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

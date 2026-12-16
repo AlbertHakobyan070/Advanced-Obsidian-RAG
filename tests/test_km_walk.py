@@ -144,6 +144,73 @@ def test_node_ids_round_trip():
     assert parse_node_id("law-p4") is None
 
 
+# ---- a map.json that cannot be read ----
+
+def _break_map(staging, how, monkeypatch) -> str:
+    """Stage a second map, broken one way; returns its rel."""
+    rel = "broken/ch-1"
+    if how == "missing":
+        # Listed by the glob, gone before it is read: a map folder deleted mid-walk.
+        real, gone = Path.glob, staging / rel / "map.json"
+        monkeypatch.setattr(Path, "glob", lambda self, pat, **kw: (
+            [*real(self, pat, **kw), gone] if self == staging else real(self, pat, **kw)))
+        return rel
+    data = json.loads(json.dumps(MAP))
+    if how == "node_without_id":
+        del data["nodes"][2]["id"]
+    elif how == "page_not_a_number":
+        data["nodes"][2]["quotes"][0]["pages"] = ["four"]
+    d = _write_map(staging, rel=rel, data=data)
+    if how == "json":                                        # review K2: a truncated write
+        (d / "map.json").write_text('{"version": 1, "nodes": [', encoding="utf-8")
+    return rel
+
+
+@pytest.mark.parametrize("how", ["json", "node_without_id", "page_not_a_number", "missing"])
+def test_a_map_that_cannot_be_read_is_skipped_named_and_the_rest_walks(tmp_path, monkeypatch, caplog, how):
+    """One bad map.json used to take graph mode down: load_maps ran on every walk, before
+    the seeds were looked at, so a JSONDecodeError became POST /graph/expand's 400 for an
+    unknown map node id even with chunk-only seeds, and the canvas walk never ran. Now the
+    map is left out, logged and named, and the good map and the canvas lane still walk."""
+    g, staging, _ = _expander(tmp_path)
+    _write_map(staging)
+    rel = _break_map(staging, how, monkeypatch)
+    with caplog.at_level("WARNING", logger="src.knowledge_map.walk"):
+        res = g.walk_maps(query="capital", seed_top_k=1, depth=0)
+    assert [n["map"] for n in res["nodes"] if n["kind"] == "map"] == ["cba-law/pages-1-9"]
+    (skip,) = res["stats"]["maps_skipped"]
+    assert skip["map"] == rel and skip["reason"] and rel in res["note"]
+    assert any(str(staging / rel / "map.json") in r.getMessage() for r in caplog.records)
+    api = _route(monkeypatch, g)
+    out = api.graph_expand(api.GraphExpandIn(seeds=["law-p4"], depth=0))   # chunk-only seeds
+    assert "error" not in out and out["seed_ids"] == ["law-p4"]
+
+
+def test_with_every_map_skipped_the_walk_names_them_rather_than_none_staged(tmp_path):
+    """Review K2's lone truncated map: the walk answers, empty, and names it. None would
+    read as "no knowledge map is staged" on POST /graph/expand, and a km: seed into the
+    broken map would be dropped without a word."""
+    g, staging, _ = _expander(tmp_path)
+    (_write_map(staging, rel="broken/ch-1") / "map.json").write_text('{"version": 1, "nodes": [', encoding="utf-8")
+    res = g.walk_maps(query="capital", depth=0)
+    assert res["nodes"] == [] and [s["map"] for s in res["stats"]["maps_skipped"]] == ["broken/ch-1"]
+    assert "broken/ch-1" in res["note"]
+
+
+def test_an_unknown_map_node_id_raises_its_own_error(tmp_path):
+    """A ValueError, so serve_api's existing 400 still names it; a node of a map that was
+    skipped is unknown too, and the error says why."""
+    from src.knowledge_map.walk import UnknownMapNodeError
+    g, staging, _ = _expander(tmp_path)
+    _write_map(staging)
+    (_write_map(staging, rel="broken/ch-1") / "map.json").write_text("{", encoding="utf-8")
+    assert issubclass(UnknownMapNodeError, ValueError)
+    with pytest.raises(UnknownMapNodeError, match="nope"):
+        g.walk_maps(seed_ids=[f"{KM_PREFIX}cba-law/pages-1-9#nope"])
+    with pytest.raises(UnknownMapNodeError, match="broken/ch-1.*JSONDecodeError"):
+        g.walk_maps(seed_ids=[f"{KM_PREFIX}broken/ch-1#p-capital"])
+
+
 # ---- seeding ----
 
 def test_seeds_rank_concept_nodes_by_the_dense_embedder_only(tmp_path):
@@ -169,6 +236,73 @@ def test_seeds_come_from_the_pdfs_own_best_pages_first(tmp_path):
     assert [n["canvas_node_id"] for n in res["nodes"] if n["kind"] == "map"] == ["p-liquidity", "s-sanction"]
     dense = [json.dumps(c["where"]) for c in store.calls if c["where"]]
     assert dense and not any("$lte" in w or "$gte" in w for w in dense)
+
+
+def _stats_map(title="Variance", summary="Spread of a sample around its mean"):
+    return {"version": 1, "source": {"file": "Stats/Book.pdf", "sha256": "cd", "pages": [1, 5], "title": "Stats"},
+            "nodes": [_node("c-variance", "concept", title, summary, [3])], "edges": []}
+
+
+def _with_stats_page(rows, text):
+    rows["stats-p3"] = (text, {"source_file": "Stats\\Book.pdf", "file_type": "pdf",
+                               "page_start": 3, "page_end": 3, "provenance": "source"})
+    return rows
+
+
+def test_seed_ranks_are_one_ranking_across_maps(tmp_path):
+    """Review K1. Each map's pages were ranked by a search of its own PDF, then every map's
+    nodes sorted together on that rank: the best page of an unrelated book tied the law's
+    best page, and Chroma's query has no distance cutoff, so every staged map always had
+    one. Now ONE search over every mapped PDF ranks the pages: the law's second page beats
+    the statistics book's best, so both seeds come from the law."""
+    rows = _with_stats_page(_law_rows(), "page 3 reporting standards")
+    rows["law-p5"] = ("page 5 liquidity standards, capital buffers", rows["law-p5"][1])
+    g, staging, _ = _expander(tmp_path, rows=rows)
+    _write_map(staging)
+    _write_map(staging, rel="stats/ch-1", data=_stats_map())
+    wheres, dense = [], g.retriever._dense_search
+    g.retriever._dense_search = lambda q, k, where=None: wheres.append(where) or dense(q, k, where)
+    res = g.walk_maps(query="capital standards", seed_top_k=2, depth=0)
+    seeds = [(n["map"], n["canvas_node_id"]) for n in res["nodes"] if n["kind"] == "map"]
+    assert seeds == [("cba-law/pages-1-9", "p-capital"), ("cba-law/pages-1-9", "p-liquidity")]
+    (where,) = wheres                                         # one dense query for two maps
+    assert {"Laws\\CBA Law.pdf", "Stats\\Book.pdf"} <= set(where["source_file"]["$in"])
+
+
+def test_a_map_whose_pdf_has_no_page_in_the_hits_seeds_nothing(tmp_path):
+    """The statistics node is titled 'Capital standards' too, but no page of its book is
+    among the hits, so the law's own nodes take both slots. (Before, its empty page ranking
+    put every node of it ahead of the law's nodes on unhit pages.)"""
+    g, staging, _ = _expander(tmp_path, rows=_with_stats_page(_law_rows(), "page 3 variance"))
+    _write_map(staging)
+    _write_map(staging, rel="stats/ch-1", data=_stats_map("Capital standards", "for statisticians"))
+    res = g.walk_maps(query="capital standards", seed_top_k=2, depth=0)
+    assert [n["canvas_node_id"] for n in res["nodes"] if n["kind"] == "map"] == ["p-capital", "p-liquidity"]
+
+
+def test_a_map_with_no_node_to_seed_takes_no_part_in_the_page_search(tmp_path):
+    """A map of hubs only seeds nothing, so its PDF is not searched: its pages would fill
+    the one hit list and leave every other map without a seed."""
+    rows = _law_rows()
+    for p in range(1, 7):
+        rows[f"hubs-p{p}"] = ("capital standards " * 3, {"source_file": "Hubs\\Book.pdf", "file_type": "pdf",
+                                                         "page_start": p, "page_end": p})
+    g, staging, _ = _expander(tmp_path, rows=rows)
+    _write_map(staging)
+    _write_map(staging, rel="hubs/ch-1", data={"version": 1, "source": {"file": "Hubs/Book.pdf", "title": "Hubs"},
+                                               "nodes": [MAP["nodes"][0]], "edges": []})
+    res = g.walk_maps(query="capital standards", seed_top_k=1, depth=0)
+    assert [n["canvas_node_id"] for n in res["nodes"] if n["kind"] == "map"] == ["p-capital"]
+
+
+def test_a_zero_cosine_seed_reads_0_not_none(tmp_path):
+    """A seed on a hit page whose title and summary share nothing with the question has a
+    cosine of 0.0, and says so: None is for nodes that were never scored (walked ones)."""
+    g, staging, _ = _expander(tmp_path, rows=_with_stats_page(_law_rows(), "page 3 reporting standards"))
+    _write_map(staging, rel="stats/ch-1", data=_stats_map())
+    res = g.walk_maps(query="standards", seed_top_k=1, depth=0)
+    (seed,) = [n for n in res["nodes"] if n["kind"] == "map"]
+    assert seed["canvas_node_id"] == "c-variance" and seed["score"] == 0.0
 
 
 def test_an_armenian_query_seeds_through_the_dense_lane(tmp_path):
@@ -368,6 +502,51 @@ def test_route_seeds_from_a_map_node_id_and_names_an_unknown_one(tmp_path, monke
     with pytest.raises(HTTPException) as exc_info:
         api.graph_expand(api.GraphExpandIn(seeds=[f"{KM_PREFIX}cba-law/pages-1-9#nope"]))
     assert exc_info.value.status_code == 400 and "nope" in str(exc_info.value.detail)
+
+
+def test_route_reports_a_server_side_walk_error_as_a_failure_not_a_bad_request(tmp_path, monkeypatch):
+    """Only an unknown km: id is the caller's fault (a 400). Any other ValueError from
+    the walk (numpy, the embedder, Chroma, a page that will not convert) is the server's,
+    and reads as a failed walk, never as a bad request."""
+    g, staging, _ = _expander(tmp_path)
+    _write_map(staging)
+    api = _route(monkeypatch, g)
+
+    def broken(*a, **k):
+        raise ValueError("could not convert string to float: 'x'")
+    g.walk_maps = broken
+    out = api.graph_expand(api.GraphExpandIn(q="capital"))
+    assert out["error"].startswith("Knowledge-map walk failed (ValueError: could not convert")
+
+
+def test_route_with_every_map_skipped_and_no_canvas_hit_names_the_skipped_maps(tmp_path, monkeypatch):
+    """The early "nothing to walk" answer used to build its own note and drop the
+    walk's, so a vault whose only map was unreadable just read "no canvas chunks
+    matched", with no word of the map."""
+    g, staging, _ = _expander(tmp_path)
+    (_write_map(staging, rel="broken/ch-1") / "map.json").write_text('{"version": 1, "nodes": [', encoding="utf-8")
+    api = _route(monkeypatch, g)
+    out = api.graph_expand(api.GraphExpandIn(q="capital"))
+    assert out["nodes"] == [] and "no canvas chunks matched" in out["note"]
+    assert "broken/ch-1" in out["note"] and "no knowledge map is staged" not in out["note"]
+
+
+def test_route_keeps_the_map_note_beside_the_unlabelled_edges_note(tmp_path, monkeypatch):
+    """The unlabelled-edges warning assigned result["note"], erasing the map walk's note
+    (a skipped map, an unindexed PDF) that merge_walks had put there. Both stay."""
+    g, staging, _ = _expander(tmp_path)
+    _write_map(staging)
+    (_write_map(staging, rel="broken/ch-1") / "map.json").write_text('{"version": 1, "nodes": [', encoding="utf-8")
+    api = _route(monkeypatch, g)
+    real = g.expand
+
+    def unlabelled(*a, **k):
+        r = real(*a, **k)
+        r["stats"]["edges_labelled"] = False
+        return r
+    g.expand = unlabelled
+    out = api.graph_expand(api.GraphExpandIn(q="capital", seed_top_k=1, depth=1))
+    assert "UNLABELLED" in out["note"] and "broken/ch-1" in out["note"]
 
 
 # ---- RAGPipeline.graph_search (POST /evidence_pack graph:true) ----

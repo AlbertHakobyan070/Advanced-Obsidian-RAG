@@ -18,7 +18,7 @@ from __future__ import annotations
 import collections.abc as cabc
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +26,11 @@ from src.generation.citation_audit import check, resolve_mode
 from src.llm.llm_client import LLMClient, _headroom_for, _is_claude
 from src.prompts.loader import load_prompt
 from src.retrieval.retriever import RetrievedDoc
-from src.utils.citations import CITATION_RE, CONFIDENCE_RE
+from src.utils.citations import CITATION_RE, CONFIDENCE_RE, citation_numbers
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
 from src.utils.provenance import provenance_of, provenance_rule
+from src.utils.reasoning import THINK_RE, strip_reasoning
 from src.utils.timing import StageTrace
 
 log = get_logger(__name__)
@@ -39,22 +40,18 @@ log = get_logger(__name__)
 # module for what models actually emit and why the parsers tolerate it.
 _CONFIDENCE_RE = CONFIDENCE_RE
 _CITATION_RE = CITATION_RE
-_THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+# One definition (src/utils/reasoning.py), shared with HyDE and the decomposer; these
+# names stay for the modules and tests that import them from here.
+_THINK_RE = THINK_RE
+_strip_reasoning = strip_reasoning
+# An opening or closing source tag inside retrieved text (see Generator._format_context).
+_SOURCE_TAG_RE = re.compile(r"<(/?\s*source\b)", re.IGNORECASE)
 # provenance.generated_only_confidence compares levels by this order; UNKNOWN
 # ranks lowest, so a cap never touches it.
 _RANK = {"UNKNOWN": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
 # The audit's verdicts budget. A thinking model's thinking comes on top of it, as
 # its provider's thinking_headroom (LLMClient.complete).
 _VERIFY_MAX_TOKENS = 500
-
-
-def _strip_reasoning(text: str) -> str:
-    # remove <think>…</think> reasoning blocks some fallback models emit
-    text = _THINK_RE.sub("", text)
-    # drop an unclosed leading <think> (model got cut off)
-    if "<think>" in text.lower() and "</think>" not in text.lower():
-        text = text[text.lower().rfind("<think>") + 7:]
-    return text.strip()
 
 
 @dataclass(frozen=True)
@@ -110,6 +107,10 @@ class Answer:
     # Why the model stopped (LLMResponse.stop_reason). "max_tokens" = the text is
     # cut off: an unfinished answer, which callers must not present as a whole one.
     stop_reason: str | None = None
+    # How many of the sources given were left out of the prompt by
+    # generation.max_context_chars (the lowest-ranked ones); `sources` holds only the
+    # ones sent, so [n] maps to sources[n - 1]. None when no cap is set.
+    sources_dropped: int | None = None
 
 
 def _overall(citations: list[Citation], error: str | None) -> str:
@@ -128,7 +129,8 @@ class Generator:
     def __init__(self, llm: LLMClient, verify_citations: bool = False,
                  provenance: dict | None = None, label_generated: bool = False,
                  generated_only_cap: str | None = None, audit_mode: str | None = None,
-                 audit_min_coverage: float = 0.5, audit_timeout_s: float = 45):
+                 audit_min_coverage: float = 0.5, audit_timeout_s: float = 45,
+                 max_context_chars: int | None = None):
         if generated_only_cap not in (None, "MEDIUM", "LOW"):
             raise ValueError(
                 f"provenance.generated_only_confidence must be null, MEDIUM or LOW, "
@@ -143,12 +145,19 @@ class Generator:
             raise ValueError(
                 f"generation.audit.timeout_s must be a finite number of seconds greater than 0, "
                 f"got {audit_timeout_s!r}: fix it in config.yaml")
+        if max_context_chars is not None and (isinstance(max_context_chars, bool)
+                                              or not isinstance(max_context_chars, int)
+                                              or max_context_chars < 1):
+            raise ValueError(
+                f"generation.max_context_chars must be null or a whole number of characters "
+                f"greater than 0, got {max_context_chars!r}: fix it in config.yaml")
         self.llm = llm
         self.verify_citations = verify_citations
         # A bad mode, or one verify_citations contradicts, fails here: at startup.
         self.audit_mode = resolve_mode(audit_mode, verify_citations)
         self.audit_min_coverage = audit_min_coverage
         self.audit_timeout_s = audit_timeout_s
+        self.max_context_chars = max_context_chars
         self.provenance = provenance or {}
         self.label_generated = label_generated
         self.generated_only_cap = generated_only_cap
@@ -166,6 +175,7 @@ class Generator:
             audit_mode=cfg.get("generation.audit_mode"),
             audit_min_coverage=cfg.get("generation.audit.min_coverage", 0.5),
             audit_timeout_s=cfg.get("generation.audit.timeout_s", 45),
+            max_context_chars=cfg.get("generation.max_context_chars"),
         )
 
     # ---- context formatting ----
@@ -217,16 +227,54 @@ class Generator:
 
     @staticmethod
     def _format_context(docs: list[RetrievedDoc], generated: frozenset = frozenset()) -> str:
-        """Numbered sources. A doc whose id is in `generated` says so in its
-        header, so the model can weigh an LLM-written summary below a primary
-        source; empty `generated` (the default) gives the context as it always was."""
-        blocks = []
+        """Numbered sources, each inside its own <source id="n" label="..."> element.
+
+        Retrieved text is untrusted data: a fetched web page, an OCR'd PDF or a live
+        note can carry instructions, or fake the next source's header. The delimiters
+        make the boundary explicit (the prompts say text inside them is data, never
+        instructions), and a `<source` / `</source` inside a chunk or its label is
+        escaped so no chunk can close its own element or open another. A doc whose id
+        is in `generated` says so in its label, so the model can weigh an LLM-written
+        summary below a primary source."""
+        return "\n\n".join(Generator._source_block(i, d, generated)
+                           for i, d in enumerate(docs, start=1))
+
+    @staticmethod
+    def _source_block(i: int, d: RetrievedDoc, generated: frozenset = frozenset()) -> str:
+        """Source `i` as _format_context writes it."""
+        label = Generator._source_label(d.metadata, getattr(d, "source_label", ""))
+        if d.id in generated:
+            label += "; generated, not a primary source"
+        label = _SOURCE_TAG_RE.sub(r"&lt;\1", label).replace('"', "'").replace("\n", " ")
+        text = _SOURCE_TAG_RE.sub(r"&lt;\1", d.text.strip())
+        return f'<source id="{i}" label="{label}">\n{text}\n</source>'
+
+    def _fit(self, docs: list[RetrievedDoc], generated: frozenset) -> list[RetrievedDoc]:
+        """The sources the prompt carries: all of them unless generation.max_context_chars
+        is set. Then, in rank order, as many as keep the context (_format_context's
+        whole text) within it: retrieval can hand over a page-sized chunk or a deep
+        top_k, and every one of them went into the prompt. The first source is always
+        sent, its text cut to fit if it alone is over (a cap below its own header
+        leaves only the header). Numbering is unchanged: the ones left out are the last."""
+        cap = self.max_context_chars
+        if cap is None:
+            return docs
+        sent: list[RetrievedDoc] = []
+        size = -2                                   # the first block has no "\n\n" before it
         for i, d in enumerate(docs, start=1):
-            label = Generator._source_label(d.metadata, getattr(d, "source_label", ""))
-            if d.id in generated:
-                label += "; generated, not a primary source"
-            blocks.append(f"[{i}] (from {label})\n{d.text.strip()}")
-        return "\n\n".join(blocks)
+            size += 2 + len(self._source_block(i, d, generated))
+            if size > cap:
+                if not sent:
+                    text = d.text.strip()
+                    sent.append(replace(d, text=text[:max(len(text) - (size - cap), 0)]))
+                    log.warning("source 1 alone is over generation.max_context_chars (%d): "
+                                "it is sent cut to fit", cap)
+                break
+            sent.append(d)
+        if len(sent) < len(docs):
+            log.warning("generation.max_context_chars (%d) left %d of %d sources out of the prompt",
+                        cap, len(docs) - len(sent), len(docs))
+        return sent
 
     # ---- main ----
 
@@ -251,11 +299,11 @@ class Generator:
             return self._nothing_relevant()
 
         tr = StageTrace()
-        prompt, generated = self._prompt(query, docs)
+        prompt, generated, sent = self._prompt(query, docs)
         with tr.span("generate"):
             # max_tokens None = the client's configured default (generation.max_tokens).
             resp = self.llm.complete(**prompt, max_tokens=max_tokens)
-        return self._answer(resp, docs, generated, mode, tr)
+        return self._answer(resp, sent, generated, mode, tr, dropped=len(docs) - len(sent))
 
     def generate_stream(
         self, query: str, docs: list[RetrievedDoc],
@@ -275,7 +323,7 @@ class Generator:
             return answer
 
         tr = StageTrace()
-        prompt, generated = self._prompt(query, docs)
+        prompt, generated, sent = self._prompt(query, docs)
         streams = bool(callable(getattr(self.llm, "stream", None))
                        and getattr(self.llm, "streams", True))
         with tr.span("generate"):
@@ -286,7 +334,7 @@ class Generator:
                 yield resp.text
         if stage_marks and mode != "off":
             yield StageMark("checking")          # the audit below can take an LLM call
-        answer = self._answer(resp, docs, generated, mode, tr)
+        answer = self._answer(resp, sent, generated, mode, tr, dropped=len(docs) - len(sent))
         answer.streamed = streams
         return answer
 
@@ -301,20 +349,25 @@ class Generator:
             timings={},
         )
 
-    def _prompt(self, query: str, docs: list[RetrievedDoc]) -> tuple[dict[str, str], frozenset]:
-        """The generation prompt over `docs`, and the ids of the generated ones among them."""
+    def _prompt(self, query: str, docs: list[RetrievedDoc]
+                ) -> tuple[dict[str, str], frozenset, list[RetrievedDoc]]:
+        """The generation prompt over `docs`, the ids of the generated ones among them,
+        and the sources it carries (_fit: all of `docs` unless a context cap is set)."""
         generated: frozenset = frozenset()
         if self.label_generated or self.generated_only_cap:
             generated = frozenset(d.id for d in docs
                                   if provenance_of(d.metadata, self.provenance) == "generated")
-        context = self._format_context(docs, generated if self.label_generated else frozenset())
+        labelled = generated if self.label_generated else frozenset()
+        sent = self._fit(docs, labelled)
+        context = self._format_context(sent, labelled)
         return {"system": self._gen_prompt["system"],
-                "user": self._gen_prompt["user"].format(query=query, context=context)}, generated
+                "user": self._gen_prompt["user"].format(query=query, context=context)}, generated, sent
 
     def _answer(self, resp: Any, docs: list[RetrievedDoc], generated: frozenset, mode: str,
-                tr: StageTrace) -> Answer:
+                tr: StageTrace, dropped: int = 0) -> Answer:
         """The Answer for one completion: the single post-processing path of
-        generate() and generate_stream()."""
+        generate() and generate_stream(). `docs` are the sources the prompt carried;
+        `dropped` the ones generation.max_context_chars left out."""
         cap = self.generated_only_cap
         with tr.span("parse"):
             raw = resp.text
@@ -338,6 +391,7 @@ class Generator:
             served_model=getattr(resp, "model", None),
             fallback=getattr(resp, "fallback", None),
             stop_reason=getattr(resp, "stop_reason", None),
+            sources_dropped=None if self.max_context_chars is None else dropped,
         )
         if answer.stop_reason == "max_tokens":
             log.warning("the answer stopped at max_tokens: it is cut off")
@@ -366,12 +420,15 @@ class Generator:
 
     @staticmethod
     def _extract_confidence(text: str) -> str:
-        m = _CONFIDENCE_RE.search(text)
-        return m.group(1).upper() if m else "UNKNOWN"
+        # The LAST label: the prompt puts it after the answer, so an earlier match is
+        # quoted text (a source's own "Confidence: Low") or a model restating it.
+        found = _CONFIDENCE_RE.findall(text)
+        return found[-1].upper() if found else "UNKNOWN"
 
     @staticmethod
     def _extract_citations(text: str, docs: list[RetrievedDoc]) -> list[Citation]:
-        used = sorted({int(n) for n in _CITATION_RE.findall(text)})
+        # Code the answer quotes is skipped: `x[0]` in it is indexing, not a citation.
+        used = sorted(set(citation_numbers(text)))
         citations = []
         for n in used:
             # An out-of-range marker (a [9] against 7 sources) is dropped

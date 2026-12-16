@@ -40,7 +40,7 @@ from pathlib import Path
 from eval.bench.configs import BASELINES
 from eval.bench.stats import bootstrap_ci, paired_diff_ci
 from src.prompts.loader import load_prompt
-from src.utils.citations import CITATION_RE
+from src.utils.citations import CITATION_RE, citation_numbers  # noqa: F401 (CITATION_RE: re-exported)
 
 SEED = 0
 CONFIDENCES = ("HIGH", "MEDIUM", "LOW", "UNKNOWN")
@@ -211,7 +211,8 @@ def judge_run(run_dir: Path, questions: dict, llm, data_dir: Path, progress=prin
         # Every marker in the text, not the generator's resolved list: that one
         # drops a [9] against 7 sources, which the judge still reads. A marker
         # past the sources points at nothing, so it never supports anything.
-        markers = sorted({int(n) for n in CITATION_RE.findall(r["answer"]["text"])})
+        # Code the answer quotes is skipped, as the generator skips it (`x[0]` is indexing).
+        markers = sorted(set(citation_numbers(r["answer"]["text"])))
         try:
             resp = llm.complete(system=system, user=user, temperature=0.0, max_tokens=600)
             verdict = parse_verdict(resp.text, len(q.nuggets), markers)

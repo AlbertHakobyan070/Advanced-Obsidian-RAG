@@ -184,6 +184,59 @@ def test_unknown_graph_option_raises():
     assert rag.search.calls == []                                     # refused before any search
 
 
+@pytest.mark.parametrize("kw, presets, configured", [
+    ({"rerank": "none"}, {}, None),                              # per call
+    ({"rerank": "NONE"}, {}, None),                              # any case: rerank() lowercases it
+    ({"preset": "p"}, {"p": {"rerank_mode": "none"}}, None),     # a preset (a profile fills `rerank`)
+    ({}, {}, "none"),                                            # retrieval.rerank_mode
+])
+def test_a_walk_refuses_rerank_none_before_any_search(kw, presets, configured):
+    """REGRESSION: the union rerank ran in the search's mode, and none only truncates:
+    search hits + walked chunks cut to top_k kept the search hits and dropped the walk,
+    while the echo still said graph true."""
+    rag = _rag(_Graph(walked_ids=["w1"]))
+    rag.presets = presets
+    if configured is not None:
+        rag.reranker.mode = configured
+    with pytest.raises(ValueError, match="^graph true cannot run with rerank none"):
+        rag.graph_search("q", graph={}, top_k=3, **kw)
+    assert rag.search.calls == [] and rag.reranker.calls == []
+
+
+def test_rerank_none_without_a_walk_and_a_scoring_call_over_a_configured_none_both_run():
+    rag = _rag()
+    rag.graph_search("q", graph=None, top_k=3, rerank="none")         # search alone: nothing to cut
+    assert rag.search.calls == [{"top_k": 3, "rerank": "none"}]
+    rag = _rag(_Graph(walked_ids=["w1"]))
+    rag.reranker.mode = "none"
+    rag.graph_search("q", graph={}, top_k=3, rerank="lexical")         # the call's mode wins
+    assert len(rag.reranker.calls) == 1
+
+
+def test_evidence_pack_answers_a_walk_with_rerank_none_with_its_400(monkeypatch):
+    """The refusal reaches POST /evidence_pack's 400, never a 500: whether the call says
+    rerank none or its profile does (the shipped fast profile is rerank none)."""
+    from pathlib import Path
+
+    from fastapi import HTTPException
+
+    import serve_api as S
+    from src.profiles import DEFAULT_PROFILES
+    from src.utils.config_loader import Config
+    rag = _rag(_Graph(walked_ids=["w1"]))
+    rag.graph.enabled = True                       # past the 503 that names graph.enabled
+    monkeypatch.setitem(S._STATE, "rag", rag)
+    monkeypatch.setitem(S._STATE, "cfg", Config({}, Path.cwd()))
+    monkeypatch.setitem(S._STATE, "profiles", DEFAULT_PROFILES)
+    for body in (S.EvidencePackIn(q="q", graph=True, rerank="none"),
+                 S.EvidencePackIn(q="q", graph=True, profile="fast")):
+        with pytest.raises(HTTPException) as exc_info:
+            S.evidence_pack(body)
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail.startswith("graph true cannot run with rerank none")
+    assert rag.search.calls == []
+
+
 def test_wikilinks_seed_the_walk_from_note_hits_and_seed_top_k_arrives():
     rag = _rag()
     rag.graph_search("q", graph={"wikilinks": True, "seed_top_k": 7}, top_k=3)

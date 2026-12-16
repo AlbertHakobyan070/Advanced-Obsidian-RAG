@@ -359,3 +359,114 @@ def test_retag_refuses_while_a_collection_is_building(world):
         assert world.data.joinpath(name).read_bytes() == raw       # not a byte moved
     assert not list(world.data.glob("*.bak"))
     assert "domain" not in world.main.get(ids=["a1"], include=["metadatas"])["metadatas"][0]
+
+
+# ---- review 0.36, item 8 ----
+
+@pytest.mark.parametrize("kind, status", [("index_append", "running"), ("ingest_pdfs", "queued"),
+                                          ("ingest_md", "running"), ("rebuild_bm25", "running"),
+                                          # review 0.36.x: the jobs the first list missed
+                                          ("versions_update", "running"), ("versions_update", "queued"),
+                                          ("index_rebuild", "queued"), ("build_hype", "running"),
+                                          ("graph_embed", "queued"), ("ocrstudio_ingest", "running"),
+                                          ("build_tantivy", "running")])
+def test_a_delete_waits_for_a_queued_or_running_index_writer(world, monkeypatch, kind, status):
+    """Only a re-embed (status building) was checked: a delete during an `index --append` or an
+    ingest was undone by the job's later batches (dense re-upserted, sparse rebuilt from the
+    cleaned JSONL: drift). 409 naming the job, before anything is deleted. The list missed the
+    other jobs that write what a delete rewrites: a versions update (chunk JSONLs, parents
+    sidecar), a full index, HyPE, the graph twin and an OCR Studio ingest."""
+    job = world.m.Job(id="busy1", kind=kind, argv=[], params={}, status=status)
+    monkeypatch.setitem(world.m._JOBS, job.id, job)
+
+    r = _delete(world)
+
+    assert r.status_code == 409, "the delete ran beside an index-writing job"
+    assert "busy1" in r.json()["error"] and kind in r.json()["error"]
+    assert (world.main.count(), world.eg2.count(), world.hype.count()) == (3, 3, 3)
+    for name, raw in world.files.items():
+        assert world.data.joinpath(name).read_bytes() == raw
+
+
+def test_finished_jobs_and_other_kinds_leave_a_delete_alone(world, monkeypatch):
+    for jid, kind, status in (("j1", "index_append", "done"), ("j2", "ingest_pdfs", "failed"),
+                              ("j3", "fetch_web", "running"), ("j4", "rebuild_bm25", "interrupted")):
+        monkeypatch.setitem(world.m._JOBS, jid, world.m.Job(id=jid, kind=kind, argv=[], params={},
+                                                            status=status))
+    assert _delete(world).status_code == 200
+
+
+@pytest.mark.parametrize("kind", ["rebuild_bm25", "build_tantivy"])
+def test_a_queued_sparse_rebuild_does_not_block_a_delete(world, monkeypatch, kind):
+    """A rebuild still waiting in the queue (behind a job that does not block deletes) only reads
+    what the delete leaves, when it runs, so it does not block. In practice an idle worker starts
+    the rebuild a delete queues within milliseconds, and a running one does block (the parametrized
+    test above, and the running-rebuild test below): delete several documents in one request."""
+    monkeypatch.setitem(world.m._JOBS, "q1", world.m.Job(id="q1", kind=kind, argv=[], params={},
+                                                         status="queued"))
+    r = _delete(world)
+    assert r.status_code == 200, f"a queued {kind} blocked the delete: {r.json()}"
+    assert _ids(world.main, "a.md") == []
+
+
+def test_a_rebuild_still_waiting_behind_another_job_does_not_block_a_second_delete(world, monkeypatch):
+    """A rebuild still waiting behind another job does not block. The stand-in queue is a worker
+    busy with a job that does not block a delete (a web fetch, an eval run): the first delete's
+    rebuild_bm25 waits in it (and never runs here, so no real rebuild_bm25.py starts), the second
+    delete goes ahead, and the waiting rebuild reads what both left. With an idle worker the rebuild
+    is running by then, and the second delete is a 409 (the next test)."""
+    queued = []
+    monkeypatch.setattr(world.m, "_JOBS", {})
+    monkeypatch.setattr(world.m, "_ORDER", [])
+    monkeypatch.setattr(world.m, "_QUEUE", SimpleNamespace(put=queued.append))
+    monkeypatch.setattr(world.m, "_write_job_record", lambda job: None)
+    client = TestClient(world.m.app, base_url="http://127.0.0.1")
+
+    first = client.post("/api/documents/delete", json={"source_files": ["a.md"], "rebuild": True})
+    second = client.post("/api/documents/delete", json={"source_files": ["b.md"], "rebuild": True})
+
+    assert first.status_code == 200 and first.json()["rebuild_job"]
+    assert second.status_code == 200, f"the first delete's queued rebuild blocked it: {second.json()}"
+    assert [world.m._JOBS[j].kind for j in queued] == ["rebuild_bm25", "rebuild_bm25"]
+    assert all(world.m._JOBS[j].status == "queued" for j in queued)
+    assert world.main.count() == 0
+
+
+def test_a_delete_meets_the_first_ones_rebuild_running_and_is_refused_naming_it(world, monkeypatch):
+    """What the console really meets. Its Delete always sends rebuild: true, and an idle worker
+    starts that rebuild_bm25 within milliseconds, so the next delete finds it RUNNING: a reader of
+    the JSONLs the delete would rewrite (on Windows it holds one open, and the replace would fail
+    after Chroma had already lost the rows). A 409 naming it, nothing of b.md touched, until it ends."""
+    queued = []
+    monkeypatch.setattr(world.m, "_JOBS", {})
+    monkeypatch.setattr(world.m, "_ORDER", [])
+    monkeypatch.setattr(world.m, "_QUEUE", SimpleNamespace(put=queued.append))
+    monkeypatch.setattr(world.m, "_write_job_record", lambda job: None)
+    client = TestClient(world.m.app, base_url="http://127.0.0.1")
+
+    first = client.post("/api/documents/delete", json={"source_files": ["a.md"], "rebuild": True})
+    job = world.m._JOBS[first.json()["rebuild_job"]]
+    job.status = "running"                       # what _worker sets as it takes the job off the queue
+    second = client.post("/api/documents/delete", json={"source_files": ["b.md"], "rebuild": True})
+
+    assert second.status_code == 409, "a delete ran beside the first one's running rebuild"
+    assert f"job {job.id} (rebuild_bm25, running)" in second.json()["error"]
+    assert _ids(world.main, "b.md") == ["b1"] and _ids(world.eg2, "b.md") == ["b1"]
+    assert world.data.joinpath("pdf_chunks.jsonl").read_bytes() == world.files["pdf_chunks.jsonl"]
+    assert queued == [job.id]                    # the refused delete queued no rebuild of its own
+    job.status = "done"                          # finished: the same delete now goes ahead
+    third = client.post("/api/documents/delete", json={"source_files": ["b.md"], "rebuild": True})
+    assert third.status_code == 200 and _ids(world.main, "b.md") == []
+
+
+def test_a_chroma_failure_part_way_is_a_500_saying_what_may_be_gone(world, monkeypatch):
+    """It answered 200 with ok: false, though the other collections may already have lost the
+    rows: now the answer the canvas and OCR Studio replaces give (_chroma_delete_failed)."""
+    def boom(sources):
+        raise RuntimeError("injected failure")
+    monkeypatch.setattr(world.m, "_chroma_delete_by_source", boom)
+
+    r = _delete(world)
+
+    assert r.status_code == 500, "a part-way Chroma failure still answered 200"
+    assert "part way" in r.json()["error"] and "injected failure" in r.json()["error"]

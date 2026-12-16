@@ -29,6 +29,7 @@ from src.embeddings.sidecar import make_sidecar, sidecar_path, write_sidecar
 from src.index_ops import DROP, rewrite_jsonl
 from src.ingestion.canvas_loader import decode_canvas_files, encode_canvas_edge
 from src.ocr_studio.pages import doc_key
+from src.utils import atomic_io
 from src.utils.chroma_client import persistent_client
 from src.utils.config_loader import Config
 
@@ -87,7 +88,7 @@ def test_rewrite_jsonl_passes_untouched_lines_through_byte_for_byte(tmp_path):
     assert path.read_bytes() == b"\n".join(expected)              # r2 gone, the rest verbatim
     (bak,) = [p for p in tmp_path.iterdir() if p.name.startswith("a_chunks.jsonl.t-")]
     assert bak.name.endswith(".bak") and bak.read_bytes() == original
-    assert not (tmp_path / "a_chunks.jsonl.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
     # the backup name can never join the sparse union
     assert not bak.name.endswith("_chunks.jsonl")
 
@@ -120,7 +121,7 @@ def test_a_second_rewrite_in_the_same_second_raises_and_leaves_the_file(tmp_path
         rewrite_jsonl(path, lambda r: dict(r, text="two") if r["doc_id"] == "r1" else None)
 
     assert path.read_bytes() == after_first                       # the failed rewrite changed nothing
-    assert not (tmp_path / "chunks.jsonl.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_a_fix_that_returns_a_non_record_is_an_error(tmp_path):
@@ -129,7 +130,32 @@ def test_a_fix_that_returns_a_non_record_is_an_error(tmp_path):
     with pytest.raises(TypeError, match="dict, None or DROP"):
         rewrite_jsonl(path, lambda r: "oops")
     assert path.read_bytes() == _row("r1") + b"\n"
-    assert not (tmp_path / "chunks.jsonl.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_rewrite_jsonl_puts_the_new_file_on_disk_before_it_replaces_the_old(tmp_path, monkeypatch):
+    """A rename can reach the disk before the data it points at: after a power cut the chunk
+    file is then zero-length, and the JSONLs cannot be regenerated. The tmp is fsynced whole
+    first; a pass that changes nothing writes nothing and syncs nothing."""
+    path = tmp_path / "a_chunks.jsonl"
+    path.write_bytes(_row("r1") + b"\n" + _row("k1") + b"\n")
+    events, real_fsync, real_replace = [], os.fsync, os.replace
+
+    def fsync(fd):
+        events.append(("fsync", os.fstat(fd).st_size))
+        real_fsync(fd)
+
+    def replace(src, dst):
+        events.append(("replace", Path(src).name))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(index_ops.os, "fsync", fsync)
+    monkeypatch.setattr(index_ops.os, "replace", replace)
+    assert rewrite_jsonl(path, _fix) == 1
+    assert events == [("fsync", path.stat().st_size), ("replace", atomic_io._tmp_path(path).name)]
+    events.clear()
+    assert rewrite_jsonl(path, lambda r: None) == 0
+    assert events == []
 
 
 # ---- discovery --------------------------------------------------------------------

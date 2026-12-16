@@ -19,15 +19,19 @@ reaches the other collections and the HyPE sidecar again.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import time
 from collections import Counter
 from pathlib import Path
 
 from src import index_ops
+from src.utils.atomic_io import _replace, _swap_error, _tmp_path
 from src.versioning.scan import (
-    indexed_sources, lane_exts, lane_of, load_scan, resolve_file, sha256_of, vault_root)
+    indexed_sources, inside_vault, lane_exts, lane_of, load_scan, resolve_file, sha256_of, twins_why, vault_root)
 from src.versioning.state import (
     VersioningError, history_dir, iso, iso_or_none, keep_of, load_state, locked_state, norm_key, prune,
-    recorded, require_enabled)
+    recorded, require_enabled, write_meta)
 
 CLASSES = ("keep", "meta_only", "reembed", "new", "vanished")
 LABEL_KEYS = ("domain", "course_name", "course_code", "tags")
@@ -151,6 +155,22 @@ def _client(cfg, client):
     return client
 
 
+def _same_key(vault: Path, path: Path, folders: dict) -> list[str]:
+    """Vault-relative paths of the files in `path`'s folder whose names have its norm key. Two or
+    more are distinct files to the disk (NFC and NFD names on NTFS, case on a case-sensitive
+    disk) but one key to versioning: one record and one history for both. `folders` caches each
+    folder's names by key for one plan (update all modified lists a folder once, not per file).
+    ponytail: its folder only; two folders whose names differ by case alone, on a case-sensitive
+    disk, pass."""
+    if path.parent not in folders:
+        by = folders[path.parent] = {}
+        with os.scandir(path.parent) as it:
+            for e in it:
+                if e.is_file():
+                    by.setdefault(norm_key(e.name), []).append((path.parent / e.name).relative_to(vault).as_posix())
+    return sorted(folders[path.parent].get(norm_key(path.name), []))
+
+
 def _targets(cfg, files, every: bool, state: str) -> list[str]:
     """The source files an operation covers: the names given, each in the spelling the newest
     scan knows it by, or every `state` file of the newest scan (modified: never a pdf)."""
@@ -173,7 +193,7 @@ def _plan(cfg, s: dict, targets: list[str], allow_unknown: bool, col) -> list[di
     vault, exts = vault_root(cfg), lane_exts(cfg)
     records = load_state(cfg)["files"]
     stored_all = fetch_indexed(col, targets)
-    out = []
+    out, folders = [], {}
     for sf in targets:
         key = norm_key(sf)
         stored = stored_all.get(key, {})
@@ -185,6 +205,9 @@ def _plan(cfg, s: dict, targets: list[str], allow_unknown: bool, col) -> list[di
             lane = lane_of(Counter(m.get("file_type") for _t, m in stored.values()).most_common(1)[0][0], sf, exts)
         rec = records.get(key)
         path = resolve_file(vault, sf)
+        if not inside_vault(vault, sf):     # one answer whether or not a file is there (resolve_file)
+            e["why_not"] = "outside the vault: name a file by its path relative to the vault folder"
+            continue
         if not stored:
             e["why_not"] = ("not on disk and not indexed" if path is None
                             else "new: not indexed (ingest it first)")
@@ -194,6 +217,10 @@ def _plan(cfg, s: dict, targets: list[str], allow_unknown: bool, col) -> list[di
             continue
         if path is None:
             e["why_not"] = "not on disk: missing, or moved (main.py relocate moves an indexed file)"
+            continue
+        same = _same_key(vault, path, folders)
+        if len(same) > 1:
+            e["why_not"] = twins_why(same)
             continue
         if not recorded(rec) and not allow_unknown:
             e["why_not"] = "unknown: indexed with no record; pass allow_unknown, or adopt it first"
@@ -267,18 +294,60 @@ def _terminator(path: Path) -> bytes:
     return b"\r\n" if i > 0 and head[i - 1:i] == b"\r" else b"\n"
 
 
-def _append(path: Path, records: list[dict], end: bytes) -> None:
-    if not records:
-        return
-    with open(path, "rb+") as f:
-        f.seek(0, 2)
-        if f.tell():
-            f.seek(-1, 2)
-            last = f.read(1)
-            f.seek(0, 2)
-            if last != b"\n":
-                f.write(end)
-        f.write(b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + end for r in records))
+def _source(r) -> str | None:
+    """A chunk row's metadata source_file, when it is a string."""
+    sf = ((r.get("metadata") or {}) if isinstance(r, dict) else {}).get("source_file")
+    return sf if isinstance(sf, str) else None
+
+
+def _swap_jsonl(path: Path, drop, rows: list[dict]) -> int:
+    """Rewrite `path` in ONE atomic step: its lines but those `drop(record)` is true for, then
+    `rows` in the file's own line ending. Returns how many lines went. A drop and an append
+    done as two writes left, when a run died between them, a file with a document's rows gone
+    and not re-added; here a crash leaves the file wholly old or wholly new. Lines are split,
+    parsed and passed through as index_ops.rewrite_jsonl does, and the same way: a temp file,
+    fsynced, the original copied to rewrite_jsonl's .bak name (tag versions), then replaced (atomic_io._replace, which retries a briefly locked file),
+    and only when something changed. rewrite_jsonl itself replaces or drops lines only: it
+    cannot append."""
+    end = _terminator(path)
+    tmp = _tmp_path(path)
+    n, last = 0, b"\n"
+    # This call's own temp file, made exclusively and before the try, so the finally deletes
+    # only a temp this call made (index_ops.rewrite_jsonl says why). `out` is entered first:
+    # closed even when `path` cannot be opened, so that delete works on Windows too.
+    out = open(tmp, "xb")
+    try:
+        with out, open(path, "rb") as f:
+            for raw in f:
+                if raw.strip():
+                    try:
+                        rec = json.loads(raw.decode("utf-8", errors="replace"))
+                    except json.JSONDecodeError:
+                        rec = None
+                    if isinstance(rec, dict) and drop(rec):
+                        n += 1
+                        continue
+                out.write(raw)
+                last = raw[-1:]
+            if rows and last != b"\n":
+                out.write(end)
+            out.write(b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + end for r in rows))
+            if n or rows:
+                out.flush()
+                os.fsync(out.fileno())
+        if n or rows:
+            bak = path.with_name(f"{path.name}.versions-{time.strftime('%Y%m%d-%H%M%S')}.bak")
+            if bak.exists():
+                raise FileExistsError(f"{bak} exists: {path.name} was rewritten twice inside one second. "
+                                      f"Retry in a second; {path.name} is as it was.")
+            shutil.copy2(path, bak)
+            try:
+                _replace(tmp, path)             # atomic_io's retries: index_ops.rewrite_jsonl says why
+            except OSError as e:                # the finally below deletes tmp: say so
+                raise _swap_error(e, tmp, path, kept=False) from e
+    finally:
+        tmp.unlink(missing_ok=True)
+    return n
 
 
 def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = False,
@@ -306,14 +375,20 @@ def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = Fa
     docs = [p["_detail"] for p in planned]
     keys = {d["key"] for d in docs}
 
-    # -- every chunk JSONL row of the documents, read before anything is written
+    # -- every chunk JSONL row of the documents, read before anything is written. A row is a
+    # document's when its source_file is one of the exact spellings fetch_indexed asked Chroma for
+    # (graph_expand._forms), never by norm key: a key can fold names that are distinct files, and
+    # selecting by it dropped another file's rows from the JSONLs, BM25 and the other
+    # collections, while the active collection (fetched by exact spelling) kept them.
+    from src.retrieval.graph_expand import _forms
+    owner = {f: d["key"] for d in docs for f in _forms(d["sf"])}
     old = {k: [] for k in keys}
     per_file = {k: Counter() for k in keys}
     jsonls = {p.name: p for p in index_ops.chunk_jsonls(cfg)}
     for name, p in jsonls.items():
         for rec in E.iter_jsonl_records(p):
-            k = norm_key(((rec.get("metadata") or {}) if isinstance(rec, dict) else {}).get("source_file", ""))
-            if k in keys:
+            k = owner.get(_source(rec))
+            if k is not None:
                 old[k].append(rec)
                 per_file[k][name] += 1
     lost = [d["sf"] for d in docs if not old[d["key"]]]
@@ -339,19 +414,43 @@ def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = Fa
             raise VersioningError(f"{active} holds nothing to update: build the index first")
     now = iso()
 
-    # -- 1. history: the old JSONL rows of every document whose rows change
-    hist: dict[str, dict] = {}
+    # -- 1. history: the old JSONL rows of every document whose rows change, saved as a new
+    # version and recorded at once, with pending_n naming it until step 7 writes the record. The
+    # entry used to wait for step 7: a run killed after the JSONLs held the new rows left an
+    # <n>.jsonl no record listed, and its re-run saved nothing (the rows already matched), so it
+    # failed for good on the folder write_meta could not remove, or recorded the version before
+    # and let the next update overwrite this one. pending_n tells a re-run the version is saved:
+    # it neither saves it again (from rows that may be half new by then) nor loses it. The files
+    # go first, then one lock records the batch: a crash between leaves a file no record lists,
+    # which the re-run writes again under the same n.
+    hist: dict[str, int] = {}
+    saved: dict[str, dict] = {}
     from src.ocr_studio.pages import atomic_write
     for d in docs:
         rec = d["rec"] or {}
+        if rec.get("pending_n"):
+            hist[d["key"]] = rec["pending_n"]
+            continue
         if keep_of(rec, s["keep_history"]) == 0 or _canon(old[d["key"]]) == _canon(d["rows"]):
             continue
         n = max((h["n"] for h in rec.get("history") or []), default=0) + 1
         atomic_write(history_dir(cfg, d["key"]) / f"{n}.jsonl", b"".join(
             json.dumps(r, ensure_ascii=False).encode("utf-8") + b"\n" for r in old[d["key"]]))
-        hist[d["key"]] = {"n": n, "sha256": rec.get("sha256"), "size": rec.get("size"),
-                          "mtime_ns": rec.get("mtime_ns"), "indexed_at": rec.get("indexed_at"),
-                          "replaced_at": now, "chunks": len(old[d["key"]])}
+        hist[d["key"]] = n
+        saved[d["key"]] = {"n": n, "sha256": rec.get("sha256"), "size": rec.get("size"),
+                           "mtime_ns": rec.get("mtime_ns"), "indexed_at": rec.get("indexed_at"),
+                           "replaced_at": now, "chunks": len(old[d["key"]])}
+    if saved:
+        with locked_state(cfg) as st:
+            for d in docs:
+                if d["key"] not in saved:
+                    continue
+                rec = st["files"].setdefault(d["key"], {     # unknown (allow_unknown): a stub holds it
+                    "source_file": d["sf"], "lane": d["lane"], "size": None, "mtime_ns": None, "sha256": None,
+                    "indexed_at": None, "basis": None, "keep_history": None, "history": []})
+                rec["history"] = list(rec.get("history") or []) + [saved[d["key"]]]
+                rec["pending_n"] = saved[d["key"]]["n"]
+                write_meta(cfg, d["key"], rec)
 
     # -- 2. every OTHER collection loses the ids whose old text it holds
     stale = sorted(set().union(*(d["stale"] for d in docs)))
@@ -408,11 +507,10 @@ def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = Fa
     md = [d for d in docs if d["lane"] == "md"]
     pp = index_ops.parents_path(cfg)
     if md and pp.exists():
-        md_keys, end = {d["key"] for d in md}, _terminator(pp)
-        dropped = index_ops.rewrite_jsonl(pp, lambda r: index_ops.DROP if norm_key(
-            r.get("source_file", "")) in md_keys else None, tag="versions")
+        md_forms = {f for d in md for f in _forms(d["sf"])}        # exact spellings, as the JSONL rows
         new_parents = [p for d in md for p in d["parents"]]
-        _append(pp, new_parents, end)
+        dropped = _swap_jsonl(pp, lambda r: isinstance(r.get("source_file"), str) and r["source_file"] in md_forms,
+                              new_parents)
         sidecars["parents"] = {"dropped": dropped, "added": len(new_parents)}
     hype = cfg.path("paths.chunks_file").parent / index_ops.HYPE_SIDECAR
     if hype.exists():
@@ -442,16 +540,16 @@ def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = Fa
                             else f"its re-embed top-up (main.py index --rebuild-into {name} --embedding "
                                  f"<the provider it was built with>) restores them"))
 
-    # -- 5. chunk JSONLs: one rewrite per file drops the old rows; the new ones go where most were
+    # -- 5. chunk JSONLs: each file changes in one atomic step (_swap_jsonl), losing the batch's
+    # old rows and gaining the new rows of each document it held most of. Dropping in every file
+    # before appending to any left, when a run died between, files with a document's rows gone
+    # and not re-added: the re-run found no JSONL row of it and refused for good. Now a file is
+    # wholly old or wholly new, and the re-run reads the old rows from the files still old.
     names = sorted({n for k in keys for n in per_file[k]})
-    ends = {n: _terminator(jsonls[n]) for n in names}
-    dropped = {n: index_ops.rewrite_jsonl(jsonls[n], lambda r: index_ops.DROP if norm_key(
-        (r.get("metadata") or {}).get("source_file", "")) in keys else None, tag="versions") for n in names}
     appended: dict[str, list] = {}
     for d in docs:
         appended.setdefault(per_file[d["key"]].most_common(1)[0][0], []).extend(d["rows"])
-    for n, rows in appended.items():
-        _append(jsonls[n], rows, ends[n])
+    dropped = {n: _swap_jsonl(jsonls[n], lambda r: _source(r) in owner, appended.get(n, [])) for n in names}
 
     # -- 6. one sparse rebuild for the batch
     sparse = E.build_sparse_union(cfg.path("paths.chunks_file"), cfg.path("paths.bm25_index"),
@@ -465,12 +563,15 @@ def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = Fa
             size, mt, sha = d["fp"]
             rec = {"source_file": d["sf"], "lane": d["lane"], "size": size, "mtime_ns": mt, "sha256": sha,
                    "indexed_at": now, "basis": "recorded", "keep_history": prev.get("keep_history"),
-                   "history": list(prev.get("history") or []) + ([hist[d["key"]]] if d["key"] in hist else [])}
+                   "history": list(prev.get("history") or [])}         # step 1 recorded this update's version
             st["files"][d["key"]] = rec
-            pruned += prune(cfg, d["key"], rec, keep_of(rec, s["keep_history"]))
+            gone, left = prune(cfg, d["key"], rec, keep_of(rec, s["keep_history"]))
+            pruned += gone
+            if left:
+                notes.append(f"{d['sf']}: no kept version lists {', '.join(left)}: left in place")
     return {"ok": True,
             "files": [{**{k: v for k, v in p.items() if k != "_detail"},
-                       "history_n": hist.get(p["_detail"]["key"], {}).get("n")} for p in planned],
+                       "history_n": hist.get(p["_detail"]["key"])} for p in planned],
             "totals": pub["totals"], "embedded": len(embeds), "collections": collections,
             "jsonl": {"dropped": dropped, "appended": {n: len(r) for n, r in appended.items()}},
             "sidecars": sidecars, "sparse_rows": sparse, "history_pruned": pruned, "notes": notes}
@@ -546,7 +647,8 @@ def adopt(cfg, files=None, all_unknown: bool = False, verify: bool = False, clie
 def set_keep(cfg, files, keep) -> dict:
     """A document's own history depth (None = versioning.keep_history), pruned at once. A
     document with no record yet gets a keep-only one (basis null), if the newest scan shows
-    it indexed. Returns {ok, updated, pruned}."""
+    it indexed. Returns {ok, updated, pruned}, plus leftovers: the files a history folder
+    that has no version left still holds (write_meta), when there are any."""
     s = require_enabled(cfg)
     if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
         raise VersioningError(f"keep must be a whole number >= 0, or null for versioning.keep_history; got {keep!r}")
@@ -555,7 +657,7 @@ def set_keep(cfg, files, keep) -> dict:
         raise VersioningError("name at least one source file")
     got = load_scan(cfg)
     seen = got[1]["files"] if got else {}
-    pruned = 0
+    pruned, leftovers = 0, []
     with locked_state(cfg) as st:
         keys = [norm_key(f) for f in files]
         for f, key in zip(files, keys):
@@ -571,8 +673,10 @@ def set_keep(cfg, files, keep) -> dict:
                                           "mtime_ns": None, "sha256": None, "indexed_at": None, "basis": None,
                                           "keep_history": None, "history": []}
             rec["keep_history"] = keep
-            pruned += prune(cfg, key, rec, keep_of(rec, s["keep_history"]))
-    return {"ok": True, "updated": len(set(keys)), "pruned": pruned}
+            gone, left = prune(cfg, key, rec, keep_of(rec, s["keep_history"]))
+            pruned += gone
+            leftovers += left
+    return {"ok": True, "updated": len(set(keys)), "pruned": pruned, **({"leftovers": leftovers} if leftovers else {})}
 
 
 def history(cfg, source_file: str) -> dict:
@@ -601,10 +705,15 @@ def history_version(cfg, source_file: str, n: int) -> dict:
 
 def record_append(cfg, jsonl: Path, started_ns: int) -> str | None:
     """After a successful `index --append <jsonl>` with versioning on: record every source in
-    the file whose vault file exists and was last written before the cutoff, basis recorded.
-    The cutoff is the earlier of the process start and the JSONL's own mtime (the ingest that
-    wrote it ran in an earlier process), so a file edited during or after its own ingest gets no
-    record and stays unknown or modified. None when versioning is off (nothing else is read)."""
+    the file whose vault file exists and was last written before the cutoff, basis recorded; a
+    file written since gets no record and stays unknown or modified. None when versioning is off
+    (nothing else is read).
+
+    The cutoff is the earlier of `started_ns` and the JSONL's own mtime. Only the start of the
+    ingest that wrote the JSONL (it read the files after that) keeps an edit made while that
+    ingest ran from being recorded. Given a later time, such as the index process's own start,
+    the cutoff is the JSONL's mtime, when the ingest finished writing, and a file edited after
+    the ingest read it but before then is recorded with bytes its rows did not come from."""
     if not cfg.get("versioning.enabled", False):
         return None
     require_enabled(cfg)                # on: the whole block must be valid

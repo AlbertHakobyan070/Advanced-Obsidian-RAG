@@ -38,6 +38,57 @@ def test_key_normalises_whitespace_only():
     assert k("q", "p", "m", 0.3) != k("q", "p", "m", 0.0)
 
 
+def _old_key(question, prompt_fp, model, temperature):
+    """The key as it was before it named the backend: what every stored entry was written under."""
+    import hashlib
+    import json
+    blob = json.dumps([" ".join(question.split()), prompt_fp, model, float(temperature)], ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def test_key_names_the_backend_and_endpoint_when_the_client_does():
+    k = HydeCache.make_key
+    base = k("q", "p", "m", 0.3)
+    assert base == _old_key("q", "p", "m", 0.3) == k("q", "p", "m", 0.3, backend="", base_url="")
+    assert k("q", "p", "m", 0.3, backend="a") != base
+    assert k("q", "p", "m", 0.3, backend="a") != k("q", "p", "m", 0.3, backend="b")
+    assert (k("q", "p", "m", 0.3, backend="a", base_url="http://x/v1")
+            != k("q", "p", "m", 0.3, backend="a", base_url="http://y/v1"))
+
+
+def test_two_backends_serving_one_model_label_draft_separately(tmp_path):
+    cache = HydeCache(tmp_path / "h.sqlite")
+    a, b = FakeLLM("draft from a"), FakeLLM("draft from b")
+    a.backend, a.base_url = "freellmapi", "http://localhost:3001/v1"
+    b.backend, b.base_url = "openrouter", "https://openrouter.ai/api/v1"
+    ha, hb = HyDE(a, enabled=True, cache=cache), HyDE(b, enabled=True, cache=cache)
+    assert ha.expand_with_info("explain arima") == ("explain arima\n\ndraft from a", "miss")
+    assert hb.expand_with_info("explain arima") == ("explain arima\n\ndraft from b", "miss")
+    assert ha.expand_with_info("explain arima") == ("explain arima\n\ndraft from a", "hit")
+    a.base_url = "http://elsewhere:3001/v1"                # the same backend, re-pointed
+    assert ha.expand_with_info("explain arima")[1] == "miss" and a.calls == 2
+
+
+def test_the_replay_store_keeps_its_old_key_so_the_bench_drafts_still_hit(tmp_path):
+    class Replay(FakeLLM):                  # what src/llm/replay.py exposes: a provider and a label
+        provider, model = "replay", "sonnet-agents"
+    cache = HydeCache(tmp_path / "h.sqlite")
+    llm = Replay()
+    hyde = HyDE(llm, enabled=True, cache=cache)
+    cache.put(_old_key("explain arima", hyde._prompt_fp, "sonnet-agents", hyde._temperature), "stored draft")
+    assert hyde.expand_with_info("explain arima") == ("explain arima\n\nstored draft", "hit")
+    assert llm.calls == 0
+
+
+def test_an_llm_client_exposes_its_endpoint_for_the_key():
+    import pytest
+    pytest.importorskip("openai")
+    from src.llm.llm_client import LLMClient
+    llm = LLMClient(provider="openai", model="m", api_key="x", base_url="http://127.0.0.1:9/v1",
+                    backend="freellmapi")
+    assert (llm.backend, llm.base_url) == ("freellmapi", "http://127.0.0.1:9/v1")
+
+
 def test_roundtrip_and_persistence(tmp_path):
     c = HydeCache(tmp_path / "h.sqlite")
     c.put("k1", "text")

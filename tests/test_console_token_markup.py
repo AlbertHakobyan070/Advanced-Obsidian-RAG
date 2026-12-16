@@ -37,7 +37,10 @@ def test_the_helpers_exist_and_keep_the_token_in_the_ledger_namespace():
     # only the token guard's 401 asks for the token, and the caller still gets an unread body
     assert 'why.guard!=="token"' in fetcher and "r.clone().json()" in fetcher
     assert fetcher.index('why.guard!=="token"') < fetcher.index("uiPrompt(")
-    assert "localStorage.setItem(TOKEN_KEY,t)" in fetcher
+    # per tab session, never on disk: a token in localStorage outlives the tab
+    assert "sessionStorage.setItem(TOKEN_KEY,t)" in fetcher
+    assert "localStorage.setItem(TOKEN_KEY" not in HTML
+    assert "return sessionStorage.getItem(TOKEN_KEY)" in _function("apiToken")
 
 
 def test_every_request_goes_through_authfetch():
@@ -67,7 +70,20 @@ def test_the_token_never_goes_into_a_url_and_can_be_forgotten():
     assert not re.search(r"[?&]token=|TOKEN_KEY\)\+|apiToken\(\)\+", HTML)
     assert 'id="token-forget"' in HTML
     handler = re.search(r'\$\("#token-forget"\)\.onclick=.*', HTML).group(0)
-    assert "localStorage.removeItem(TOKEN_KEY)" in handler and "tokenDeclined=false" in handler
+    assert "sessionStorage.removeItem(TOKEN_KEY)" in handler and "tokenDeclined=false" in handler
+    assert "localStorage.removeItem(TOKEN_KEY)" in handler       # an older console's copy too
+
+
+def test_the_token_wording_says_it_is_kept_for_this_tab_only():
+    """sessionStorage is per tab: the dialog, the forget toast and the button must not promise that
+    the browser keeps it. A new tab asks again, and forgetting it here leaves other tabs' copies."""
+    assert "it is kept for this tab only, and a new tab asks for it again." in _function("authFetch")
+    forget = re.search(r'\$\("#token-forget"\)\.onclick=.*(?:\n.*){2}', HTML).group(0)
+    assert '"API token forgotten in this tab: ' in forget
+    assert '"No API token is kept for this tab: each tab keeps its own, and a new tab asks for it again"' in forget
+    assert 'title="Remove the API token this tab kept after the server asked for it' in HTML
+    for stale in ("kept in this browser only", "stored in this browser", "this browser kept"):
+        assert stale not in HTML, stale
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -79,8 +95,11 @@ def test_concurrent_401s_raise_one_token_prompt_and_all_retry_on_its_answer():
     block = HTML[start:HTML.index("\n}\n", HTML.index("async function authFetch(")) + 2]
     harness = """
       const store = new Map(), waiting = [], sent = [];
-      const localStorage = {getItem: k => store.has(k) ? store.get(k) : null,
-                            setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)};
+      const sessionStorage = {getItem: k => store.has(k) ? store.get(k) : null,
+                              setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)};
+      const disk = new Map();
+      const localStorage = {getItem: k => disk.has(k) ? disk.get(k) : null,
+                            setItem: (k, v) => disk.set(k, String(v)), removeItem: k => disk.delete(k)};
       let asks = 0;
       const uiPrompt = () => { asks++; return new Promise(res => waiting.push(res)); };
       const answer = v => waiting.splice(0).forEach(res => res(v));
@@ -91,8 +110,8 @@ def test_concurrent_401s_raise_one_token_prompt_and_all_retry_on_its_answer():
         if (url === "/other") return resp(401, {});                    // a 401 the token guard did not send
         return auth === "Bearer good" ? resp(200, {ok: true}) : resp(401, {guard: "token"});
       };
-      const load = () => new Function("localStorage", "fetch", "uiPrompt", __BLOCK__ +
-        "; return {authFetch, declined: () => tokenDeclined};")(localStorage, fetch, uiPrompt);
+      const load = () => new Function("localStorage", "sessionStorage", "fetch", "uiPrompt", __BLOCK__ +
+        "; return {authFetch, declined: () => tokenDeclined};")(localStorage, sessionStorage, fetch, uiPrompt);
       const tick = () => new Promise(r => setTimeout(r, 0));
       (async () => {
         const out = {};
@@ -109,6 +128,10 @@ def test_concurrent_401s_raise_one_token_prompt_and_all_retry_on_its_answer():
         await tick(); answer(null);
         out.declined = {statuses: (await Promise.all([c, d])).map(r => r.status), asks, flag: p.declined()};
         out.declined.later = {status: (await p.authFetch("/e", {})).status, asks};
+        // an older console's token in localStorage moves to the session once, and leaves the disk
+        store.clear(); disk.set("ledger-api-token", "good"); asks = 0; p = load();
+        out.migrated = {status: (await p.authFetch("/f", {})).status, asks,
+                        session: store.get("ledger-api-token"), disk: disk.has("ledger-api-token")};
         console.log(JSON.stringify(out));
       })();
     """.replace("__BLOCK__", json.dumps(block))
@@ -121,3 +144,4 @@ def test_concurrent_401s_raise_one_token_prompt_and_all_retry_on_its_answer():
     assert o["not_the_guard"] == {"status": 401, "asks": 1}               # no token can fix that one
     assert o["declined"] == {"statuses": [401, 401], "asks": 1, "flag": True,
                              "later": {"status": 401, "asks": 1}}
+    assert o["migrated"] == {"status": 200, "asks": 0, "session": "good", "disk": False}

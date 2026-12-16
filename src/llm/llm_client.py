@@ -104,10 +104,66 @@ _NONSTREAMING_MAX_TOKENS = 128_000 * 600 // 3600
 # An OpenAI-compatible finish_reason in Anthropic's names, as LLMResponse.usage does for
 # its keys. Any other value passes through as it came.
 _STOP_REASONS = {"stop": "end_turn", "length": "max_tokens"}
+# How long one attempt may wait for a reply (seconds; for a stream, between two chunks)
+# and how many times a failed attempt is retried. The SDK defaults are 600 s and 2
+# retries: three attempts, up to 30 minutes in which a backend that accepts the
+# connection and never answers holds one API worker, and a burst of them can hold the
+# whole pool. A `providers:` entry, or the role (<role>.timeout_s / <role>.max_retries,
+# which wins), sets its own. A per-call timeout (complete(timeout=)) still bounds one call.
+DEFAULT_TIMEOUT_S = 300.0
+DEFAULT_MAX_RETRIES = 1
+
+
+def _plain_request_limit(timeout) -> int:
+    """The most max_tokens a plain request may ask for under the client's `timeout` (an
+    httpx.Timeout, or seconds), by the SDK's own estimate behind _NONSTREAMING_MAX_TOKENS:
+    128,000 tokens an hour. A plain request's timeout bounds the whole reply, so one
+    expected to take longer would time out and be retried at full cost: at the default
+    300 s that is anything above 10,666 (a knowledge-map role's 6,000 max_tokens plus
+    8,000 of thinking_headroom is expected to take about 394 s). Never above the SDK's
+    own limit; that limit alone when the client has no read timeout."""
+    seconds = getattr(timeout, "read", timeout)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return _NONSTREAMING_MAX_TOKENS
+    return min(_NONSTREAMING_MAX_TOKENS, int(128_000 * seconds // 3600))
+
+
+def _net_setting(value, default, what: str, *, whole: bool):
+    """A timeout_s / max_retries value from config, checked, or `default` when absent."""
+    if value is None:
+        return default
+    ok = (not isinstance(value, bool) and isinstance(value, (int, float))
+          and (value >= 0 if whole else 0 < value < float("inf"))
+          and (not whole or float(value).is_integer()))
+    if not ok:
+        raise ValueError(f"{what} = {value!r} must be "
+                         + ("a whole number, 0 or more" if whole else "a number of seconds above 0"))
+    return int(value) if whole else float(value)
+
+
+def net_settings(cfg: Config, role: str, spec: dict | None = None, name: str = "") -> dict[str, Any]:
+    """{"timeout_s", "max_retries"} for a role on a backend: the role's value, else the
+    `providers:` entry's, else the defaults above."""
+    spec = spec or {}
+    out = {}
+    for key, default, whole in (("timeout_s", DEFAULT_TIMEOUT_S, False),
+                                ("max_retries", DEFAULT_MAX_RETRIES, True)):
+        role_v = cfg.get(f"{role}.{key}")
+        where = f"{role}.{key}" if role_v is not None else f"providers.{name}.{key}"
+        out[key] = _net_setting(role_v if role_v is not None else spec.get(key), default,
+                                where, whole=whole)
+    return out
 
 
 class RefusalError(RuntimeError):
     """The model declined to answer (stop_reason "refusal"): an error, never an empty answer."""
+
+
+class EmptyReplyError(RuntimeError):
+    """The model replied with no answer text: an empty reply, no choice at all, a tool
+    call, or max_tokens spent before any text. An error, never an empty answer. Its own
+    class because the request itself worked: a caller that re-asks (the knowledge-map
+    steps) treats it as a rejected reply, not a failed request."""
 
 
 def _is_claude(model: str) -> bool:
@@ -221,6 +277,9 @@ class LLMClient:
     # OpenAI-compatible entries only (see __init__).
     reasoning_efforts: tuple[str, ...] = ()
     max_tokens_param: str = "max_tokens"
+    # Per attempt, and the retries after it (DEFAULT_TIMEOUT_S / DEFAULT_MAX_RETRIES).
+    timeout_s: float = DEFAULT_TIMEOUT_S
+    max_retries: int = DEFAULT_MAX_RETRIES
 
     def __init__(
         self,
@@ -238,6 +297,8 @@ class LLMClient:
         thinking_headroom: int = 0,
         reasoning_efforts: tuple[str, ...] = (),
         max_tokens_param: str = "max_tokens",
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        max_retries: int = DEFAULT_MAX_RETRIES,
     ):
         # `provider` is the wire protocol used by complete(); `backend` is the
         # configured registry alias (minimax, freellmapi, ...).  Keeping both
@@ -258,6 +319,9 @@ class LLMClient:
         # max_tokens for max_completion_tokens).
         self.reasoning_efforts = tuple(reasoning_efforts)
         self.max_tokens_param = max_tokens_param
+        self.timeout_s = timeout_s
+        self.max_retries = max_retries
+        self.base_url = base_url        # None = the SDK's default endpoint; HyDE's cache key names it
         self._client = self._build_client(provider, api_key, base_url)
         log.info(
             "LLMClient ready: backend=%s provider=%s model=%s",
@@ -463,7 +527,9 @@ class LLMClient:
             fallback = True
         elif not isinstance(fallback, bool):
             raise ValueError(f"{role}.refusal_fallback = {fallback!r} must be true or false")
-        return {"effort": effort, "refusal_fallback": fallback}
+        # The role's timeout_s / max_retries, else the defaults; a `providers:` entry's
+        # own values come in at _from_registry, under the role's.
+        return {"effort": effort, "refusal_fallback": fallback, **net_settings(cfg, role)}
 
     @classmethod
     def _from_registry(
@@ -478,6 +544,8 @@ class LLMClient:
         inherit_role_model: bool = True,
         effort: str | None = None,
         refusal_fallback: bool = True,
+        timeout_s: float | None = None,       # resolved again below, the entry's under the role's
+        max_retries: int | None = None,
     ) -> "LLMClient":
         """Build a client from a `providers:` entry.
 
@@ -584,6 +652,7 @@ class LLMClient:
             thinking_headroom=headroom,
             reasoning_efforts=tuple(efforts),
             max_tokens_param=tokens_param,
+            **net_settings(cfg, role, spec, name),
         )
 
     def _build_client(self, provider: str, api_key, base_url):
@@ -594,7 +663,8 @@ class LLMClient:
                 raise ImportError("pip install anthropic") from e
             # base_url matters here too: several providers (MiniMax among them)
             # expose an Anthropic-compatible endpoint alongside their /v1 one.
-            kwargs: dict[str, Any] = {"api_key": api_key}
+            kwargs: dict[str, Any] = {"api_key": api_key, "timeout": self.timeout_s,
+                                      "max_retries": self.max_retries}
             if base_url:
                 kwargs["base_url"] = base_url
             return anthropic.Anthropic(**kwargs)
@@ -603,7 +673,8 @@ class LLMClient:
             from openai import OpenAI
         except ImportError as e:
             raise ImportError("pip install openai") from e
-        kwargs: dict[str, Any] = {"api_key": api_key}
+        kwargs: dict[str, Any] = {"api_key": api_key, "timeout": self.timeout_s,
+                                  "max_retries": self.max_retries}
         if base_url:
             kwargs["base_url"] = base_url
         return OpenAI(**kwargs)
@@ -619,6 +690,7 @@ class LLMClient:
         images: list[tuple[bytes, str]] | None = None,
         json_mode: bool = False,
         timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> LLMResponse:
         """Single-turn system+user completion. Synchronous.
 
@@ -626,7 +698,9 @@ class LLMClient:
         (response_format); the Anthropic branch ignores it.
 
         `timeout` (seconds) bounds each attempt of this call only, through the
-        SDK client's with_options: the SDK keeps its own retries.
+        SDK client's with_options: the SDK keeps its own retries unless
+        `max_retries` sets this call's (0 = one attempt, for a step that
+        has a fallback, such as HyDE's raw query).
 
         `max_tokens` (else the role's default) is the text's budget: the provider's
         thinking_headroom is added on top, since thinking counts against the
@@ -650,17 +724,23 @@ class LLMClient:
                                  f"expected one of {', '.join(IMAGE_MIMES)}")
 
         target = self
-        if timeout is not None:
+        if timeout is not None or max_retries is not None:
             if not hasattr(self._client, "with_options"):
                 raise NotImplementedError(
                     f"the {self.provider} client has no with_options, so it cannot take a "
                     f"per-call timeout: upgrade the "
                     f"{'anthropic' if self.provider == 'anthropic' else 'openai'} package")
+            opts: dict[str, Any] = {}
+            if timeout is not None:
+                opts["timeout"] = timeout
+            if max_retries is not None:
+                opts["max_retries"] = max_retries
             # A copy for this call only: the shared client is never changed under a concurrent call.
             target = copy.copy(self)
-            target._client = self._client.with_options(timeout=timeout)
+            target._client = self._client.with_options(**opts)
         if self.provider == "anthropic":
-            return target._complete_anthropic(system, user, temp, maxtok, images=images)
+            return target._complete_anthropic(system, user, temp, maxtok, images=images,
+                                              call_timeout=timeout is not None)
         return target._complete_openai_compatible(system, user, temp, maxtok, images=images,
                                                   json_mode=json_mode)
 
@@ -709,14 +789,17 @@ class LLMClient:
             return self._client.beta.messages, kw
         return self._client.messages, kw
 
-    def _complete_anthropic(self, system, user, temp, maxtok, images=None) -> LLMResponse:
-        from anthropic import DEFAULT_TIMEOUT
-        if (maxtok > _NONSTREAMING_MAX_TOKENS
-                and getattr(self._client, "timeout", None) == DEFAULT_TIMEOUT):
-            # The SDK refuses this as a plain request (it may run past 10 minutes): the
-            # same request as a stream, read to its end, gives the same LLMResponse. A
-            # call with its own timeout (the audit's) stays plain, as the SDK allows, so
-            # that timeout bounds the whole wait; on a stream it would bound each read.
+    def _complete_anthropic(self, system, user, temp, maxtok, images=None,
+                            call_timeout: bool = False) -> LLMResponse:
+        if not call_timeout and maxtok > _plain_request_limit(getattr(self._client, "timeout", None)):
+            # The SDK expects this reply to outlast the client's timeout (it refuses one
+            # past 10 minutes as a plain request): the same request as a stream, read to
+            # its end, gives the same LLMResponse, and the timeout then bounds each read.
+            # The client's timeout is the one it was built with, timeout_s, or the one
+            # set on it for good (knowledge_map.request_timeout_s, llm_step.py). A call
+            # with its own timeout (complete(timeout=), the audit's) stays plain, as the
+            # SDK allows, so that timeout bounds the whole wait; on a stream it would
+            # bound each read.
             return _finish(self._stream_anthropic(system, user, temp, maxtok, images=images))
         api, kw = self._anthropic_request(system, user, temp, maxtok, images=images)
         return self._anthropic_response(api.create(**kw), max_tokens=maxtok)
@@ -763,8 +846,8 @@ class LLMClient:
             raise RefusalError(_refusal_message(
                 served, getattr(resp, "stop_details", None) or stop_details))
         if stop == "max_tokens" and not text.strip():
-            raise RuntimeError(f"{served} spent all {max_tokens} max_tokens before writing "
-                               f"any answer text: {self._room_advice()}")
+            raise EmptyReplyError(f"{served} spent all {max_tokens} max_tokens before writing "
+                                  f"any answer text: {self._room_advice()}")
         usage, iterations = None, []
         if getattr(resp, "usage", None):
             # Top-level usage covers only the attempt that wrote this message; a
@@ -835,17 +918,48 @@ class LLMClient:
                 f"{getattr(self, 'backend', None) or self.provider} ({self.model}): the "
                 f"stream carried no chunk at all. If this endpoint cannot stream, set "
                 f"`stream: false` on its providers: entry")
-        return LLMResponse(text="".join(parts), model=model or self.model,
+        text = "".join(parts)
+        # A missing finish_reason is NOT refused here, unlike the Anthropic stream's missing
+        # stop_reason: OpenAI-compatible local servers leave it out of every chunk
+        # (tests/test_llm_claude_stream.py pins that such a stream is still an answer).
+        self._check_openai_reply(text, finish, maxtok)
+        return LLMResponse(text=text, model=model or self.model,
                            provider=self.provider, usage=usage,
                            stop_reason=_STOP_REASONS.get(finish, finish))
+
+    def _who(self) -> str:
+        return f"{getattr(self, 'backend', None) or self.provider} ({self.model})"
+
+    def _check_openai_reply(self, text: str, finish, maxtok: int, refusal=None) -> None:
+        """What the Anthropic path refuses, the OpenAI-compatible one refuses too: a refusal,
+        a filtered or tool-call reply and an empty one are errors, never an empty answer."""
+        if refusal:
+            raise RefusalError(f"{self._who()} declined to answer: {str(refusal)[:300]}")
+        if finish == "content_filter":
+            raise RefusalError(f"{self._who()}'s reply was stopped by the provider's content filter"
+                               + (" after part of the answer" if text.strip() else ""))
+        if text.strip():
+            return
+        if finish == "length":
+            raise EmptyReplyError(f"{self._who()} spent all {maxtok} max_tokens before writing "
+                                  f"any answer text: {self._room_advice()}")
+        if finish in ("tool_calls", "function_call"):
+            raise EmptyReplyError(f"{self._who()} answered with a tool call instead of text")
+        raise EmptyReplyError(f"{self._who()} returned an empty reply (finish_reason {finish!r})")
 
     def _complete_openai_compatible(self, system, user, temp, maxtok,
                                     images=None, json_mode=False) -> LLMResponse:
         extra = {"response_format": {"type": "json_object"}} if json_mode else {}
         resp = self._client.chat.completions.create(
             **self._openai_request(system, user, temp, maxtok, images=images), **extra)
-        text = resp.choices[0].message.content or ""
-        finish = getattr(resp.choices[0], "finish_reason", None)
+        choices = getattr(resp, "choices", None) or []
+        if not choices:
+            # A filtering proxy can answer 200 with no choice at all.
+            raise EmptyReplyError(f"{self._who()} returned no choices: nothing was generated")
+        message = getattr(choices[0], "message", None)
+        text = getattr(message, "content", None) or ""
+        finish = getattr(choices[0], "finish_reason", None)
+        self._check_openai_reply(text, finish, maxtok, refusal=getattr(message, "refusal", None))
         usage = None
         if getattr(resp, "usage", None):
             usage = {

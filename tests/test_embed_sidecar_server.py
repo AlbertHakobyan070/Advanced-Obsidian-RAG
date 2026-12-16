@@ -9,6 +9,7 @@ real handler, so the wire format (including the base64 form the OpenAI SDK asks
 for by default) is what is tested.
 """
 import base64
+import http.client
 import importlib.util
 import json
 import threading
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("embed_sidecar_server", ROOT / "embed-sidecar" / "server.py")
@@ -161,6 +163,125 @@ def test_a_non_integer_environment_value_is_an_error(monkeypatch):
     assert server._env_int("EMBED_MAX_SEQ_LENGTH", 512) == 512         # the bounded default
 
 
+# --- request limits (EMBED_MAX_BODY_BYTES, EMBED_MAX_INPUTS) ------------------------------
+
+def _serve(service, **handler_kwargs):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(service, **handler_kwargs))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def _post(httpd, headers, body=b"", path="/v1/embeddings"):
+    """POST with exactly `headers` (http.client adds no Content-Length of its own on this
+    path) and a 5 s timeout, so a server that blocks on a bad length fails the test instead
+    of hanging it. Refused requests carry no body: unread bytes make Windows reset the socket."""
+    conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+    try:
+        conn.putrequest("POST", path, skip_accept_encoding=True)
+        for name, value in headers.items():
+            conn.putheader(name, value)
+        conn.endheaders()
+        if body:
+            conn.send(body)
+        resp = conn.getresponse()
+        return resp.status, json.loads(resp.read())
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def plain_server():
+    """(model, httpd) built as before the limits existed: make_handler(service) alone."""
+    model = FakeModel()
+    httpd = _serve(server.EmbedService(model, MODEL, "cuda", 1024, None, 16))
+    yield model, httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def capped_server():
+    """(model, httpd) with small limits: 3 inputs, 300-byte bodies."""
+    model = FakeModel()
+    httpd = _serve(server.EmbedService(model, MODEL, "cuda", 1024, None, 16, max_inputs=3),
+                   max_body_bytes=300)
+    yield model, httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.mark.parametrize("length, status, fragment", [
+    (None, 411, "Content-Length"),                 # chunked, or a bare POST: nothing to bound
+    ("lots", 400, "Content-Length"),
+    ("0", 400, "Content-Length"),
+    ("-1", 400, "Content-Length"),                 # rfile.read(-1) blocked until the peer hung up
+    (str(10 ** 12), 413, "EMBED_MAX_BODY_BYTES"),  # read whole, it was unbounded memory
+])
+def test_a_body_length_the_server_cannot_bound_is_refused_before_a_byte_is_read(
+        plain_server, length, status, fragment):
+    model, httpd = plain_server
+    got, err = _post(httpd, {} if length is None else {"Content-Length": length})
+    assert got == status and fragment in err["error"]["message"]
+    assert model.calls == []
+
+
+def test_the_body_cap_is_exact(capped_server):
+    model, httpd = capped_server
+    body = json.dumps({"model": MODEL, "input": ["a"]}).encode()
+    padded = body + b" " * (300 - len(body))                  # JSON ignores trailing whitespace
+    assert _post(httpd, {"Content-Length": "300"}, padded)[0] == 200
+    status, err = _post(httpd, {"Content-Length": "301"})
+    assert status == 413 and "at most 300" in err["error"]["message"]
+
+
+def test_more_inputs_than_the_cap_is_a_400_naming_the_setting(capped_server):
+    model, httpd = capped_server
+
+    def embed(n):
+        body = json.dumps({"model": MODEL, "input": ["x"] * n}).encode()
+        return _post(httpd, {"Content-Length": str(len(body))}, body)
+
+    assert embed(3)[0] == 200
+    status, err = embed(4)
+    assert status == 400 and "EMBED_MAX_INPUTS" in err["error"]["message"]
+    assert [len(c["texts"]) for c in model.calls] == [3]          # the refused one embedded nothing
+
+
+def test_the_limits_must_be_positive_integers():
+    with pytest.raises(ValueError, match="max_inputs"):
+        server.EmbedService(FakeModel(), MODEL, "cuda", 512, None, 16, max_inputs=0)
+    with pytest.raises(ValueError, match="max_body_bytes"):
+        server.make_handler(server.EmbedService(FakeModel(), MODEL, "cuda", 512, None, 16),
+                            max_body_bytes=0)
+
+
+def test_the_default_limits_clear_what_the_project_sends():
+    """The client's largest batch is embedding.batch_size texts (the knowledge-map walk's one
+    call per chapter map is smaller); the body cap holds the input cap's worth of the longest
+    chunks (~10k characters) at 6 bytes a character, a \\uXXXX escape apiece."""
+    shipped = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))
+    assert server.DEFAULT_MAX_INPUTS >= 10 * shipped["embedding"]["batch_size"]
+    assert server.DEFAULT_MAX_BODY_BYTES >= server.DEFAULT_MAX_INPUTS * 10_000 * 6
+
+
+def test_the_projects_embedding_client_passes_the_default_limits():
+    """The contract end to end: the OpenAI SDK behind the project's `kind: openai` entries
+    sends a Content-Length (no 411), and a batch of the shipped size clears both caps."""
+    from src.embeddings.embedder import _OpenAIEmbedding
+
+    model = FakeModel()
+    httpd = _serve(server.EmbedService(model, MODEL, "cuda", 1024, None, 16))
+    try:
+        client = _OpenAIEmbedding(MODEL, "unused", None, max_seq_length=1024,
+                                  base_url=f"http://127.0.0.1:{httpd.server_address[1]}/v1")
+        vectors = client.embed([f"chunk {i}" for i in range(100)])
+        assert len(vectors) == 100 and len(vectors[0]) == NATIVE
+        assert len(model.calls) == 1
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 # --- rerank mode (SIDECAR_TASK=rerank) ------------------------------------------------
 
 RERANKER = "BAAI/bge-reranker-v2-m3"
@@ -239,6 +360,18 @@ def test_a_rerank_server_has_no_embeddings_route_and_a_short_score_list_is_a_500
     model.predict = lambda pairs, **k: np.array([1.0])          # one score for two documents
     status, err = call("/v1/rerank", {"model": RERANKER, "query": "q", "documents": ["a", "b"]})
     assert status == 500 and "refusing to rank" in err["error"]["message"]
+
+
+def test_the_body_limits_cover_the_rerank_route_too():
+    model = FakeCrossEncoder()
+    httpd = _serve(server.RerankService(model, RERANKER, "cuda", 512, 16), max_body_bytes=100)
+    try:
+        assert _post(httpd, {}, path="/v1/rerank")[0] == 411
+        assert _post(httpd, {"Content-Length": "101"}, path="/v1/rerank")[0] == 413
+        assert model.calls == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_the_projects_http_reranker_reads_this_server(live_rerank):

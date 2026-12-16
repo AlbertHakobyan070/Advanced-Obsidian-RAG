@@ -475,10 +475,15 @@ def _warm_up(rag, configs, rerankers: dict) -> None:
             kw["rerank"] = o["rerank"]
         with _swapped(rag, r):
             rag.search("warm-up", **kw)
-    if any(o.get("graph") is not None for _, o in configs):
-        # the first walk with cross_canvas on builds the canvas index (a read of the whole lane)
+    walk = next((o for _, o in configs if o.get("graph") is not None), None)
+    if walk is not None:
+        # the first walk with cross_canvas on builds the canvas index (a read of the whole lane).
+        # It reranks with the walking arm's own mode: graph_search refuses rerank "none" (a
+        # walk's chunks would all be cut), so inheriting retrieval.rerank_mode would fail the
+        # whole run on an install configured without a reranker, before any arm ran.
+        kw = {"rerank": walk["rerank"]} if walk.get("rerank") is not None else {}
         rag.graph_search("warm-up", graph={"bridges": True, "cross_canvas": True, "wikilinks": True},
-                         hyde=False, top_k=1)
+                         hyde=False, top_k=1, **kw)
     route = next((o for _, o in configs if o.get("generated_mode") == "route" and o.get("lanes") != []), None)
     if route is not None:
         try:

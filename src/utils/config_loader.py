@@ -32,9 +32,13 @@ from dotenv import load_dotenv
 class Config:
     """Thin wrapper over the parsed YAML dict with dotted-key access."""
 
-    def __init__(self, data: dict[str, Any], project_root: Path):
+    def __init__(self, data: dict[str, Any], project_root: Path,
+                 raw: dict[str, Any] | None = None):
         self._data = data
         self.project_root = project_root
+        # The tree as YAML read it, before expand_env: what the file SAYS. A config built in
+        # code (tests, merges) has no other spelling, so it is its own raw tree.
+        self._raw = data if raw is None else raw
 
     def get(self, dotted_key: str, default: Any = None) -> Any:
         """Fetch a nested value via 'a.b.c' notation."""
@@ -45,6 +49,11 @@ class Config:
             else:
                 return default
         return node
+
+    def raw_get(self, dotted_key: str, default: Any = None) -> Any:
+        """get() on the unexpanded tree: a ${VAR} reference as written, never the value the
+        environment (which holds .env's API keys) fills in. For anything shown back to a caller."""
+        return Config(self._raw, self.project_root).get(dotted_key, default)
 
     def path(self, dotted_key: str, default: str | None = None) -> Path:
         """Like get() but resolves the value relative to project root."""
@@ -117,7 +126,8 @@ def persist_config_values(cfg_path: str | Path, changes: dict[str, Any]) -> list
         written.append(key)
 
     if written:
-        path.write_text(text, encoding="utf-8")
+        from src.utils.atomic_io import atomic_write_text
+        atomic_write_text(path, text)     # whole or not at all: a torn config.yaml stops every start
     return written
 
 
@@ -192,7 +202,7 @@ def load_config(config_path: str | Path | None = None) -> Config:
         data = yaml.safe_load(f) or {}
 
     # After load_dotenv above, so .env values are visible to the expansion.
-    cfg = Config(expand_env(data), project_root)
+    cfg = Config(expand_env(data), project_root, raw=data)
 
     # Apply `taxonomy:` over the parser's built-in folder/course maps. This
     # lives here, not in each of main.py's eleven load_config() call sites,

@@ -61,6 +61,7 @@ from src.ingestion.obsidian_parser import (
     split_section,
     build_context_header,
 )
+from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
 from src.utils.provenance import ProvenanceRule, provenance_rule, stamp_generated
@@ -1059,8 +1060,9 @@ class PDFLoader:
     def ingest_vault(self, verbose: bool = True) -> Path:
         """Walk the vault, extract every PDF, stream results to the output JSONL.
 
-        The output is opened with "w": whatever file output_file names is
-        REPLACED, not appended to. A scoped run (include_path / include_files)
+        Whatever file output_file names is REPLACED, not appended to, once the
+        walk finishes (the chunks go to a temp file beside it, so a run that
+        dies midway leaves the old file whole). A scoped run (include_path / include_files)
         that leaves output_file at its default therefore truncates the
         canonical data/pdf_chunks.jsonl down to that scope. The console's
         _build_argv refuses that for every ingest lane; a direct CLI run has
@@ -1073,7 +1075,8 @@ class PDFLoader:
         written = 0
         seen_ids: set[str] = set()
         dupes = 0
-        with open(self.output_file, "w", encoding="utf-8") as out_f:
+        to_archive: list[Path] = []
+        with atomic_open(self.output_file, "w", encoding="utf-8") as out_f:
             for idx, pdf in enumerate(pdfs, 1):
                 rel = pdf.relative_to(self.vault_path)
                 if verbose:
@@ -1113,8 +1116,13 @@ class PDFLoader:
                     written += 1
                     pdf_written += 1
                 if self.archive_processed and pdf_written:
-                    out_f.flush()          # chunks are on disk before the PDF moves
-                    self._archive_pdf(pdf)
+                    to_archive.append(pdf)
+        # Moved only now that the output has replaced the old file. _ingested/ is never
+        # rediscovered, and until the swap a PDF's chunks exist only in the temp file, which
+        # a run that dies deletes: moving it mid-run (as this did, after a flush into the
+        # real file) would lose those chunks for good. A run that dies now moves nothing.
+        for pdf in to_archive:
+            self._archive_pdf(pdf)
         if dupes:
             log.info("Skipped %d duplicate-id chunk(s) at write time.", dupes)
 

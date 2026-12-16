@@ -21,9 +21,12 @@ Design rules honored:
 """
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 import time
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from src.utils.logger import get_logger
 
@@ -65,13 +68,124 @@ def _markitdown():
 
 # ---------------------------------------------------------------- fetching
 
+def _non_public(addr: str) -> str | None:
+    """The kind of non-public address `addr` is, or None for a public one. An IPv4-mapped IPv6
+    address (::ffff:127.0.0.1) is judged as the IPv4 address it carries. The kinds go in the order
+    an error names them (169.254.169.254 is private as well as link-local; link-local says more);
+    non-global is what the others miss: 100.64.0.0/10, the shared space of carrier-grade NAT and
+    of Tailscale (the PC<->Mac tailnet), is neither private nor global to ipaddress."""
+    ip = ipaddress.ip_address(addr)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    for kind, hit in (("loopback", ip.is_loopback), ("unspecified", ip.is_unspecified),
+                      ("link-local", ip.is_link_local), ("multicast", ip.is_multicast),
+                      ("reserved", ip.is_reserved), ("private", ip.is_private),
+                      ("non-global", not ip.is_global)):
+        if hit:
+            return kind
+    return None
+
+
+def _resolved(host: str | None, seen: dict[str, list[str]]) -> list[str]:
+    """Every address getaddrinfo gives `host`, IPv4 and IPv6 (requests may connect to any of
+    them). Resolved once per fetch, so the host a hop's check judged public is the same host when
+    it is the next hop's origin. Raises OSError when there is no address to judge."""
+    if host not in seen:
+        if not host:
+            raise OSError("the URL names no host")
+        seen[host] = sorted({info[4][0] for info in socket.getaddrinfo(host, None)})
+    if not seen[host]:
+        raise OSError("getaddrinfo gave no address")
+    return seen[host]
+
+
+def _refuse_crossing(refused: str, origin: str | None, host: str | None,
+                     seen: dict[str, list[str]]) -> None:
+    """Raise ValueError, led by `refused` (which names the hop), when a page on a public host
+    redirects to a host with any non-public address. A page whose host has no public address is
+    on the user's own network: its redirects are theirs to follow, as the first URL may point at
+    their own machine on purpose. Once a hop reaches a public host, though, that host writes the
+    next Location, so a local start does not let it lead back inside. A host that does not
+    resolve is refused, never waved through: requests resolves it again when it connects."""
+    try:
+        if all(_non_public(a) for a in _resolved(origin, seen)):
+            return
+    except (OSError, UnicodeError) as e:
+        raise ValueError(f"{refused}: {origin} does not resolve ({e}), so the hop cannot "
+                         f"be checked") from e
+    try:
+        addrs = _resolved(host, seen)
+    except (OSError, UnicodeError) as e:
+        raise ValueError(f"{refused}: {host} does not resolve ({e}), so it cannot be checked "
+                         f"for a non-public address") from e
+    for a in addrs:
+        kind = _non_public(a)
+        if kind:
+            where = host if a == host else f"{host} ({a})"
+            raise ValueError(f"{refused}: {where} is a {kind} address, and a public page may not "
+                             f"redirect a fetch into a non-public one (only the URL you give may "
+                             f"be local)")
+
+
+class _RedirectRefused(ValueError):
+    """A fetch ended on a non-public host after starting on a public one. Its own type so the
+    "auto" chain re-raises it instead of trying the next backend."""
+
+
+def _refuse_final_url(requested: str, final: str | None, backend: str) -> None:
+    """The browser/crawler backends follow redirects themselves, where _fetch_requests walks
+    them hop by hop, so they are judged on the URL they report having ended at: a public page
+    that 302s to http://127.0.0.1:8052/... or 169.254.169.254 must not be staged. The rule is
+    _refuse_crossing's (a public start, a non-public end; an unresolvable end is refused; the
+    user's own local URL may stay local). Only the final URL is visible here, not each hop, so
+    this catches where the page ended up, which is what gets imported."""
+    if not final:
+        return
+    origin, host = urlsplit(requested).hostname, urlsplit(final).hostname
+    if host is not None and host == origin:
+        return
+    try:
+        _refuse_crossing(f"refused the {backend} fetch of {requested}, which ended at {final}",
+                         origin, host, {})
+    except ValueError as e:
+        raise _RedirectRefused(str(e)) from e
+
+
 def _fetch_requests(url: str) -> tuple[bytes, str]:
     import requests
-    r = requests.get(url, timeout=45, headers={
-        "User-Agent": "Mozilla/5.0 (personal-rag importer)"})
-    r.raise_for_status()
-    ctype = (r.headers.get("content-type") or "").lower()
-    return r.content, ctype
+    # Redirects are followed here, one hop at a time, never by requests itself: requests followed
+    # a public page's 302 to http://127.0.0.1:8051/history, or to the cloud metadata address
+    # 169.254.169.254 in the Docker/k8s deploys, and the answer was staged in _converted like any
+    # page. Each hop is checked before it is requested (its scheme, then where its host
+    # resolves) and refused as a ValueError that names it; fetch_urls reports that as the URL's
+    # error line. One Session for the whole chain, so a cookie set on a 302 still rides along to
+    # the next hop as before, and requests' own bound (Session.max_redirects, 30) stays the
+    # bound, with the TooManyRedirects it raised.
+    headers = {"User-Agent": "Mozilla/5.0 (personal-rag importer)"}
+    seen: dict[str, list[str]] = {}
+    with requests.Session() as s:
+        r = s.get(url, timeout=45, headers=headers, allow_redirects=False)
+        hop = 0
+        while location := s.get_redirect_target(r):     # requests' own Location decoding
+            hop += 1
+            nxt = urljoin(r.url, location)               # a relative Location joins the current URL
+            refused = f"refused redirect hop {hop} from {r.url} to {nxt}"
+            if hop > s.max_redirects:
+                raise requests.TooManyRedirects(
+                    f"Exceeded {s.max_redirects} redirects: {refused}", response=r)
+            if urlsplit(nxt).scheme not in ("http", "https"):
+                raise ValueError(f"{refused}: only http(s) URLs are fetched")
+            # The host as requests will resolve it: requests IDNA-encodes a non-ASCII host by
+            # IDNA 2008, getaddrinfo by IDNA 2003, and those differ (faß.example is
+            # xn--fa-hia.example to one and fass.example to the other).
+            prepared = requests.PreparedRequest()
+            prepared.prepare_url(nxt, None)
+            nxt = prepared.url
+            _refuse_crossing(refused, urlsplit(r.url).hostname, urlsplit(nxt).hostname, seen)
+            r.close()
+            r = s.get(nxt, timeout=45, headers=headers, allow_redirects=False)
+        r.raise_for_status()
+        ctype = (r.headers.get("content-type") or "").lower()
+        return r.content, ctype
 
 
 def _fetch_crawl4ai(url: str) -> tuple[bytes, str]:
@@ -88,6 +202,7 @@ def _fetch_crawl4ai(url: str) -> tuple[bytes, str]:
             res = await crawler.arun(url=url)
             return res
     res = asyncio.run(_run())
+    _refuse_final_url(url, getattr(res, "redirected_url", None), "crawl4ai")
     md = getattr(res, "markdown", None)
     if md:                                    # crawl4ai already made markdown
         return str(md).encode("utf-8"), "text/markdown"
@@ -102,6 +217,7 @@ def _fetch_scrapling(url: str) -> tuple[bytes, str]:
             "scrapling backend requested but not installed — "
             "pip install scrapling") from e
     page = Fetcher.get(url)
+    _refuse_final_url(url, page.url, "scrapling")     # Response.url: the URL after redirects
     return page.html_content.encode("utf-8"), "text/html"
 
 
@@ -127,6 +243,7 @@ def _fetch_crawlee(url: str) -> tuple[bytes, str]:
         @crawler.router.default_handler
         async def _page(context):
             got["html"] = await context.page.content()
+            got["final"] = context.page.url
 
         @crawler.failed_request_handler
         async def _failed(context, error):    # retries spent; crawlee only logs it
@@ -142,6 +259,7 @@ def _fetch_crawlee(url: str) -> tuple[bytes, str]:
         raise RuntimeError(
             f"crawlee could not fetch {url}: "
             f"{err if err is not None else 'no page was returned'}") from err
+    _refuse_final_url(url, got.get("final"), "crawlee")
     return got["html"].encode("utf-8"), "text/html"
 
 
@@ -163,6 +281,8 @@ def fetch_one(url: str, backend: str = "auto") -> tuple[bytes, str]:
     for fn in (_fetch_crawl4ai, _fetch_scrapling):
         try:
             return fn(url)
+        except _RedirectRefused:              # a refusal, not a failure: no other backend
+            raise
         except RuntimeError:                  # backend not installed
             continue
         except Exception as e:                # backend installed but failed
@@ -200,6 +320,7 @@ def _print_pdf(url: str, dest: Path) -> None:
             try:
                 page = browser.new_page(viewport={"width": 1280, "height": 1024})
                 page.goto(url, wait_until="load", timeout=90_000)
+                _refuse_final_url(url, page.url, "PDF print")
                 # Then let late requests settle, but only for so long: a page with
                 # constant background traffic (ads, analytics, polling) never goes
                 # network-idle, and waiting for it failed every such page after
@@ -212,6 +333,12 @@ def _print_pdf(url: str, dest: Path) -> None:
                 page.pdf(path=str(dest), format="A4", print_background=True,
                          margin={"top": "14mm", "bottom": "14mm",
                                  "left": "12mm", "right": "12mm"})
+                # Judged again on where the page is once printed. The check above runs right after
+                # the load event, but the page runs on through both waits, and a
+                # <meta http-equiv="refresh" content="1;url=http://169.254.169.254/..."> or a
+                # delayed JS redirect takes it inside there: that page is what was printed. A
+                # refusal raises into the except below, which deletes the PDF.
+                _refuse_final_url(url, page.url, "PDF print")
             finally:
                 browser.close()
     except Exception:

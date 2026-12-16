@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.pipeline import RAGPipeline
+from src.retrieval.reranker import Reranker
 from src.retrieval.retriever import RetrievedDoc
 from src.utils.config_loader import Config
 
@@ -147,6 +148,36 @@ def test_negative_config_value_raises():
     for bad in (-1, 2.5, "20", True, None):
         with pytest.raises(ValueError, match="retrieval.rerank_pool"):
             _pipeline(rerank_pool=bad)
+
+
+def test_top_k_below_one_is_refused_not_read_as_the_default():
+    """REGRESSION: `top_k or ... or self.rerank_top_k` read an explicit 0 as unset and
+    returned the default. HTTP refuses it (ge=1); a CLI, MCP or Python caller did not."""
+    rag, rr = _pipeline()
+    for bad in (0, -1):
+        with pytest.raises(ValueError, match=f"top_k must be >= 1, got {bad}"):
+            rag.search("q", top_k=bad)
+    assert rr.sent == []
+    rag, rr = _pipeline(presets={"p": {"rerank_top_k": 0}})       # a preset's 0 too
+    with pytest.raises(ValueError, match="top_k must be >= 1, got 0"):
+        rag.search("q", preset="p")
+    assert rr.sent == []
+
+
+class _EmptyRetriever(_Retriever):
+    def retrieve(self, query, **kwargs):
+        return []
+
+
+def test_an_empty_pool_under_a_cap_or_a_branch_still_returns_nothing():
+    """A per-file cap and a decompose branch rerank the whole pool, len(pool), which is 0
+    when retrieval found nothing: that must stay an empty answer now that the reranker
+    refuses a top_k below 1. With the real reranker, which is the one that refuses."""
+    rag = RAGPipeline(retriever=_EmptyRetriever(), reranker=Reranker(model_name="x", mode="none"),
+                      hyde=_Hyde(), generator=None, rerank_top_k=5,
+                      decomposer=SimpleNamespace(enabled=False, split=lambda q: ["a", "b"]))
+    assert rag.search("q", max_per_file=2)[0] == []
+    assert rag.search("q", decompose=True)[0] == []
 
 
 def _stub_the_heavy_builders(monkeypatch):

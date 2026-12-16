@@ -40,20 +40,34 @@ request passes three checks, in this order:
 Every refusal is JSON naming the setting to change, with `guard` set to
 `host`, `origin` or `token`.
 
+Cross-origin reads follow the same list: a page may read a response only from
+the origins check 2 trusts (the console's own origin and
+`security.allowed_origins`), not from any other port on `localhost`.
+
 Reaching a service through a LAN address or a Kubernetes Service name needs
 that name in `security.allowed_hosts`. `kubectl port-forward` arrives as
-`localhost` and needs nothing. The console asks for the token once when a
-request returns `401`, and keeps it in the browser's local storage. Do not
-expose either port to a network: the permission tiers (below) are still a
-**policy for callers to enforce**, and the token says who may call, not what
-they may do.
+`localhost` and needs nothing. The console asks for the token when a request
+returns `401` and keeps it in that tab's session storage only: a new tab, or a
+restarted browser, asks again. Do not expose either port to a network: the
+permission tiers (below) are still a **policy for callers to enforce**, and the
+token says who may call, not what they may do. Setting `RAG_API_TOKEN` is
+recommended on any machine where other people, or programs you do not trust,
+run: without it every local process can call every route.
 
-**A known limit of the console's token.** The console keeps the token in the
-browser's local storage, and it renders note content, imported pages and
-generated answers as Markdown without sanitising the HTML, so a crafted note
-could run script in the page and read the token. Use a token with a vault you
-trust. The MCP server and other non-browser callers keep the token in their
-own environment and are unaffected.
+**What the console renders.** Note content, imported pages, source chunks and
+generated answers are Markdown, and every render goes through one sanitiser:
+active elements (`script`, `iframe`, `object`, forms, buttons, media),
+event-handler attributes, `style`, `id`, `name`, `data-*`, a label's `for`, every
+class but code's `language-*`, and `javascript:` / `vbscript:` links are removed,
+so rendered text can neither run script nor work one of the console's own
+controls. An image is shown only when it is a `data:` raster or a `blob:` URL;
+any other image becomes a chip (a link, for an `http(s)` address) that loads
+nothing until it is clicked, so an answer cannot make the browser fetch a remote
+address while it streams. Task-list checkboxes stay, disabled. A
+Content-Security-Policy backs this up: no plugins, scripts only from the page and
+the two pinned CDN files (each checked against its hash), and images and media
+only from the page itself, `data:` and `blob:`. The MCP server and other
+non-browser callers keep the token in their own environment.
 
 ---
 
@@ -87,7 +101,7 @@ Both `/search` and `/query` accept the same retrieval controls:
 | `auto_preset` | `false` suppresses implicit code-intent preset selection, for a config-only baseline. An explicit `preset` still wins. |
 | `top_k` | How many reranked chunks reach the answer (1–50). |
 | `dense_top_k` / `sparse_top_k` | Candidate-pool width per lane *before* fusion (1–200). Under the `rerank_pool` cap (below) the extra candidates rank low after fusion and are cut first: send `rerank_pool: 0` with them for the reranker to see them. |
-| `hyde` / `hype` | Toggle query expansion. |
+| `hyde` / `hype` | Toggle query expansion. HyDE's draft gets one attempt of `retrieval.hyde_timeout_s` seconds; past it the search runs on the raw question ([time limits](usage.md#time-limits-and-retries)). |
 | `omnisearch` | Add a live-vault lane (results are not stored index records). |
 | `parent_context` / `neighbor_context` | Small-to-big expansion after reranking: swap a chunk for its full section, or append a PDF hit's adjacent pages. |
 | `rerank` | Method for this call: `cross_encoder`, `http`, `lexical`, `none`, or `laya` — **experimental**: refused unless `retrieval.laya.enabled`, never swapped for another method. See [Laya reranker](#laya-reranker-experimental). |
@@ -98,7 +112,7 @@ Both `/search` and `/query` accept the same retrieval controls:
 | `metadata_boost` | `true` / `false` forces the course/domain/tag metadata boost on or off for this call; unset follows `retrieval.metadata_boost`. |
 | `scope_lanes` | `true` / `false` forces the scope lanes (`dense_scope` / `sparse_scope`) on or off for this call. The scope is detected and echoed either way; unset follows `retrieval.scope_lanes`. |
 | `max_per_file` | At most this many chunks of one source file in the final list (0–50, `0` = no cap), best first. When the cap leaves fewer than `top_k`, the skipped chunks fill the tail. Unset follows `retrieval.max_per_file`. |
-| `decompose` | `true` / `false` forces **query decomposition**: one generation-model call (on `/search` too) splits a multi-part question into sub-queries, each retrieved and reranked against its own text, and the branches merge by reciprocal rank so every part keeps a seat. An atomic question runs unchanged. A failed or unparseable split is the call's error, never a quiet fallback to one search. Unset follows `retrieval.decompose.enabled`; the echo's `decompose` says what ran. |
+| `decompose` | `true` / `false` forces **query decomposition**: one generation-model call (on `/search` too) splits a multi-part question into sub-queries, each retrieved and reranked against its own text, and the branches merge by reciprocal rank so every part keeps a seat. An atomic question runs unchanged. A failed or unparseable split is the call's error, never a quiet fallback to one search. Unset follows `retrieval.decompose.enabled`; the echo's `decompose` says what ran. Its call gets `retrieval.decompose.timeout_s` seconds per attempt plus the client's retries. |
 | `gate` / `gate_threshold` / `gate_scorer` | The post-rerank **relevance gate**: drop chunks scoring below a cutoff before generation, and abstain when nothing is left. Off by default; a `gate_threshold` alone turns it on for the call. See [Relevance gate](#relevance-gate). |
 | `generated_mode` | `"drop"` keeps generated chunks out of this call's evidence. `"route"` does too, and lets generated hits bring the primary pages they cite into the pool, each such source carrying `found_via` ([Route mode](#route-mode)). `off` is config-only (`retrieval.generated_mode`), so a per-call `"off"` is a `422`. Unset follows the configured mode. `/compare` branches and `/evidence_pack` take it too. |
 | `source_file` / `pages` | Restrict every lane to one file's primary chunks, by any stored spelling of its path (`GET /outline` lists the sources), and with `pages: [first, last]` to the chunks whose pages overlap that range. The pages `neighbor_context` adds stay inside them too, and Omnisearch does not run. Under `route`, the routed lane takes only the cited spans inside them, clipped to them; a span outside counts in no `route` field. The echo's `file_filter` repeats them, with `matched: false` when the store holds no primary chunk there: an unknown file, pages outside it, or a map. `pages` needs `source_file`. Needs `retrieval.sparse_backend: bm25s`. `/compare` branches and `/evidence_pack` take them too; `/evidence_pack` refuses them with `graph: true`. |
@@ -256,9 +270,8 @@ the shipped ones:
 - A per-call `lane_weights` replaces a profile's `lane_weights` whole; the call's
   map then merges lane by lane over the preset's and the configured maps, as
   [usual](#lane-weights).
-- `fast` suits `/search` and a graph-off `/evidence_pack`. On a graph-on pack its
-  missing reranker keeps the search hits ahead of the walked chunks, which
-  `top_k` then cuts. While `evidence_pack.min_score` is set, a pack under `fast`
+- `fast` suits `/search` and a graph-off `/evidence_pack`. A graph-on pack under
+  `fast` is a `400` (see [Evidence pack](#evidence-pack)). While `evidence_pack.min_score` is set, a pack under `fast`
   is a `400`, because that floor needs a scoring rerank mode: send an explicit
   `rerank`, which beats the profile, or leave the profile out.
 - Profile names are letters, digits, `_`, `.` and `-`. Quote a name YAML would
@@ -408,7 +421,8 @@ Every source carries a **stable evidence id** so results can be dereferenced:
   "generation": {"backend": "<provider-name>", "protocol": "<wire-protocol>",
                  "model": "<resolved-model>", "usage": {},
                  "served_model": "<model-that-answered>", "fallback": null,
-                 "stop_reason": "end_turn", "truncated": false}
+                 "stop_reason": "end_turn", "truncated": false,
+                 "sources_dropped": null}
 }
 ```
 
@@ -420,6 +434,10 @@ Every source carries a **stable evidence id** so results can be dereferenced:
   else `null`. `served_model` is `null` when no model was called (the fixed answer
   when no source reached the generator). `usage` counts every attempt of the call,
   a declined one included.
+- `sources_dropped` is `null` while `generation.max_context_chars` is off. With it
+  set, it is how many retrieved sources were left out of the prompt to stay under the
+  cap (`0` when all fit). The cap keeps sources in rank order and always sends the
+  first, cut to fit if it alone is over.
 - `stop_reason` is why the model stopped, in Anthropic's names (`end_turn`,
   `max_tokens`, ...; an OpenAI-compatible `length` reads `max_tokens`), or `null`
   when the provider gave none. `truncated: true` means the answer stopped at the
@@ -449,6 +467,7 @@ the call went:
 | `timings` | Milliseconds per stage of this call: `preset`, `scope`, `hyde`, `embed`, one `lane.<name>` per lane that ran, `fuse`, `boost`, `rerank`, `gate` (only on a call that gates), `parent`, `neighbor` and `total`. A stage that did not run is absent, not zero. On `/query` the generation stages (`generate`, `parse`, `verify`) are in `generation.timings`. |
 | `lanes_requested` | The `lanes` list the caller sent, sorted; `null` when none was sent. |
 | `lanes_run` | `{lane: candidates it returned}` for every lane that ran. A lane missing here did not run — it was not asked for, or its trigger did not fire. |
+| `lanes_failed` | Lanes that errored on this call (the HyPE lane today), listed so a lane that failed is never mistaken for one that found nothing; the search ran without them. A missing HyPE collection is a skipped lane, not a failed one. `hype` itself reports whether the lane ran, not whether it was switched on. |
 | `rerank_pool` / `reranked` | The rerank pool cap this call applied (`0` = none; never below `top_k`), and the pairs the reranker scored per branch, the original question's first (`0` under `rerank: none`). `candidates` is the fused pool before the cap. |
 | `profile` | `{name, applied}` when the call named a [profile](#execution-profiles): the fields it filled. Absent otherwise. |
 | `cold` | `true` when this call loaded the Chroma collection, the BM25 payload, the cross-encoder or the Laya checkpoint. When a BM25 index file exists, the service loads the collection and the payload at startup, before `/health` reports `ready`; the cross-encoder and the Laya checkpoint load on the first search that uses them (the cross-encoder at boot instead when `retrieval.warm_on_boot` is true), so that search's `timings` are a one-off spike, not steady state. |
@@ -953,9 +972,12 @@ also seeds the notes its search returned.
 With `graph.knowledge_maps` on (the default), the walk also covers the active
 vault's staged [knowledge maps](knowledge-maps.md), which are never indexed:
 
-- **Seeding.** A question first finds the mapped PDF's best-matching pages among
-  its own indexed chunks. The map nodes resting on those pages become seeds, and
-  the rest are ranked by how close their title and summary are to the question.
+- **Seeding.** One search over every mapped PDF's indexed chunks ranks their
+  pages against the question, so pages from different maps compete in one
+  ranking. The map nodes resting on the best pages become seeds, ordered by that
+  page rank and then by how close their title and summary are to the question; a
+  map whose PDF has no page among the hits gives no seeds. Only when no mapped
+  PDF is indexed at all are nodes ranked by that closeness alone.
 - **Walking.** The walk follows the map's stated and inferred edges under the
   same `max_per_hop`, `max_total`, `direction` and `edge_types` rules as a
   canvas walk. A map's structural part-of edges are skipped.
@@ -963,9 +985,12 @@ vault's staged [knowledge maps](knowledge-maps.md), which are never indexed:
   its quotes cite. Its `routed_ids` are those chunks, so `/answer` and the
   console's graph answer cite the document, never the generated map text.
 
-`seeds` may name map nodes as `km:<map>#<node>` ids from an earlier result.
-A map node carries `kind: "map"`, its `map_title`, its pages and its summary. A
-map whose PDF is not indexed yet still walks, with a note and no bridges.
+`seeds` may name map nodes as `km:<map>#<node>` ids from an earlier result; an
+id that names no staged node is a `400`. A map node carries `kind: "map"`, its
+`map_title`, its pages and its summary. A map whose PDF is not indexed yet still
+walks from explicit `km:` seeds, with a note and no bridges. A `map.json` that
+cannot be read or has the wrong shape is skipped: the rest of the walk runs, the
+log names the file, and `stats.map_walk.maps_skipped` lists it with the reason.
 
 ### Evidence pack
 
@@ -987,7 +1012,11 @@ walked chunks are then reranked together down to the search's own `top_k`, so a
 walk never wins by having more slots. A walk that adds nothing leaves the search
 result as it was. `parent_context` and `neighbor_context` run after that
 rerank, so it scores the child chunks on both sides. `max_per_file` and the
-relevance gate are not applied again after it.
+relevance gate are not applied again after it. `graph: true` under `rerank: none`
+(set by the call, a preset, `retrieval.rerank_mode`, or a profile such as `fast`)
+is a `400`: the walk needs a reranker to merge its chunks with the
+search hits, and `none` would only cut the walked chunks. `POST /graph/expand`
+is unaffected.
 
 | Field | Effect |
 |---|---|
@@ -1138,8 +1167,8 @@ annotations and prompts.
 | `GET /api/documents/preview` | Preview a document's indexed chunks. |
 | `GET /api/vault/tree` | Browse the vault tree, with in-index status per file. |
 | `GET /api/vault/search` | Find files by name in the vault. |
-| `GET /api/browse` | Filesystem folder picker (for choosing paths the container can see). |
-| `GET /api/settings` | The editable config surface, provider registry status, reranker suggestions, device capabilities, taxonomy, and `embedders`: each known local model and `embedding.providers` entry with the finished chunk collections in the active Chroma dir that it built. |
+| `GET /api/browse` | Filesystem folder picker (for choosing paths the container can see). A network or device path (`\\server\share`, `//server`, `\\?\`, `\\.\`, `\??\`, `\\wsl$\`) is refused before any filesystem call. |
+| `GET /api/settings` | The editable config surface, provider registry status, reranker suggestions, device capabilities, taxonomy, and `embedders`: each known local model and `embedding.providers` entry with the finished chunk collections in the active Chroma dir that it built. Editable values come back as `config.yaml` spells them: a `${VAR}` shows as written, never as the environment value it expands to. |
 | `GET /api/vaults` | Registered vaults and their per-vault settings (index paths, lane chunk files, figure/backup/staging folders, inbox and tree root, the embedder). |
 | `GET /api/ocr/status` | What OCR this install can actually do right now, per engine. |
 | `GET /api/service/log` | Tail the query API's startup log. |
@@ -1150,35 +1179,35 @@ annotations and prompts.
 | `POST /api/rerank/check` | Preflight a cross-encoder: reachable? already cached (and where)? within its context limit? Downloads nothing. |
 | `GET /api/engines` | Every engine per component, with availability and the cost of a switch. See [Engines map](#engines-map). |
 | `GET /api/fetch-engines` | Each web-fetch package (crawl4ai, scrapling, crawlee, playwright, patchright, markitdown): installed version, `requirements.txt` pin, status, post-install commands, and the environment an update lands in (Python, venv, container). No internet. |
-| `POST /api/fetch-engines/{name}/check` | Latest release on PyPI plus a dry run of the upgrade (uv or pip) listing every package it would change. Installs nothing; a failure comes back readable in `error`. The upgrade itself is the `engine_update` job (`mutating`). |
 | `GET /api/eval/progress`, `GET /api/eval/questions`, `GET /api/eval/questions/{qid}` | The eval review queue: per-suite progress, the filtered question list, and one question with its gold texts and validator findings. See [Eval review queue](#eval-review-queue). |
 | `GET /api/providers/catalog` | The built-in provider catalog (`src/llm/provider_catalog.py`), grouped, each entry with this install's state: `configured` and its `config` (model, base_url, `models`), and `key` (`present`, and the last four characters only). Configured providers the catalog does not know come last, as group `custom`. The catalog holds no model ids. |
-| `POST /api/providers/models` | A provider's live model list (`GET {base_url}/models` with its key): `{id, base_url?, kind?, api_key_env?}`, the last three for an endpoint that is neither configured nor in the catalog. An OpenAI-compatible root that answers 404 is tried once more with `/v1`, and `base_url` in the reply is the one that answered. Writes nothing; `400` when its key is missing, `502` with the provider's error. |
 
 ### Change things — `mutating`
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/settings` | Persist whitelisted config values into `config.yaml` in place, comments preserved. Nothing hot-applies; the response says which service to restart. |
+| `POST /api/providers/models` | A provider's live model list (`GET {base_url}/models` with its key): `{id, base_url?, kind?, api_key_env?}`, the last three for an endpoint that is neither configured nor in the catalog. An OpenAI-compatible root that answers 404 is tried once more with `/v1`, and `base_url` in the reply is the one that answered. Writes nothing, but it sends a stored credential over the network, so it is `mutating`. The key goes only to the provider's **saved** `base_url`: a different `base_url` override is a `400` unless the provider is keyless (move the provider first: `POST /api/providers/add` with that `base_url` and its key as `api_key`). A custom endpoint's `api_key_env` must be a credential name (`…_API_KEY`, `…_TOKEN`, …) that no known provider uses, and one that already holds a value in the environment is refused (name a variable of its own). `400` when its key is missing, `502` with the provider's error. |
+| `POST /api/fetch-engines/{name}/check` | Latest release on PyPI plus a dry run of the upgrade (uv or pip) listing every package it would change. Installs nothing; a failure comes back readable in `error`. `mutating` because it runs a package-manager subprocess against PyPI. The upgrade itself is the `engine_update` job. |
+| `POST /api/settings` | Persist whitelisted config values into `config.yaml` in place, comments preserved. Nothing hot-applies; the response says which service to restart. A string or list value that introduces a new `${VAR}` reference is a `400`, because the services expand `${VAR}` from the environment when they load config and the value could read a secret back; re-posting exactly the text already on disk counts as unchanged. A `dir` setting (such as `parser.vault_path`) that names a network or device path is refused. |
 | `POST /api/engines/set` | Switch one component's engine persistently, after a preflight. See [Engines map](#engines-map). |
-| `POST /api/providers/key` | Set or clear one provider key in `.env`. Only variable names the registry or the built-in catalog declare are accepted. Never returns the value; rejects a declared credential-prefix mismatch. |
-| `POST /api/providers/add` | Write a provider's `providers:` entry into `config.yaml` (`{id, model, base_url?, kind?, api_key_env?, label?}`): a catalog entry's facts plus the chosen model, or a custom endpoint's. For a provider already there it sets `model` (and `base_url`) and adds the catalog fields it lacks. Comments are kept and the file is read back before it is written; `:8051` uses it after a restart. |
-| `POST /api/providers/pin` | Add a model to `providers.<id>.models`, the list the Query picker and Compare's Models dimension offer (`{id, model}`; `added: false` when it is already there). |
+| `POST /api/providers/key` | Set or clear one provider key in `.env`. Only variable names the registry or the built-in catalog declare are accepted, and a name only `config.yaml` declares must also be a credential name, never an interpreter, proxy, TLS or package-manager variable (`PYTHONPATH`, `LD_PRELOAD`, `HTTPS_PROXY`, `RAG_API_TOKEN`, …): `config.yaml` is itself writable through this API. `.env` is written atomically and, on POSIX, with mode `0600`. Never returns the value; rejects a declared credential-prefix mismatch, and a key value containing `${` (`.env` would expand it). |
+| `POST /api/providers/add` | Write a provider's `providers:` entry into `config.yaml` (`{id, model, base_url?, kind?, api_key_env?, label?, api_key?}`): a catalog entry's facts plus the chosen model, or a custom endpoint's. For a provider already there it sets `model` (and `base_url`) and adds the catalog fields it lacks. Comments are kept and the file is read back before it is written; `:8051` uses it after a restart. A provider whose key variable holds a value moves to a different `base_url` only when the same request carries `api_key`, which is written to `.env` first and the URL after it; without it the move is a `400`. If `config.yaml` cannot be written after that key was stored, the key is put back as it was and the reply says so. A custom endpoint whose `api_key_env` already holds a value in the environment is refused, typed key or not: it needs a variable of its own. A new `${VAR}` reference in `model`, `base_url` or `label` is a `400`. |
+| `POST /api/providers/pin` | Add a model to `providers.<id>.models`, the list the Query picker and Compare's Models dimension offer (`{id, model}`; `added: false` when it is already there). A new `${VAR}` reference in `model` is a `400`. |
 | `POST /api/service/restart` | Restart the warm query API. Returns the relaunch generation counter; fails loudly if the supervisor does not actually relaunch. |
 | `POST /api/service/restart-all` | Restart `:8051`, then the console itself — what a vault switch or a `:8051 + :8052` setting needs. The console exits with code 75 and its launcher (`rag console`, or the container's `docker-entrypoint.sh`, which set `NOETRIX_CONSOLE_SUPERVISOR`) relaunches it. Refuses and restarts nothing (400) when no such launcher started it, and (409) while a job is queued or running. Poll `GET /api/service/console` until its `boot_id` changes; if a job is queued while `:8051` restarts, the console stays up instead of orphaning it and that endpoint's `restart_aborted` says so. |
 | `POST /api/jobs`, `.../retry`, `.../cancel` | Queue, retry and cancel jobs. |
-| `POST /api/upload`, `POST /api/ingest_inbox`, `POST /api/ingest_custom` | Stage files and run ingest passes. |
+| `POST /api/upload`, `POST /api/ingest_inbox`, `POST /api/ingest_custom` | Stage files and run ingest passes. An upload is held to `webui.upload_max_mb` per file (`null`: no cap): over it is a `413`, that partial file is deleted, and files saved earlier in the same request stay and are listed in `saved`. An upload never overwrites an existing name. The cap limits what lands in the inbox: the web server receives the whole request into its temp folder before the route sees it. In `ingest_custom` a group's `output` must be a `*_chunks.jsonl` directly in the data folder and not one lane's own canonical chunk file; a bad one is refused (`400`, under `problems`) before any file moves. |
 | `POST /api/import/fetch`, `/convert`, `/promote` | Pull a URL as markdown or printed PDF, convert any upload to markdown, promote a staged result into ingest. |
 | `POST /api/documents/retag` | Metadata-only update (domain / group label / tags). **No re-embedding.** |
 | `POST /api/ocr/warm` | Load a vision-OCR model now rather than stalling the first ingest page. May bill an external endpoint. |
-| `POST /api/vaults/switch`, `POST /api/vaults/forget` | Swap the whole per-vault path set atomically; drop a registration. |
+| `POST /api/vaults/switch`, `POST /api/vaults/forget` | Swap the whole per-vault path set atomically; drop a registration. A `path` that names a network or device path, or holds a new `${VAR}` reference, is a `400`. |
 | `POST /api/eval/questions/{qid}` | Verify, reject or edit one eval question and rewrite its sets file. See [Eval review queue](#eval-review-queue). |
 
 ### Remove things — `destructive`
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/documents/delete` | Remove documents from the index: their vectors and their rows in the chunk files, and with `rebuild: true` a queued sparse rebuild. `keep_jsonls` names chunk files whose rows stay (the file a refused `index --append` will append again); a name that is no chunk file is a `400`. Vault files are never touched. Restart `:8051` afterwards. |
+| `POST /api/documents/delete` | Remove documents from the index: their vectors and their rows in the chunk files, and with `rebuild: true` a queued sparse rebuild. `keep_jsonls` names chunk files whose rows stay (the file a refused `index --append` will append again); a name that is no chunk file is a `400`. Vault files are never touched. A `409` while a job that writes what a delete rewrites is queued or running (`index_append`, `index_rebuild`, `ingest_*`, `ocrstudio_ingest`, `versions_update`, `build_hype`, `graph_embed`), or while a `rebuild_*` or `build_tantivy` job is running, because it would undo the delete (on Windows a running reader also holds the file, so the rewrite would fail after ChromaDB already lost the rows). A rebuild still waiting behind another job does not block, since it reads the files after the delete; but the rebuild a delete queues usually starts at once, so a second delete waits for it. To remove several documents, select them and delete them in one request. A ChromaDB failure part way through is a `500` that names what may already be gone; repeating the same request finishes the delete. Restart `:8051` afterwards. |
 | `POST /api/inbox/delete` | **Permanently deletes** staged files (`names`, plain filenames) from the inbox or its `_converted` folder on disk: no `.trash` copy, and the index is untouched. `folder` (`inbox` or `converted`) says which folder to delete from. Without it, a name that both folders hold is refused with a `400` before anything is deleted. A name it cannot find comes back under `missing`. The console's two × buttons each send their own `folder`. |
 | `POST /api/ocrstudio/remove` | Take one document out of the OCR queue by **moving** it into the vault's `.trash`; nothing is deleted. See [OCR Studio](#ocr-studio). |
 
@@ -1376,7 +1405,7 @@ looping over the queue.
 Which indexed documents changed since they were indexed, and chunk-level updates
 of them that keep their previous versions. It is off by default
 (`versioning.enabled`). Every call below except `status` refuses with a `400`
-naming that key while it is off. See [Document versioning](versioning.md).
+naming that key while it is off. A failure reading or writing the versioning files is a `500` that names the error. See [Document versioning](versioning.md).
 
 | Endpoint | Tier | Behaviour |
 |---|---|---|
@@ -1387,7 +1416,7 @@ naming that key while it is off. See [Document versioning](versioning.md).
 | `POST /api/versions/adopt` | `mutating` | `{source_files \| all_unknown, verify}` queues `versions_adopt`. |
 | `POST /api/versions/plan` | `read` | `{source_files \| all_modified, allow_unknown}`: per file `keep`, `meta_only`, `reembed`, `new`, `vanished`, `label_changes` and `why_not`, plus `totals`, `embeds` and `over_cap`. Synchronous; it embeds nothing. |
 | `POST /api/versions/update` | `mutating` | `{source_files \| all_modified, allow_unknown, confirm_embeds}` queues `versions_update`, which changes the index. One refused document refuses the batch. |
-| `POST /api/versions/keep` | `destructive` | `{source_files, keep: int \| null}` sets a document's history depth (`null` returns it to `versioning.keep_history`) and prunes at once. |
+| `POST /api/versions/keep` | `destructive` | `{source_files, keep: int \| null}` sets a document's history depth (`null` returns it to `versioning.keep_history`) and prunes at once. The reply names a history file no version lists as `leftovers`. |
 | `GET /api/versions/history` | `read` | `?source_file=`: the kept versions. |
 | `GET /api/versions/history/version` | `read` | `?source_file=&n=`: that version's chunks. |
 

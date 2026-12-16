@@ -9,7 +9,10 @@ update/upsert merge metadata and delete a key set to None: chromadb 1.5.9's beha
 """
 import json
 import os
+import subprocess
+import sys
 import time
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -260,6 +263,21 @@ def test_inbox_alias_is_the_indexed_file(w):
     assert (e["state"], e["path"], e["lane"]) == ("unchanged", "Inbox/_ingested/x.pdf", "pdf")
 
 
+def test_maps_outdated_reads_the_archived_inbox_pdf(w, tmp_path):
+    """A map of Inbox/x.pdf is outdated only when its bytes changed, not because the PDF lane
+    archived the file to Inbox/_ingested/ after indexing it."""
+    staging = tmp_path / "maps"
+    (staging / "book" / "ch").mkdir(parents=True)
+    pdf = put(w, "Inbox/_ingested/x.pdf", "%PDF-1.4 the mapped bytes")
+    (staging / "book" / "ch" / "map.json").write_text(json.dumps(
+        {"source": {"file": "Inbox/x.pdf", "sha256": vscan.sha256_of(pdf)}}), encoding="utf-8")
+    w.cfg.as_dict()["knowledge_map"] = {"staging_dir": str(staging)}
+    assert vscan.maps_outdated(w.cfg, w.vault) == []
+    pdf.write_bytes(b"%PDF-1.4 other bytes")
+    (m,) = vscan.maps_outdated(w.cfg, w.vault)
+    assert m["current_sha256"] == vscan.sha256_of(pdf)
+
+
 def test_scan_keeps_keep_scans(w):
     w.cfg.as_dict()["versioning"]["keep_scans"] = 2
     put(w, "n.md", note())
@@ -380,11 +398,14 @@ def test_update_rerun_converges(w, monkeypatch):
     (w.data / "hype_questions.jsonl").write_text("".join(
         json.dumps({"doc_id": r["doc_id"], "source_file": "n.md", "questions": ["q?"]}) + "\n" for r in rows))
     put(w, "n.md", note(two=TWO + " Edit."), age=50)
-    real = index_ops.rewrite_jsonl
-    monkeypatch.setattr(index_ops, "rewrite_jsonl", lambda *a, **k: (_ for _ in ()).throw(OSError("crash")))
+    real, real_swap = index_ops.rewrite_jsonl, vup._swap_jsonl
+    crash = lambda *a, **k: (_ for _ in ()).throw(OSError("crash"))          # noqa: E731
+    monkeypatch.setattr(index_ops, "rewrite_jsonl", crash)
+    monkeypatch.setattr(vup, "_swap_jsonl", crash)                # the parents sidecar is the first write
     with pytest.raises(OSError):
         _update(w, files=["n.md"])
     monkeypatch.setattr(index_ops, "rewrite_jsonl", real)
+    monkeypatch.setattr(vup, "_swap_jsonl", real_swap)
     tail = rows[1]["doc_id"]
     w.client.cols["obsidian_vault_eg2"].add([tail], ["old text again"], [{"source_file": "n.md"}])  # a top-up meanwhile
     out = _update(w, files=["n.md"])
@@ -397,6 +418,116 @@ def test_update_rerun_converges(w, monkeypatch):
     time.sleep(1.05)
     (f,) = vup.plan(w.cfg, files=["n.md"], client=w.client)["files"]
     assert (f["keep"], f["meta_only"], f["reembed"], f["new"], f["vanished"]) == (2, 0, 0, 0, 0)
+
+
+def _fail_once(monkeypatch, obj, name, when=lambda *a, **k: True):
+    """obj.name raises the first time `when` holds for its arguments and works after that: a run
+    killed at that point, then its re-run."""
+    real = getattr(obj, name)
+    armed = [True]
+
+    def fake(*a, **k):
+        if armed[0] and when(*a, **k):
+            armed[0] = False
+            raise OSError(f"simulated kill in {name}")
+        return real(*a, **k)
+
+    monkeypatch.setattr(obj, name, fake)
+
+
+# Where an update dies after its step 1 (the history), in write order.
+_KILLS = {
+    "other-collections": lambda w, mp: _fail_once(mp, w.client.cols["obsidian_vault_eg2"], "delete"),
+    "active-collection": lambda w, mp: _fail_once(mp, w.emb, "embed_documents"),
+    "parents-sidecar": lambda w, mp: _fail_once(mp, os, "replace", lambda _s, d: Path(d).name == "parents_md.jsonl"),
+    "chunk-jsonl": lambda w, mp: _fail_once(mp, os, "replace", lambda _s, d: Path(d).name == _jsonl_name("n.md")),
+    "sparse-rebuild": lambda w, mp: _fail_once(mp, E, "build_sparse_union"),
+    "records": lambda w, mp: _fail_once(mp, vup, "prune"),
+}
+
+
+@pytest.mark.parametrize("step", list(_KILLS))
+def test_an_update_killed_after_its_history_finishes_on_a_rerun(w, monkeypatch, step):
+    """Killed anywhere after step 1 (an OOM in the BM25 rebuild, a console cancel, a lock timeout
+    in step 7), an update finishes on a re-run: the record lists exactly the version files on disk,
+    the kept version holds the rows the update replaced, and no n is used twice. The history entry
+    used to wait for step 7, so a re-run whose JSONLs already held the new rows saved nothing: the
+    record kept the version before, and the next update overwrote the right one."""
+    eg2 = w.client.cols["obsidian_vault_eg2"] = FakeCollection("obsidian_vault_eg2")
+    put(w, "n.md", note())
+    rows = ingest(w, "n.md")
+    eg2.add([r["doc_id"] for r in rows], [r["text"] for r in rows], [{"source_file": "n.md"}] * len(rows))
+    put(w, "n.md", note(two=TWO + " first edit."), age=50)
+    _update(w, files=["n.md"])                                   # version 1: the original rows
+    tail = rows[1]["doc_id"]
+    eg2.add([tail], ["the first edit's text"], [{"source_file": "n.md"}])        # a top-up meanwhile
+    time.sleep(1.05)                            # rewrite .bak names have one-second resolution
+    put(w, "n.md", note(two=TWO + " second edit."), age=20)
+    _KILLS[step](w, monkeypatch)
+    with pytest.raises(OSError, match="simulated kill"):
+        _update(w, files=["n.md"])
+    time.sleep(1.05)
+    out = _update(w, files=["n.md"])
+    key = norm_key("n.md")
+    rec = load_state(w.cfg)["files"][key]
+    assert [h["n"] for h in rec["history"]] == [2] and out["files"][0]["history_n"] == 2
+    assert sorted(p.name for p in history_dir(w.cfg, key).iterdir()) == ["2.jsonl", "meta.json"]
+    assert any(c["text"].endswith("first edit.") for c in vup.history_version(w.cfg, "n.md", 2)["chunks"])
+    assert rec["sha256"] == vscan.sha256_of(w.vault / "n.md") and "pending_n" not in rec
+    new, _ = vup.reparse(w.cfg, "md", w.vault / "n.md")
+    assert [r["text"] for r in jsonl_rows(w, "n.md")] == [r["text"] for r in new]
+    assert tail not in eg2.rows
+
+
+def test_a_first_update_killed_in_its_sparse_rebuild_keeps_its_version(w, monkeypatch):
+    """As reported: no history yet, and the BM25 rebuild dies. Every re-run then failed on the
+    history folder it could not remove (WinError 145), and so did POST /api/versions/keep."""
+    put(w, "n.md", note())
+    rows = ingest(w, "n.md")
+    put(w, "n.md", note(two=TWO + " Edit."), age=50)
+    _fail_once(monkeypatch, E, "build_sparse_union")
+    with pytest.raises(OSError, match="simulated kill"):
+        _update(w, files=["n.md"])
+    time.sleep(1.05)
+    assert _update(w, files=["n.md"])["files"][0]["history_n"] == 1
+    assert [h["n"] for h in load_state(w.cfg)["files"][norm_key("n.md")]["history"]] == [1]
+    assert [(c["id"], c["text"]) for c in vup.history_version(w.cfg, "n.md", 1)["chunks"]] == \
+        [(r["doc_id"], r["text"]) for r in rows]
+    assert vup.set_keep(w.cfg, ["n.md"], 3) == {"ok": True, "updated": 1, "pruned": 0}
+
+
+def test_a_history_folder_holding_a_file_no_version_lists_is_kept_and_reported(w):
+    """A version file no record lists (an interrupted update left one before its entry was
+    recorded with it): emptying the history removes meta.json and reports the file, instead of
+    failing on the folder it cannot remove, as every later update and keep of the document did."""
+    put(w, "n.md", note())
+    ingest(w, "n.md")
+    stray = history_dir(w.cfg, norm_key("n.md")) / "1.jsonl"
+    stray.parent.mkdir(parents=True)
+    stray.write_text("{}\n", encoding="utf-8")
+    assert vup.set_keep(w.cfg, ["n.md"], 0) == {"ok": True, "updated": 1, "pruned": 0, "leftovers": [str(stray)]}
+    assert stray.is_file()
+
+
+def test_an_update_killed_between_two_chunk_jsonls_finishes_on_a_rerun(w, monkeypatch):
+    """Each chunk JSONL changes in one atomic step. Dropping a batch's rows from every file before
+    appending to any left, when the run died between, a file with a document's rows gone and not
+    re-added: the re-run found no JSONL row of it and refused for good."""
+    old = {}
+    for rel in ("a.md", "b.md"):                                  # each in a chunk JSONL of its own
+        put(w, rel, note(one=f"{rel} " + ONE))
+        old[rel] = ingest(w, rel)
+        put(w, rel, note(one=f"{rel} " + ONE, two=TWO + f" {rel} edit."), age=50)
+    _fail_once(monkeypatch, os, "replace", lambda _s, d: Path(d).name == _jsonl_name("b.md"))
+    with pytest.raises(OSError, match="simulated kill"):
+        _update(w, files=["a.md", "b.md"])
+    time.sleep(1.05)
+    _update(w, files=["a.md", "b.md"])
+    for rel in ("a.md", "b.md"):
+        new, _ = vup.reparse(w.cfg, "md", w.vault / rel)
+        assert [(r["doc_id"], r["text"]) for r in jsonl_rows(w, rel)] == [(r["doc_id"], r["text"]) for r in new]
+        assert [(c["id"], c["text"]) for c in vup.history_version(w.cfg, rel, 1)["chunks"]] == \
+            [(r["doc_id"], r["text"]) for r in old[rel]]
 
 
 def test_update_refuses_pdf_new_unknown(w):
@@ -418,6 +549,143 @@ def test_update_refuses_pdf_new_unknown(w):
     # an unknown one goes through with allow_unknown
     (f,) = vup.plan(w.cfg, files=["legacy.md"], allow_unknown=True, client=w.client)["files"]
     assert f["why_not"] is None and f["keep"] == 2
+
+
+_DRIVE_PATH = pytest.mark.skipif(sys.platform != "win32", reason="a drive path exists on Windows only: _posix "
+                                 "makes a POSIX absolute path vault-relative")
+OUTSIDE = "outside the vault: name a file by its path relative to the vault folder"
+
+
+@pytest.mark.parametrize("spell", [
+    pytest.param(lambda vault, name: str(vault.parent / "elsewhere" / name), id="absolute", marks=_DRIVE_PATH),
+    pytest.param(lambda vault, name: f"../elsewhere/{name}", id="dotdot"),
+    pytest.param(lambda vault, name: f"Notes/../../elsewhere/{name}", id="dotdot-past-a-folder"),
+    pytest.param(lambda vault, name: f"../{vault.name}2/{name}", id="sibling-prefix"),
+    pytest.param(lambda vault, name: f"{vault}2\\{name}", id="sibling-prefix-absolute", marks=_DRIVE_PATH),
+])
+def test_a_path_outside_the_vault_reads_alike_whether_a_file_is_there_or_not(w, spell):
+    """POST /api/versions/plan is a read-tier route an agent calls unprompted: it said "new" for an
+    existing file outside the vault (C:/Windows/win.ini) and "not on disk" for a missing one, so it
+    probed the disk. <vault>2 is the sibling whose path string starts with the vault's."""
+    for d in ("elsewhere", f"{w.vault.name}2"):
+        (w.vault.parent / d).mkdir()
+        (w.vault.parent / d / "there.md").write_text(note(), encoding="utf-8")
+    there, absent = spell(w.vault, "there.md"), spell(w.vault, "absent.md")
+    assert (w.vault / there).is_file() and not (w.vault / absent).exists()
+    why = {f["source_file"]: f["why_not"] for f in vup.plan(w.cfg, files=[there, absent], client=w.client)["files"]}
+    assert why == {there: OUTSIDE, absent: OUTSIDE}
+    assert vscan.resolve_file(w.vault, there) is None
+
+
+@_DRIVE_PATH
+def test_the_reported_probe_reads_outside_the_vault(w):
+    """The probe as reported: a system file, on another drive than the vault's here."""
+    win = Path(os.environ["SystemRoot"])
+    there, absent = (win / "win.ini").as_posix(), (win / "no-such-file.ini").as_posix()
+    assert Path(there).is_file() and not Path(absent).exists()
+    why = {f["source_file"]: f["why_not"] for f in vup.plan(w.cfg, files=[there, absent], client=w.client)["files"]}
+    assert why == {there: OUTSIDE, absent: OUTSIDE}
+    assert vscan.resolve_file(w.vault, there) is None
+
+
+def test_a_path_inside_the_vault_resolves_as_before(w, tmp_path):
+    """Inside is decided on lexically normalised paths, never resolve(): a vault folder that is a
+    junction (a symlink off Windows) to another drive is still the vault's, and so are a backslash
+    spelling, a leading slash and a .. that stays inside."""
+    put(w, "Notes/n.md", note())
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "j.md").write_text(note(), encoding="utf-8")
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(w.vault / "Linked"), str(elsewhere)],
+                       check=True, capture_output=True)
+    else:
+        os.symlink(elsewhere, w.vault / "Linked", target_is_directory=True)
+    for sf in ("Notes/n.md", "Notes\\n.md", "/Notes/n.md", "Notes/../Notes/n.md", "Linked/j.md"):
+        assert vscan.resolve_file(w.vault, sf) == w.vault / sf.replace("\\", "/").lstrip("/")
+    why = {f["source_file"]: f["why_not"]
+           for f in vup.plan(w.cfg, files=["Notes/n.md", "Linked/j.md", "Notes/absent.md"], client=w.client)["files"]}
+    assert why == {"Notes/n.md": "new: not indexed (ingest it first)",
+                   "Linked/j.md": "new: not indexed (ingest it first)",
+                   "Notes/absent.md": "not on disk and not indexed"}
+
+
+@pytest.mark.parametrize("a, b", [("Notes/Straße.md", "Notes/Strasse.md"), ("Նշումներ/և.md", "Նշումներ/եւ.md")],
+                         ids=["eszett", "armenian-ech-yiwn"])
+def test_names_casefold_merges_stay_distinct_documents(w, a, b):
+    """casefold() folds ß to ss and the Armenian ligature և to եւ, but NTFS and every case-sensitive
+    disk keep both names apart. Updating `a` dropped `b`'s rows from the JSONLs, BM25 and the other
+    collections while the active collection kept them; one record served both; the scan hid one."""
+    eg2 = w.client.cols["obsidian_vault_eg2"] = FakeCollection("obsidian_vault_eg2")
+    put(w, a, note(one="The first file. " + ONE, two="The first file. " + TWO))
+    put(w, b, note(one="The second file. " + ONE, two="The second file. " + TWO))
+    assert len(os.listdir(w.vault / Path(a).parent)) == 2                 # two files on this disk
+    ra, rb = ingest(w, a), ingest(w, b)
+    eg2.add([r["doc_id"] for r in ra + rb], [r["text"] for r in ra + rb],
+            [{"source_file": r["metadata"]["source_file"]} for r in ra + rb])
+    put(w, a, note(one="The first file. " + ONE, two="The first file. " + TWO + " Edit."), age=50)
+    out = _update(w, files=[a])
+
+    def spelled(rel):                                            # exact names, not the norm key
+        return [r for f in index_ops.chunk_jsonls(w.cfg) for r in E.iter_jsonl_records(f)
+                if r["metadata"]["source_file"].replace("\\", "/") == rel]
+
+    assert [(r["doc_id"], r["text"]) for r in spelled(b)] == [(r["doc_id"], r["text"]) for r in rb]
+    bids = {r["doc_id"] for r in rb}
+    assert bids <= set(_col(w).rows) and bids <= set(eg2.rows)
+    assert out["collections"]["obsidian_vault_eg2"]["deleted"] == 1        # a's re-embedded tail only
+    files = load_state(w.cfg)["files"]
+    assert files[norm_key(a)]["source_file"].replace("\\", "/") == a
+    assert files[norm_key(b)]["source_file"].replace("\\", "/") == b
+    assert {c["metadata"]["source_file"].replace("\\", "/") for c in vup.history_version(w.cfg, a, 1)["chunks"]} == {a}
+    _, snap = vscan.scan(w.cfg)
+    assert sorted(e["path"] for e in snap["files"].values()) == sorted([a, b])
+
+
+def test_a_plain_name_keeps_its_key_and_a_casefold_only_name_gets_a_new_one():
+    """state.json, the history folders and the snapshots are keyed by norm_key: a name whose
+    lower() equals its casefold() keeps the key it had, so its record still matches."""
+    def before(sf):                                              # the key as casefold() made it
+        return unicodedata.normalize("NFC", sf).replace("\\", "/").lstrip("/").casefold()
+
+    for sf in ("Notes\\Alpha.md", "/Курс/Тема 1.md", "Ֆինանսներ/Բանկ.md", "A/B C/D.canvas"):
+        assert norm_key(sf) == before(sf)
+    for sf in ("Notes/Straße.md", "Նշումներ/և.md"):
+        assert norm_key(sf) != before(sf)
+
+
+def test_a_record_under_its_old_casefold_key_shows_no_phantom_row(w):
+    """A record 0.35.2 wrote under a casefold() key belongs to no current name. The scan showed it
+    as the file "recorded once, no longer indexed" (new, "ingest it first") beside the same file's
+    unknown row, for good: adopting or updating writes the new key and leaves the old one."""
+    put(w, "Notes/Straße.md", note())
+    ingest(w, "Notes/Straße.md")
+    st = load_state(w.cfg)
+    old_key = unicodedata.normalize("NFC", "Notes/Straße.md").casefold()
+    st["files"] = {old_key: st["files"].pop(norm_key("Notes/Straße.md"))}
+    (w.data / "versions" / "state.json").write_text(json.dumps(st), encoding="utf-8")
+    _, snap = vscan.scan(w.cfg)
+    assert [(e["path"], e["state"]) for e in snap["files"].values()] == [("Notes/Straße.md", "unknown")]
+    assert old_key in load_state(w.cfg)["files"]                    # left in state.json, not deleted
+
+
+def test_two_files_with_one_key_refuse_the_update_and_the_scan_names_both(w):
+    """NFC and NFD spellings of one name are two files on NTFS (and ext4), and the key, NFC and
+    lower-cased, cannot tell them apart: the update refuses naming both, and the scan lists both."""
+    nfc, nfd = (unicodedata.normalize(form, "Notes/Café.md") for form in ("NFC", "NFD"))
+    put(w, nfc, note())
+    ingest(w, nfc)
+    put(w, nfd, note(one="Another file. " + ONE))
+    if len(os.listdir(w.vault / "Notes")) < 2:
+        pytest.skip("this filesystem stores the NFC and NFD spellings as one name")
+    with pytest.raises(VersioningError, match="nothing was written") as e:
+        _update(w, files=[nfc])
+    assert nfc in str(e.value) and nfd in str(e.value) and w.emb.texts == []
+    _, snap = vscan.scan(w.cfg)
+    (row,) = snap["files"].values()
+    assert row["path"] == nfc and row["twins"] == sorted([nfc, nfd])
+    (shown,) = vscan.changes(w.cfg)["rows"]                  # listed though its indexed twin is unchanged
+    assert nfc in shown["why_not"] and nfd in shown["why_not"] and shown["updatable"] is False
 
 
 def test_update_refuses_over_the_embed_cap(w):
@@ -523,6 +791,46 @@ def test_no_record_when_edited_mid_ingest(w):
     msg = vup.record_append(w.cfg, out, time.time_ns() + 10 ** 12)
     assert "recorded 1 of 2" in msg and "late.md" in msg
     assert set(load_state(w.cfg)["files"]) == {norm_key("early.md")}
+
+
+def _edited_while_ingesting(w):
+    """n.md as an ingest read it, its JSONL as that ingest wrote it, then an edit that landed after
+    the read but before the JSONL's last write. Returns (the JSONL, when that ingest started)."""
+    put(w, "n.md", note())
+    started = time.time_ns() - 60 * 10 ** 9
+    jsonl = w.data / "n_md_chunks.jsonl"
+    jsonl.write_text("".join(json.dumps(r) + "\n" for r in vup.reparse(w.cfg, "md", w.vault / "n.md")[0]),
+                     encoding="utf-8")
+    put(w, "n.md", note(two=TWO + " edited while the ingest ran"))
+    t = jsonl.stat().st_mtime - 0.5
+    os.utime(w.vault / "n.md", (t, t))
+    return jsonl, started
+
+
+def test_given_the_ingests_start_an_edit_made_during_it_gets_no_record(w):
+    """record_append's own contract: with the start of the ingest that wrote the JSONL, an edit made
+    while that ingest ran is not recorded as indexed."""
+    jsonl, started = _edited_while_ingesting(w)
+    assert "recorded 0 of 1" in vup.record_append(w.cfg, jsonl, started)
+    _, snap = vscan.scan(w.cfg)
+    assert [e["state"] for e in snap["files"].values()] == ["unknown"]
+
+
+@pytest.mark.xfail(strict=True, reason="main.py passes record_append its own start (_STARTED_NS), not the "
+                   "ingest's: the console queues index_append after its ingest job but hands the child no "
+                   "start time (manage_api._worker). Drop this mark when the caller passes the ingest's start")
+def test_index_append_records_no_edit_made_during_the_ingest(w, monkeypatch):
+    """The review's R4, end to end: the edit is recorded as indexed, so the scan reads unchanged."""
+    import main
+    jsonl, _started = _edited_while_ingesting(w)
+    monkeypatch.setattr(main, "load_config", lambda _path=None: w.cfg)
+    monkeypatch.setattr(main, "_STARTED_NS", time.time_ns())     # the index process starts after the ingest
+    monkeypatch.setattr(E.Embedder, "from_config",
+                        classmethod(lambda cls, cfg: SimpleNamespace(append_indexes=lambda f: {"appended": 2})))
+    main.cmd_index(SimpleNamespace(config=None, append=str(jsonl), rebuild_into=None, embedding=None,
+                                   limit=None, drop_appended_lanes=False))
+    _, snap = vscan.scan(w.cfg)
+    assert [e["state"] for e in snap["files"].values()] != ["unchanged"]
 
 
 def test_disabled_refuses_naming_the_key(w):

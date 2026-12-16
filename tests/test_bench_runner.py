@@ -488,9 +488,13 @@ def test_graph_rows_route_through_graph_search(tmp_path, stamped):
     q = _q(1, "dev", strategy="synthesis", gold=[{"file": "a.md", "hop": 1}, {"file": "b.md", "hop": 2}])
     run = _go(tmp_path, [q], configs=[("x", {"lanes": ["dense"]}), *graph_ablation()], rag=rag,
               warmup=True)
-    # one discarded walk with every widening on builds the canvas index before any timed row
+    # one discarded walk with every widening on builds the canvas index before any timed row.
+    # It reranks with the walking arms' own mode: a walk refuses rerank "none", so leaving the
+    # mode to retrieval.rerank_mode would fail the run on an install configured without one.
+    walk_rerank = next(o for _, o in graph_ablation() if o.get("graph") is not None)["rerank"]
     assert rag.calls["graph_search"][0] == (
-        "warm-up", {"bridges": True, "cross_canvas": True, "wikilinks": True}, {"hyde": False, "top_k": 1})
+        "warm-up", {"bridges": True, "cross_canvas": True, "wikilinks": True},
+        {"hyde": False, "top_k": 1, "rerank": walk_rerank})
     timed = rag.calls["graph_search"][1:]
     assert [g for _, g, _ in timed] == [dict(graph_ablation())[n]["graph"]
                                         for n in ("G-off", "G-legacy", "G-e1e4")]

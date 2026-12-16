@@ -83,7 +83,6 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 from sse_starlette import EventSourceResponse, JSONServerSentEvent
 from starlette.concurrency import run_in_threadpool
@@ -92,7 +91,7 @@ from src.generation.citation_audit import AUDIT_MODES
 from src.generation.generator import Generator, StageMark
 from src.generation.stream_display import DisplayText
 from src.llm.llm_client import REASONING_EFFORTS, LLMClient, efforts_for
-from src.knowledge_map.walk import KM_PREFIX
+from src.knowledge_map.walk import KM_PREFIX, UnknownMapNodeError
 from src.pipeline import RAGPipeline
 from src.profiles import fill, load_profiles
 from src.retrieval.evidence_pack import build_evidence_pack
@@ -101,7 +100,7 @@ from src.retrieval.relevance_gate import GATE_SCORERS
 from src.retrieval.retriever import LANES, RetrievedDoc, _clean_lane_set, _clean_lane_weights
 from src.retrieval.reranker import RERANK_MODES, RerankerExecutionError
 from src.utils.config_loader import Config, load_config, persist_config_values
-from src.utils.http_guard import GuardSettings, guard_settings, install_guard
+from src.utils.http_guard import GuardSettings, guard_settings, install_cors, install_guard
 from src.utils.provenance import (PROVENANCE, RouteUnavailableError, UnstampedProvenanceError,
                                    provenance_of)
 from src.utils.branding import QUERY_API_TITLE, QUERY_SERVICE
@@ -223,13 +222,9 @@ def _guard_settings() -> GuardSettings:
 install_guard(app, _guard_settings)
 
 # The management web UI (manage_api.py, default :8052) calls this API from the
-# browser; same-machine, different port = CORS. Localhost-only origins.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# browser; same-machine, different port = CORS. Only the origins the guard trusts
+# (the console's, this service's, security.allowed_origins): not every local port.
+install_cors(app, _guard_settings)
 
 
 # The per-call citation audit on /query, /answer and /compare. A generation knob,
@@ -962,6 +957,10 @@ def _put_served(generation: dict[str, Any], ans: Any) -> None:
     generation["fallback"] = getattr(ans, "fallback", None)
     generation["stop_reason"] = getattr(ans, "stop_reason", None)
     generation["truncated"] = generation["stop_reason"] == "max_tokens"
+    # How many retrieved sources generation.max_context_chars cut to fit (the
+    # lowest-ranked ones): null when the cap is off, else a count, 0 included. Without
+    # it an answer built from fewer sources than were retrieved reads as built from all.
+    generation["sources_dropped"] = getattr(ans, "sources_dropped", None)
 
 
 def _comparison_summary(branches: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1579,20 +1578,28 @@ def graph_expand(body: GraphExpandIn) -> dict:
             body.q.strip() if has_q else None, seed_ids=map_ids or None,
             seed_top_k=body.seed_top_k, direction=body.direction,
             edge_types=body.edge_types, **walk)
-    except ValueError as e:              # an unknown map node id: a caller error, named
+    except UnknownMapNodeError as e:     # an unknown map node id: a caller error, named
+        # Only this one is the caller's fault. Any other ValueError from the walk
+        # (numpy, the embedder, Chroma, a page that will not convert) is the server's,
+        # so it falls through to the failed-walk answer below, never a 400.
         raise HTTPException(status_code=400, detail={"error": str(e)}) from e
     except Exception as e:
         return {"error": f"Knowledge-map walk failed ({type(e).__name__}: {e})",
                 "nodes": [], "tree": []}
 
     if not seeds and not (map_walk and map_walk["stats"]["map_seeds"]):
+        note = (f"no {graph.file_type} chunks matched"
+                + ("" if map_walk else " and no knowledge map is staged for this vault")
+                + f" — this mode traverses the {graph.file_type} lane and the "
+                  "vault's staged knowledge maps")
+        # The map walk's own note (maps skipped as unreadable, a PDF not indexed)
+        # travels too: this early answer is the only one such a vault gets.
+        if map_walk and map_walk.get("note"):
+            note = f"{note}. {map_walk['note']}"
         return {"nodes": [], "tree": [], "cross_edges": [],
                 "stats": {"seeds": 0, "nodes": 0, "edges": 0,
                           "truncated_at": None},
-                "note": f"no {graph.file_type} chunks matched"
-                        + ("" if map_walk else " and no knowledge map is staged for this vault")
-                        + f" — this mode traverses the {graph.file_type} lane and the "
-                          "vault's staged knowledge maps"}
+                "note": note}
 
     try:
         result = graph.expand(seeds, **walk,
@@ -1620,10 +1627,12 @@ def graph_expand(body: GraphExpandIn) -> dict:
     result["file_type"] = graph.file_type
     result["ms"] = int((time.perf_counter() - t0) * 1000)
     if not result["stats"]["edges_labelled"]:
-        result["note"] = (
-            "some chunks predate the aligned canvas_edges metadata, so their "
-            "edges came back UNLABELLED (direction '--'). Re-run "
-            "`main.py ingest-canvas` and append to restore labels.")
+        # Appended, like the bridges note below: merge_walks may already have put the
+        # map walk's note here, and assigning would erase it.
+        msg = ("some chunks predate the aligned canvas_edges metadata, so their "
+               "edges came back UNLABELLED (direction '--'). Re-run "
+               "`main.py ingest-canvas` and append to restore labels.")
+        result["note"] = f"{result['note']} {msg}" if result.get("note") else msg
     unbridged = result["stats"].get("bridges_unavailable")
     if unbridged:
         msg = (f"{unbridged} canvas chunk(s) predate canvas_edge_files, so their file nodes "

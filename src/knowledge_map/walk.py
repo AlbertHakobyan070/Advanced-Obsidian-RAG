@@ -10,7 +10,17 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from src.utils.logger import get_logger
+
+log = get_logger(__name__)
+
 KM_PREFIX = "km:"
+
+
+class UnknownMapNodeError(ValueError):
+    """A 'km:<map>#<node>' seed id that names no node of a loaded map: the caller's
+    mistake. A ValueError, so a route that answers a bad request's ValueError with a 400
+    keeps doing so; its own class, so a route can tell it from every other ValueError."""
 
 
 @dataclass
@@ -32,23 +42,44 @@ class StagedMap:
                 self.adj.setdefault(t, []).append((s, e["type"], "<-"))
 
 
-def load_maps(staging: Path) -> list[StagedMap]:
-    """Every finished map under `staging` (the folders staged.list_maps lists), by path."""
+def load_maps(staging: Path, skipped: list[dict] | None = None) -> list[StagedMap]:
+    """Every finished map under `staging` (the folders staged.list_maps lists), by path.
+
+    A map.json that cannot be read or is malformed (gone since the glob, not JSON, a node
+    without an id, a quote page that is not a number, ...) is left out: a warning names
+    the file and the reason, and {map, reason} goes on `skipped` for the walk to report.
+    Every walk reads every map, before its seeds are looked at, so one bad file raising
+    here would take the other maps, and the canvas walk beside them, down with it.
+    node_pages runs on each node, so a bad page is refused here rather than mid-walk."""
     staging = Path(staging)
     if not staging.is_dir():
         return []
     out = []
     for f in sorted(staging.glob("*/*/map.json")):
-        st = f.stat()
-        m = json.loads(f.read_text(encoding="utf-8"))
-        src = m.get("source") or {}
-        out.append(StagedMap(
-            rel=f.parent.relative_to(staging).as_posix(),
-            title=str(src.get("title") or f.parent.parent.name),
-            source_file=str(src.get("file") or ""),
-            nodes={n["id"]: n for n in m.get("nodes", [])},
-            edges=[e for e in m.get("edges", []) if e.get("status") != "structural"],
-            stamp=(st.st_mtime_ns, st.st_size)))
+        rel = f.parent.relative_to(staging).as_posix()
+        try:
+            st = f.stat()
+            m = json.loads(f.read_text(encoding="utf-8"))
+            src = m.get("source") or {}
+            sm = StagedMap(
+                rel=rel,
+                title=str(src.get("title") or f.parent.parent.name),
+                source_file=str(src.get("file") or ""),
+                nodes={n["id"]: n for n in m.get("nodes", [])},
+                edges=[e for e in m.get("edges", []) if e.get("status") != "structural"],
+                stamp=(st.st_mtime_ns, st.st_size))
+            for n in sm.nodes.values():
+                node_pages(n)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            # ValueError covers JSONDecodeError and UnicodeDecodeError; KeyError, TypeError
+            # and AttributeError are the shapes map.json can be wrong in (a node or edge
+            # without its keys, or not an object at all).
+            reason = f"{type(e).__name__}: {e}"
+            log.warning("knowledge map %s skipped, the walk goes on without it: %s", f, reason)
+            if skipped is not None:
+                skipped.append({"map": rel, "reason": reason})
+            continue
+        out.append(sm)
     return out
 
 

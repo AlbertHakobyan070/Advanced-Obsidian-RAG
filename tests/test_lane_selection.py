@@ -10,6 +10,7 @@ trigger. An unknown name is an ERROR: a typo that silently ran every lane would
 make an ablation measure the full pipeline and call it a baseline.
 """
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,9 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
+import src.retrieval.retriever as R
 from src.embeddings.embedder import BM25Index, _tokenize
+from src.embeddings.sidecar import EmbeddingMismatchError
 from src.pipeline import RAGPipeline
-from src.retrieval.retriever import LANES, HybridRetriever
+from src.retrieval.retriever import LANES, HybridRetriever, RetrievedDoc
 from src.retrieval.route import RoutePointers
 from src.utils.provenance import ProvenanceRule
 from src.utils.timing import StageTrace
@@ -177,6 +180,23 @@ def test_metadata_boost_override_both_ways(monkeypatch):
     assert all("metadata_boost" not in d.debug for d in off)
 
 
+@pytest.mark.parametrize("tag, query, named", [
+    ("art", "particle physics", False),            # REGRESSION: a substring match boosted this
+    ("art", "modern art history", True),
+    ("c++", "templates in c++ please", True),      # \b never matches beside a trailing symbol
+    ("արվեստ", "արվեստի պատմություն", True),        # Armenian: a case ending on the stem still counts
+    ("արվեստ", "ժամանակակից արվեստ", True),
+    ("վեստ", "արվեստի պատմություն", False),         # Armenian: inside a word, not at its start
+    ("тик", "задачи по статистике", False),        # Cyrillic: inside a longer word
+    ("статистика", "основы: статистика", True),
+])
+def test_the_boost_matches_a_tag_only_where_a_word_starts(tag, query, named):
+    r = _retriever()
+    doc = RetrievedDoc(id="d", text="t", metadata={"tags": [tag]})
+    r._apply_metadata_boost(query, [doc], metadata_boost=True)
+    assert doc.debug.get("metadata_boost") == (tag if named else None)
+
+
 def _all_lanes_eligible(r, monkeypatch):
     """Stub every lane and return the kwargs that make each conditional one
     eligible to run, so a test can tell 'not selected' from 'not triggered'.
@@ -217,6 +237,176 @@ def test_each_lane_can_be_selected_alone(monkeypatch, lane):
     assert set(tr.lanes) == {lane}
     # the query embedding is only paid for when a lane that uses it is left
     assert ("embed" in tr.ms) == (lane in {"dense", "dense_code", "dense_scope", "hype", "routed"})
+
+
+# ---- the HyPE lane: absent, failed, or ran ----
+
+class _HypeCol:
+    """The HyPE question collection: its one question maps to parent chunk h1."""
+
+    def __init__(self, fail=None):
+        self.fail = fail
+
+    def query(self, query_embeddings, n_results, include):
+        if self.fail is not None:
+            raise self.fail
+        return {"metadatas": [[{"doc_id": "h1"}]]}
+
+
+class _Chunks:
+    """The chunk collection, serving HyPE's parents by id."""
+
+    @staticmethod
+    def get(ids, include):
+        return {"ids": list(ids), "documents": ["hype parent"] * len(ids),
+                "metadatas": [{"file_type": "note"}] * len(ids)}
+
+
+class _Client:
+    """persistent_client's stand-in: each get_collection takes the next answer (the
+    last one repeats), raising it when it is an exception."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), 0
+
+    def get_collection(self, name):
+        self.calls += 1
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _hype_retriever(monkeypatch, client):
+    """A real retriever with HyPE on: dense finds d1, sparse nothing, and the HyPE store is
+    `client`, its sidecar stamped (check_collection passes)."""
+    r = HybridRetriever(embedder=SimpleNamespace(embed_query=lambda t: [1.0]), chroma_dir=Path("unused"),
+                        bm25_index=Path("unused"), collection_name="unused", hype_enabled=True,
+                        metadata_boost=False)
+    monkeypatch.setattr(R, "persistent_client", lambda path: client)
+    monkeypatch.setattr(R, "check_collection", lambda *a, **k: {})
+    monkeypatch.setattr(r, "_dense_search", lambda qvec, k, **kw: [("d1", "dense hit", {"file_type": "note"})])
+    monkeypatch.setattr(r, "_sparse_search", lambda q, k, **kw: [])
+    r._collection = _Chunks()
+    return r
+
+
+def test_a_hype_collection_that_was_never_built_is_skipped_not_run(monkeypatch):
+    from chromadb.errors import NotFoundError      # what chromadb 1.5.9 raises for a missing name
+    client = _Client(NotFoundError("Collection [hype_questions] does not exist"))
+    r = _hype_retriever(monkeypatch, client)
+    for _ in range(2):
+        tr = StageTrace()
+        assert [d.id for d in r.retrieve("q", trace=tr)] == ["d1"]
+        assert "hype" not in tr.lanes and getattr(tr, "lanes_failed", []) == []
+    assert client.calls == 1                       # absent is remembered: Chroma is not asked again
+
+
+def test_a_transient_chroma_error_fails_the_hype_lane_for_that_call_only(monkeypatch):
+    """REGRESSION: any error opening the collection used to read as "not built" for the
+    life of the process, so one locked file switched HyPE off until a restart."""
+    client = _Client(RuntimeError("database is locked"), _HypeCol())
+    r = _hype_retriever(monkeypatch, client)
+    tr = StageTrace()
+    assert [d.id for d in r.retrieve("q", trace=tr)] == ["d1"]       # the search went on without it
+    # A failed lane is named in lanes_failed and is NOT among the lanes that ran.
+    assert tr.lanes_failed == ["hype"] and "hype" not in tr.lanes
+    tr = StageTrace()
+    assert {d.id for d in r.retrieve("q", trace=tr)} == {"d1", "h1"}  # nothing cached: retried
+    assert getattr(tr, "lanes_failed", []) == [] and client.calls == 2
+
+
+def test_a_failing_hype_query_is_reported_not_silently_empty(monkeypatch):
+    r = _hype_retriever(monkeypatch, _Client(_HypeCol(fail=RuntimeError("Error executing plan"))))
+    tr = StageTrace()
+    assert [d.id for d in r.retrieve("q", trace=tr)] == ["d1"]
+    assert tr.lanes_failed == ["hype"]
+
+
+@pytest.mark.parametrize("error", [EmbeddingMismatchError("embedded by another model"),
+                                   ValueError("the sidecar is not readable JSON")])
+def test_a_bad_hype_sidecar_still_raises_through_retrieve(monkeypatch, error):
+    """Only Chroma failing to open or query the collection is a failed lane: the stamp
+    check's refusals (another embedder, an unreadable sidecar) raise, as before."""
+    r = _hype_retriever(monkeypatch, _Client(_HypeCol()))
+
+    def refuse(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(R, "check_collection", refuse)
+    with pytest.raises(type(error)):
+        r.retrieve("q")
+
+
+class _SpyLock:
+    """A real Lock that sets `second` when a second caller arrives at it, before it waits:
+    proof that a concurrent first request queued behind the load instead of running it."""
+
+    def __init__(self, second):
+        self._lock, self._arrivals, self._second = threading.Lock(), 0, second
+
+    def __enter__(self):
+        self._arrivals += 1
+        if self._arrivals == 2:
+            self._second.set()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self._lock.__exit__(*exc)
+
+
+def _race(load, first, second, release):
+    """Two threads call load(): the second starts once the first is inside the slow part
+    (`first`), and the first is released once the second has either started a load of
+    its own or queued at the lock (`second`). Returns both results."""
+    got = []
+    a = threading.Thread(target=lambda: got.append(load()), daemon=True)
+    a.start()
+    assert first.wait(30), "the first load never started"
+    b = threading.Thread(target=lambda: got.append(load()), daemon=True)
+    b.start()
+    assert second.wait(30), "the second request neither loaded nor queued at the lock"
+    release.set()
+    a.join(30)
+    b.join(30)
+    return got
+
+
+def test_two_first_requests_open_the_hype_collection_once(monkeypatch):
+    first, second, release = threading.Event(), threading.Event(), threading.Event()
+    col = _HypeCol()
+
+    class _SlowClient(_Client):
+        def get_collection(self, name):
+            self.calls += 1
+            (first if self.calls == 1 else second).set()
+            release.wait(30)
+            return col
+
+    client = _SlowClient(None)
+    r = _hype_retriever(monkeypatch, client)
+    r._hype_lock = _SpyLock(second)
+    assert _race(r._get_hype_collection, first, second, release) == [col, col]
+    assert client.calls == 1
+
+
+def test_two_first_requests_unpickle_the_bm25_index_once(monkeypatch, tmp_path):
+    first, second, release = threading.Event(), threading.Event(), threading.Event()
+    payload, loads = {"ids": []}, []
+
+    def slow_load(f):
+        loads.append(f)
+        (first if len(loads) == 1 else second).set()
+        release.wait(30)
+        return payload
+
+    (tmp_path / "bm25.pkl").write_bytes(b"")
+    r = HybridRetriever(embedder=None, chroma_dir=tmp_path, bm25_index=tmp_path / "bm25.pkl",
+                        collection_name="unused")
+    monkeypatch.setattr(R.pickle, "load", slow_load)
+    r._bm25_lock = _SpyLock(second)
+    assert _race(r._get_bm25, first, second, release) == [payload, payload]
+    assert len(loads) == 1
 
 
 # ---- the pipeline: forwarded and echoed ----
@@ -281,6 +471,18 @@ def test_unset_controls_echo_the_configured_behaviour():
     assert retr.kwargs["lanes"] is None and retr.kwargs["metadata_boost"] is None
     assert info["lanes_requested"] is None
     assert info["metadata_boost"] is True                    # the retriever's configured value
+
+
+def test_the_echo_reports_the_hype_lane_that_ran_not_the_switch(monkeypatch):
+    """REGRESSION: `hype` echoed the config, so a failed or deselected lane read as on."""
+    client = _Client(RuntimeError("database is locked"), _HypeCol())
+    rag = _pipeline(_hype_retriever(monkeypatch, client))
+    _, info = rag.search("q")
+    assert info["hype"] is False and info["lanes_failed"] == ["hype"]
+    _, info = rag.search("q")
+    assert info["hype"] is True and info["lanes_failed"] == []
+    _, info = rag.search("q", lanes=["dense"])              # configured on, but not selected
+    assert info["hype"] is False and info["lanes_failed"] == []
 
 
 class _CountingHyde:

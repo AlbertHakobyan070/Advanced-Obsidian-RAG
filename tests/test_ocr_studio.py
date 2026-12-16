@@ -781,12 +781,32 @@ def test_export_refuses_what_it_cannot_export_by_name(client, tmp_path):
     r = c.post("/api/ocrstudio/export", json={"paths": [a, b]})
     assert r.status_code == 400 and "b.pdf" in r.json()["error"] and "a.pdf" not in r.json()["error"]
     store.save(a, 1, {"status": "done", "regions": [
-        _region(type="figure", text="x", figure=str(tmp_path / "gone.png"))]})
+        _region(type="figure", text="x", figure=str(tmp_path / "figs" / "gone.png"))]})
     r = c.post("/api/ocrstudio/export", json={"paths": [a]})
     assert r.status_code == 400 and "missing" in r.json()["error"] and "page 1" in r.json()["error"]
     for body in ({"paths": []}, {"paths": [a], "pages": "some"}, {"paths": ["../x.pdf"]}):
         assert c.post("/api/ocrstudio/export", json=body).status_code == 400, body
     assert c.post("/api/ocrstudio/export", json={"paths": ["Books/none.pdf"]}).status_code == 404
+
+
+def test_a_figure_outside_the_figure_folder_is_never_saved_or_zipped(client, tmp_path):
+    """A region's figure comes back from the client on every save and export zips that
+    file, so a figure naming any readable file (a key, .env) would be an arbitrary read."""
+    c, m, vault, store = client
+    path = _upload(c, "s.pdf", _book(tmp_path / "s.pdf", 1).read_bytes()).json()["path"]
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP SECRET")
+    for figure in (str(secret), str(tmp_path / "figs" / ".." / "secret.txt")):
+        r = c.post("/api/ocrstudio/page", json={"path": path, "page": 1, "data": {"status": "done",
+                   "regions": [_region(type="figure", text="x", figure=figure)]}})
+        assert r.status_code == 400 and "figure folder" in r.json()["error"], figure
+    assert store.load(path, 1)["regions"] == []                      # nothing was saved
+    # a page stored before the check existed is refused at export, not zipped
+    store.save(path, 1, {"status": "done", "regions": [_region(type="figure", text="x",
+                                                               figure=str(secret))]})
+    r = c.post("/api/ocrstudio/export", json={"paths": [path], "pages": "all"})
+    assert r.status_code == 400 and "figure folder" in r.json()["error"]
+    assert b"TOP SECRET" not in r.content
 
 
 # ---- removing an import: a move into the vault's .trash ---------------------

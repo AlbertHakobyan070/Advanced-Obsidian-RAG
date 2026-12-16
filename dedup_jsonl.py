@@ -1,5 +1,5 @@
 """
-dedup_jsonl.py — Remove duplicate doc_id lines from a chunks JSONL file, in place.
+dedup_jsonl.py — Remove duplicate doc_id lines from a chunks JSONL file, replacing it.
 
 ChromaDB's upsert rejects a batch containing two records with the same id.
 `index --append` now dedupes by doc_id itself (Embedder.append_indexes keeps
@@ -8,13 +8,18 @@ first occurrence of each doc_id and drops the rest.
 
     python dedup_jsonl.py data/lecture_chunks.jsonl
 
-Reads the whole file into memory and rewrites it in place with write_text —
-not atomic, so a crash mid-write leaves a truncated file. Copy a large or
-irreplaceable JSONL (the chunk files are primary data) before running it.
+Reads the whole file into memory and writes the result to a temp file beside it,
+which then replaces it (src.utils.atomic_io.atomic_open), so a crash mid-write
+leaves the original as it was. The file is never truncated to be written over:
+when the replace is refused (Windows refuses it while another program holds the
+file open), it raises, the original stays as it was, and the deduped copy is kept
+at the temp path the error names.
 """
 import json
 import sys
 from pathlib import Path
+
+from src.utils.atomic_io import atomic_open
 
 def main():
     if len(sys.argv) != 2:
@@ -37,7 +42,8 @@ def main():
             continue
         seen.add(did)
         kept.append(line)
-    path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    with atomic_open(path, "w", encoding="utf-8") as f:     # newline=None as before: the same bytes
+        f.write("\n".join(kept) + "\n")
     print(f"{path.name}: kept {len(kept)}, removed {dupes} duplicate(s)")
 
 if __name__ == "__main__":

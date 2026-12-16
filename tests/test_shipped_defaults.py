@@ -36,6 +36,25 @@ DEFAULTS = [
     ("mcp.codemode.allow", ["POST /search", "POST /evidence_pack", "POST /graph/expand",
                             "GET /chunks/{chunk_id}", "GET /outline", "GET /outline/{source}",
                             "GET /stats", "GET /health", "GET /api/documents", "GET /api/vault/search"]),
+    ("retrieval.rerank_top_k", 7),
+]
+
+# (dotted key, what config.example.yaml ships) for keys whose code fallback does NOT yet
+# equal the shipped value, so they cannot be DEFAULTS rows: pinned so the example cannot
+# drift unnoticed while the owner decides which side moves. Only the example is read:
+# config.yaml ships generated_mode route on the dev machine.
+#   graph.enabled             graph_expand.py and graph_twin.py fall back to True
+#   retrieval.metadata_boost  HybridRetriever (init and from_config) falls back to True
+#   retrieval.scope_lanes     RAGPipeline (init and from_config) falls back to True
+#   generation.max_tokens     LLMClient.from_config falls back to 1500
+#   retrieval.generated_mode  RAGPipeline.from_config falls back to drop, RAGPipeline()
+#                             and retrieve() to off
+EXAMPLE_PINS = [
+    ("graph.enabled", False),
+    ("retrieval.metadata_boost", False),
+    ("retrieval.scope_lanes", False),
+    ("generation.max_tokens", 2500),
+    ("retrieval.generated_mode", "drop"),
 ]
 
 _MISSING = object()
@@ -51,6 +70,28 @@ def test_code_defaults_equal_shipped_config(name):
         got = cfg.get(key, _MISSING)
         # type too: YAML false would equal a default of 0
         assert (type(got), got) == (type(default), default), f"{name}: {key} = {got!r}, want {default!r}"
+
+
+def test_the_example_config_ships_the_pinned_values():
+    cfg = Config(yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8")) or {}, ROOT)
+    for key, value in EXAMPLE_PINS:
+        got = cfg.get(key, _MISSING)
+        assert (type(got), got) == (type(value), value), \
+            f"config.example.yaml: {key} = {got!r}, pinned {value!r}"
+
+
+def test_the_reranker_falls_back_to_the_shipped_rerank_top_k():
+    """REGRESSION: Reranker.from_config fell back to 5 while the pipeline and both configs
+    say 7. No change at runtime (the pipeline passes its own k), but a direct caller of
+    rerank() got 5. The pipeline's own default is read against the row too."""
+    import inspect
+
+    from src.pipeline import RAGPipeline
+    from src.retrieval.reranker import Reranker
+    want = dict(DEFAULTS)["retrieval.rerank_top_k"]
+    assert Reranker(model_name="x").top_k == want
+    assert Reranker.from_config(Config({}, ROOT)).top_k == want
+    assert inspect.signature(RAGPipeline.__init__).parameters["rerank_top_k"].default == want
 
 
 def test_the_pipeline_falls_back_to_the_shipped_rerank_pool(monkeypatch):

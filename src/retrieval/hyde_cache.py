@@ -7,8 +7,9 @@ downstream is noise. Caching the FIRST answer per question makes repeated
 searches identical (the eval depends on that) and takes an LLM round-trip
 off the warm path. The key is the question (whitespace-normalised, case
 kept), the prompt, the model and the temperature — change any of them and it
-is a different entry. It does not cover the provider or endpoint, so two
-backends serving one model name share entries.
+is a different entry — and, when the client names them, its backend (the
+`providers:` name) and endpoint: two backends serving one model name are two
+sources of drafts, and shared entries let one serve the other's.
 """
 from __future__ import annotations
 
@@ -41,9 +42,18 @@ class HydeCache:
             self._db.commit()
 
     @staticmethod
-    def make_key(question: str, prompt_fp: str, model: str, temperature: float) -> str:
+    def make_key(question: str, prompt_fp: str, model: str, temperature: float,
+                 backend: str = "", base_url: str = "") -> str:
         norm = " ".join(question.split())
-        blob = json.dumps([norm, prompt_fp, model, float(temperature)], ensure_ascii=False)
+        parts = [norm, prompt_fp, model, float(temperature)]
+        # Only a client that names a backend or an endpoint adds them, so one that names
+        # neither keeps the key it always had: the bench's replay store (its model label
+        # already says where its drafts come from, src/llm/replay.py) still finds the
+        # drafts it stored. A live client's entries written before the key named the
+        # backend miss once, and that question is drafted again.
+        if backend or base_url:
+            parts += [backend, base_url]
+        blob = json.dumps(parts, ensure_ascii=False)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
     def get(self, key: str) -> str | None:

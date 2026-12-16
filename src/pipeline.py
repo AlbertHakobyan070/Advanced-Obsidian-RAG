@@ -424,7 +424,7 @@ class RAGPipeline:
 
         Per-call knobs (never mutate the warm defaults):
           preset      named bundle from retrieval.presets
-          top_k       overrides rerank_top_k
+          top_k       overrides rerank_top_k; below 1 raises ValueError
           hyde        True/False forces HyDE on/off (beats the preset value)
           omnisearch  True/False forces the live-vault lane on/off
           parent_context / neighbor_context
@@ -506,7 +506,8 @@ class RAGPipeline:
         retrieve() of the call.
 
         The echo also reports where the time went: timings (ms per stage),
-        lanes_run (candidates each lane returned) and cold (this call loaded
+        lanes_run (candidates each lane returned), lanes_failed (lanes that
+        errored, so the search ran without them) and cold (this call loaded
         the index or the cross-encoder, so its timings are not steady-state),
         and what the gate did: gate ({"enabled": False} when it did not run).
         """
@@ -538,7 +539,15 @@ class RAGPipeline:
         with trace.span("preset"):
             overrides, preset_label = self._resolve_overrides(
                 question, preset, auto_preset=auto_preset)
-        k = top_k or overrides.get("rerank_top_k") or self.rerank_top_k
+        # Per call beats preset beats config. `is None`, not `or`: `or` read an explicit
+        # 0 as unset and returned the default k; HTTP refuses it (ge=1), a CLI, MCP or
+        # Python caller (or a preset's rerank_top_k: 0) did not. Before HyDE's LLM call.
+        k = top_k if top_k is not None else overrides.get("rerank_top_k")
+        k = self.rerank_top_k if k is None else k
+        if k < 1:
+            raise ValueError(f"top_k must be >= 1, got {k}: it is how many reranked chunks "
+                             "the call returns (the call's top_k, else the preset's "
+                             "rerank_top_k, else retrieval.rerank_top_k)")
         # The rerank pool cap: per call beats preset beats config, and 0 (no cap) is a
         # value at every level. n is the cap applied: 0 = none, else never below k.
         pool_cap = rerank_pool if rerank_pool is not None else overrides.get("rerank_pool")
@@ -603,9 +612,11 @@ class RAGPipeline:
         cap = self.max_per_file if max_per_file is None else int(max_per_file)
         pool = candidates[:n] if n else candidates
         with trace.span("rerank"):
-            # A cap or a branch merge needs the whole scored pool, not the top k.
+            # A cap or a branch merge needs the whole scored pool, not the top k. An
+            # empty pool asks for k: the reranker refuses a top_k below 1, and there is
+            # nothing to cut either way.
             top = self.reranker.rerank(question, pool,
-                                       top_k=len(pool) if (cap > 0 or subqueries) else k,
+                                       top_k=(len(pool) or k) if (cap > 0 or subqueries) else k,
                                        mode=rerank_mode, instruction=instruction)
         branch_pools = [len(candidates)]
         scored = [len(pool)]          # what each branch sent the reranker
@@ -619,7 +630,7 @@ class RAGPipeline:
                 pool = pool[:n] if n else pool
                 scored.append(len(pool))
                 with trace.span("rerank"):
-                    rankings.append(self.reranker.rerank(sq, pool, top_k=len(pool),
+                    rankings.append(self.reranker.rerank(sq, pool, top_k=len(pool) or k,   # as above
                                                          mode=rerank_mode, instruction=instruction))
             top = merge_branches(rankings, self.retriever.rrf_k)
         top = cap_per_file(top, k, cap)
@@ -690,8 +701,10 @@ class RAGPipeline:
             "parent_siblings_dropped": siblings,
             "neighbor_context": bool(neighbor_on),
             "neighbors_added": neighbors,
-            "hype": bool(use_hype if use_hype is not None
-                         else self.retriever.hype_enabled),
+            # Whether the lane RAN, not whether it was switched on: `lanes` can leave it
+            # out, a collection that was never built skips it, and a Chroma error fails
+            # it (lanes_failed then names it).
+            "hype": "hype" in trace.lanes and "hype" not in getattr(trace, "lanes_failed", ()),
             "lanes_requested": sorted(lanes) if lanes is not None else None,
             "metadata_boost": bool(self.retriever.metadata_boost
                                    if metadata_boost is None else metadata_boost),
@@ -747,6 +760,9 @@ class RAGPipeline:
         trace.ms["total"] = (time.perf_counter() - t_all) * 1000.0
         info["timings"] = trace.timings()
         info["lanes_run"] = dict(trace.lanes)
+        # The lanes that errored this call, which the search ran without. getattr: the
+        # retriever sets it on the trace only once a lane fails.
+        info["lanes_failed"] = list(getattr(trace, "lanes_failed", []))
         if mode == "route":
             info["route"] = dict(trace.route)
         if file_filter is not None:
@@ -764,6 +780,8 @@ class RAGPipeline:
         with the caller's settings and search()'s own helpers. A walk that adds nothing
         returns the search result unreranked, so G-legacy with no additions equals G-off.
         graph=None: search() alone, in the same echo shape (the bench's graph-off row).
+        A walk refuses rerank none (ValueError, before the search): the union rerank would
+        only truncate, keeping the search hits and dropping the walked chunks.
         graph.enabled is NOT consulted: the HTTP routes gate on it; the bench measures
         before anything is switched on. max_per_file and the relevance gate are not
         re-applied after the union rerank; the eval runs both off. Nor is rerank_pool:
@@ -803,6 +821,23 @@ class RAGPipeline:
                               "generated_mode")
             overrides, _ = self._resolve_overrides(
                 question, search_kw.get("preset"), auto_preset=search_kw.get("auto_preset", True))
+            # The walked chunks join the search hits in ONE rerank cut to the search's top_k,
+            # and none scores nothing: it keeps the head of the list, the search hits, and
+            # drops what the walk found while the echo still says graph true. So refused,
+            # before search() runs, as the file filter is. The mode is resolved as search()
+            # resolves it: the call's rerank, else the preset's rerank_mode, else the
+            # configured one (getattr: a stand-in reranker may carry no mode).
+            rerank_mode = search_kw.get("rerank")
+            if rerank_mode is None:
+                rerank_mode = overrides.get("rerank_mode")
+            if (rerank_mode or getattr(self.reranker, "mode", None) or "").lower() == "none":
+                raise ValueError(
+                    "graph true cannot run with rerank none: the walked chunks join the search "
+                    "hits in one rerank cut to top_k, and none only truncates, so it would keep "
+                    "the search hits and drop what the walk found. none comes from the call's "
+                    "rerank, a preset's rerank_mode, a profile (fast is rerank none) or "
+                    "retrieval.rerank_mode. Send rerank lexical (no model) or cross_encoder, or "
+                    "send graph false")
             parent_on, neighbor_on = self._context_switches(
                 overrides, search_kw.get("parent_context"), search_kw.get("neighbor_context"))
             docs, info = self.search(question, **{**search_kw, "parent_context": False,

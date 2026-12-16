@@ -338,6 +338,14 @@ generation:
   audit:
     min_coverage: 0.5       # deterministic / gated: a citation whose citing sentence shares less than this fraction of its content words with the cited chunk is flagged
     timeout_s: 45           # gated / full: seconds the audit's LLM call may wait, per attempt; the SDK's retries come on top; when it runs out the answer stays and audit.error says so
+  # How long one LLM call may take: seconds per attempt (timeout_s) and how many
+  # times the SDK retries a failed attempt (max_retries: connection errors, 408,
+  # 409, 429, 5xx). Unset = 300 s and 1 retry. A `providers:` entry may set its own
+  # timeout_s / max_retries for that backend; a value set here wins over the
+  # entry's, so leave these commented to let per-provider values apply.
+  # timeout_s: 300
+  # max_retries: 1
+  max_context_chars: null  # most characters of sources (their <source> headers included) one prompt carries: the lowest-ranked past it are left out and counted in the answer's sources_dropped, the first is always sent (cut to fit); null = no cap
   # Reserved legacy `local` provider (KoboldCPP/OpenAI-compatible). Prefer a
   # named registry entry for new setups; this block preserves older configs.
   local:
@@ -463,10 +471,12 @@ retrieval:
     routed: 1.0
 
   use_hyde: false
+  hyde_timeout_s: 20        # HyDE's call gets this one attempt, no retry; past it the search runs on the raw question (HyDE's own fallback)
   # HyDE cache: the hypothetical answer for a question is generated once and
   # reused, so repeated searches retrieve with identical text (the eval needs
   # that) and skip an LLM round-trip. Keyed by question + prompt + model +
-  # temperature; delete the file to start fresh. Read when :8051 starts.
+  # temperature (+ the backend and its base_url, for a live provider); delete the
+  # file to start fresh. Read when :8051 starts.
   hyde_cache:
     enabled: true
     path: data/cache/hyde.sqlite
@@ -506,6 +516,7 @@ retrieval:
   decompose:
     enabled: false
     max_subqueries: 3
+    timeout_s: 30           # seconds per attempt of the decomposition call (the client's retries come on top); when they run out the search fails with the error (decompose never falls back silently)
 
   # Relevance gate: a cutoff applied AFTER the rerank and BEFORE the parent/
   # neighbor expansion below. Reranking orders the pool but never says "none of
@@ -1060,6 +1071,7 @@ webui:
   # Browser uploads land INSIDE the vault here (created if missing), so the
   # normal ingest passes pick them up with --include-path "Inbox":
   inbox_dir: "Inbox"
+  upload_max_mb: 500                         # each inbox upload's size cap, per file (413 above it; null = no cap)
   # Vault-tab browse root, vault-relative. "" = the vault root. Set it to a
   # subfolder if only part of your vault is material worth indexing.
   vault_tree_root: ""
@@ -1088,11 +1100,12 @@ webui:
 # vault_path, the index trio, collection name, inbox_dir, vault_tree_root,
 # manifest_cache, the parents and route sidecars, every lane's output_file, the
 # figure and canvas-backup folders, the embedder (provider, local_model, both
-# prefixes, dimensions, graph.embedding_provider), ocr_studio.upload_dir and
-# knowledge_map.staging_dir travel together, so a second vault never inherits
-# the first one's files, browse root, cached in-RAG status or embedder. Every
-# key it manages must EXIST in this file, or a switch fails with "found 0
-# matches". List-valued keys (skip_roots, generated_paths, taxonomy) stay global.
+# prefixes, dimensions, graph.embedding_provider), ocr_studio.upload_dir,
+# knowledge_map.staging_dir and versioning.scopes (a new vault starts with [])
+# travel together, so a second vault never inherits the first one's files,
+# browse root, cached in-RAG status, embedder or monitored folders. Every key it
+# manages must EXIST in this file, or a switch fails with "found 0 matches".
+# The other list-valued keys (skip_roots, generated_paths, taxonomy) stay global.
 
 # Request guard on :8051 and :8052 (src/utils/http_guard.py). Loopback Host names
 # and the console's own origin are always allowed, so list only extras here. The

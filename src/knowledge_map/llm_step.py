@@ -7,6 +7,8 @@ from typing import Callable
 
 from pydantic import BaseModel, ValidationError
 
+from src.llm.llm_client import EmptyReplyError, RefusalError
+
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _REJECTED = ("invalid_json", "schema_error", "check_error")
 
@@ -124,6 +126,13 @@ class StepRunner:
                 resp = self._client(provider, model).complete(
                     system, prompt, temperature=self.spec.temperature,
                     max_tokens=self.spec.max_tokens, json_mode=True)
+            except (EmptyReplyError, RefusalError) as e:
+                # The request worked and the model answered with nothing to validate: a
+                # rejected reply, so the next attempt hears why (spec 3.6). Such a reply
+                # once came back as "" and _validate rejected it as invalid_json; the
+                # client raises now, which must not turn it into a transport_error.
+                rec["outcome"] = "invalid_json"
+                rec["error"] = feedback = f"{type(e).__name__}: {e}"
             except Exception as e:  # recorded in the attempt log, surfaced via UnitFailed
                 rec["outcome"] = "rate_limited" if _is_rate_limit(e) else "transport_error"
                 rec["error"] = f"{type(e).__name__}: {e}"

@@ -21,6 +21,7 @@ spec:
       # The Service `embed` would otherwise inject EMBED_PORT=tcp://10.x.x.x:8104, the
       # variable the sidecar reads as a port NUMBER (see base/rag.yaml).
       enableServiceLinks: false
+      automountServiceAccountToken: false   # no Kubernetes API calls (see base/rag.yaml)
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

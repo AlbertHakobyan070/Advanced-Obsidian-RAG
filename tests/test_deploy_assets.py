@@ -955,6 +955,8 @@ def test_workloads_have_probes_limits_pinned_images_and_no_added_privilege(k8s_t
         # Kubernetes injects RAG_PORT=tcp://ip:8051 for a Service named `rag` -- the
         # variable the entrypoint reads as a port NUMBER -- unless service links are off.
         assert pod.get("enableServiceLinks") is False, f"{name}: service-link variables can shadow its settings"
+        assert pod.get("automountServiceAccountToken") is False, \
+            f"{name}: no container calls the Kubernetes API, so none carries its token"
         for c in pod["containers"]:
             where = f"{name}/{c['name']}"
             assert c["resources"]["requests"]["memory"] and c["resources"]["limits"]["memory"], where

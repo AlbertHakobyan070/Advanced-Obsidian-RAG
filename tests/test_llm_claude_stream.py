@@ -230,6 +230,54 @@ def test_a_budget_above_the_sdks_plain_request_limit_goes_as_a_stream():
         (False, 21_333), (False, 32_000)]
 
 
+def _either(timeout=None, **settings):
+    """A Claude LLMClient whose real SDK client carries `timeout` (else the client's own
+    timeout_s, as _build_client sets it) and answers a plain request with a message and a
+    stream with events; returns (client, [(streamed?, max_tokens), ...])."""
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append((bool(body.get("stream")), body["max_tokens"]))
+        if body.get("stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=_sse(_stream_events("ok")))
+        return httpx.Response(200, json=_message([{"type": "text", "text": "ok"}]))
+    llm = LLMClient(provider="anthropic", model="claude-opus-5-5", api_key="test-key",
+                    base_url="http://anthropic.test", backend="claude", **settings)
+    llm._client = anthropic.Anthropic(api_key="test-key", base_url="http://anthropic.test", max_retries=0,
+                                      timeout=llm.timeout_s if timeout is None else timeout,
+                                      http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    return llm, seen
+
+
+def test_a_reply_the_sdk_expects_to_outlast_the_clients_timeout_goes_as_a_stream():
+    # A plain request's timeout bounds the whole reply. The SDK expects 3600 s per 128,000
+    # max_tokens, so at the default 300 s anything above 10,666 would time out and be
+    # retried at full cost (N5): it streams, and the timeout then bounds each read.
+    llm, seen = _either()
+    for n in (10_666, 10_667):
+        assert llm.complete("sys", "usr", max_tokens=n).text == "ok"
+    # A call with its own timeout (the audit's) stays plain, so that timeout bounds the wait.
+    assert llm.complete("sys", "usr", max_tokens=14_000, timeout=45).text == "ok"
+    assert seen == [(False, 10_666), (True, 10_667), (False, 14_000)]
+    # A knowledge-map role: 6,000 max_tokens plus 8,000 of thinking_headroom, about 394 s.
+    llm, seen = _either(thinking_headroom=8000)
+    llm.complete("sys", "usr", max_tokens=6000)
+    assert seen == [(True, 14_000)]
+    # Its client carries knowledge_map.request_timeout_s (llm_step.py), not timeout_s:
+    # that is the client's timeout too, and the limit follows it.
+    llm, seen = _either(timeout=240.0)
+    for n in (8_533, 8_534):
+        llm.complete("sys", "usr", max_tokens=n)
+    assert seen == [(False, 8_533), (True, 8_534)]
+    # Never above the SDK's own 10-minute limit, whatever the timeout.
+    llm, seen = _either(timeout=1200.0)
+    for n in (21_333, 21_334):
+        llm.complete("sys", "usr", max_tokens=n)
+    assert seen == [(False, 21_333), (True, 21_334)]
+
+
 # ------------------------------------------------------------------ refusals
 
 def test_a_refusal_is_an_error_never_an_empty_answer():
@@ -255,8 +303,10 @@ def test_a_reply_that_spent_max_tokens_thinking_is_an_error():
     with pytest.raises(RuntimeError, match=r"spent all 64 max_tokens before writing any answer "
                                            r"text: a Claude model's thinking counts against it: "
                                            r"raise max_tokens or providers\.claude\.thinking_headroom, "
-                                           r"or lower the effort"):
+                                           r"or lower the effort") as raised:
         llm.complete("sys", "usr", max_tokens=64)
+    # The same class as the OpenAI-compatible path's: a reply with no text, not a failed request.
+    assert type(raised.value).__name__ == "EmptyReplyError"
     # The reserved legacy provider has no providers: entry, so no thinking_headroom to name.
     llm, _ = _anthropic("claude-opus-5-5", _message(
         [{"type": "thinking", "thinking": "", "signature": "s"}], stop_reason="max_tokens"),

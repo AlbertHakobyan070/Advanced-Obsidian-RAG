@@ -29,15 +29,24 @@ import json
 import re
 
 from src.prompts.loader import load_prompt
+from src.retrieval.hyde import bounded_call, timeout_from_config
 from src.retrieval.retriever import RetrievedDoc
 from src.utils.config_loader import Config
+from src.utils.reasoning import strip_reasoning
+
+# Bounded per attempt: a decompose failure is reported to the caller (no silent
+# fallback), so a hung backend must fail fast instead of holding the request. The
+# client's retries stay: with no fallback, one transient 429, 5xx or reset would
+# otherwise fail the whole query.
+DECOMPOSE_TIMEOUT_S = 30.0
 
 
 def parse_subqueries(text: str, question: str, max_subqueries: int) -> list[str]:
     """The distinct sub-queries in an LLM reply; [] when the question is atomic
     (a one-element array, or every item repeats the question). Raises
-    ValueError on anything that is not a JSON array of strings."""
-    t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
+    ValueError on anything that is not a JSON array of strings. Inline reasoning is
+    removed first: a `[` inside a <think> block would otherwise start the array."""
+    t = re.sub(r"^```(?:json)?|```$", "", strip_reasoning(text), flags=re.MULTILINE).strip()
     start, end = t.find("["), t.rfind("]")
     if start == -1 or end < start:
         raise ValueError(f"decompose: no JSON array in the reply {text[:200]!r}")
@@ -79,19 +88,23 @@ def merge_branches(rankings: list[list[RetrievedDoc]], rrf_k: int) -> list[Retri
 
 
 class Decomposer:
-    def __init__(self, llm, enabled: bool = False, max_subqueries: int = 3):
+    def __init__(self, llm, enabled: bool = False, max_subqueries: int = 3,
+                 timeout_s: float | None = DECOMPOSE_TIMEOUT_S):
         if max_subqueries < 2:
             raise ValueError(f"retrieval.decompose.max_subqueries must be at least 2, got {max_subqueries}")
         self.llm = llm                  # assignable: the eval swaps in a replay store
         self.enabled = enabled
         self.max_subqueries = max_subqueries
+        self.timeout_s = timeout_s
         self._prompt = load_prompt("decompose")
 
     @classmethod
     def from_config(cls, cfg: Config, llm) -> "Decomposer":
         d = cfg.get("retrieval.decompose", {}) or {}
         return cls(llm, enabled=bool(d.get("enabled", False)),
-                   max_subqueries=int(d.get("max_subqueries", 3)))
+                   max_subqueries=int(d.get("max_subqueries", 3)),
+                   timeout_s=timeout_from_config(d.get("timeout_s", DECOMPOSE_TIMEOUT_S),
+                                                 "retrieval.decompose.timeout_s"))
 
     def split(self, question: str) -> list[str]:
         """[] = atomic; otherwise the distinct sub-queries. Raises on an LLM
@@ -99,5 +112,5 @@ class Decomposer:
         resp = self.llm.complete(
             system=self._prompt["system"].format(max=self.max_subqueries),
             user=self._prompt["user"].format(query=question),
-            temperature=0.0, max_tokens=300)
+            temperature=0.0, max_tokens=300, **bounded_call(self.llm, self.timeout_s, retry=True))
         return parse_subqueries(resp.text, question, self.max_subqueries)

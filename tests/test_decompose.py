@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval.bench.configs import BASELINES, decompose_ablation, diversity_ablation, resolve
 from src.pipeline import RAGPipeline
-from src.retrieval.decompose import Decomposer, merge_branches, parse_subqueries
+from src.retrieval.decompose import DECOMPOSE_TIMEOUT_S, Decomposer, merge_branches, parse_subqueries
 from src.retrieval.retriever import RetrievedDoc
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -216,7 +216,10 @@ def test_the_block_ships_in_both_configs_and_defaults_off():
         if not path.exists():           # a fresh clone has no config.yaml
             continue
         block = yaml.safe_load(path.read_text(encoding="utf-8"))["retrieval"]["decompose"]
-        assert block == {"enabled": False, "max_subqueries": 3}, name
+        # timeout_s is shipped at the code's own default, so the documented value and
+        # the one a config without the key gets can never drift apart.
+        assert block == {"enabled": False, "max_subqueries": 3,
+                         "timeout_s": DECOMPOSE_TIMEOUT_S}, name
 
 
 def test_the_api_passes_it_through():
