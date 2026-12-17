@@ -42,6 +42,7 @@ READ_POSTS: frozenset[str] = frozenset({
     # :8052: previews and plans that write nothing and send no credential
     "POST /api/canvas/preview", "POST /api/ocrstudio/propose", "POST /api/ocrstudio/export",
     "POST /api/rerank/check", "POST /api/versions/plan",
+    "POST /api/jobs/preview", "POST /api/ingest/from_vault/plan",     # 0.37: argv / a plan, nothing queued
 })
 
 _REF_PREFIX = "#/components/schemas/"

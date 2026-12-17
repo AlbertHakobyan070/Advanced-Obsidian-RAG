@@ -212,7 +212,7 @@ def test_canvas_lane_adds_parser_skip_dirs(tmp_path):
 
 def test_without_the_parser_keys_every_lane_behaves_as_today(tmp_path, monkeypatch):
     from src.ingestion import pdf_loader
-    from src.ingestion.canvas_loader import CanvasLoader, _DEFAULT_SKIP_DIRS
+    from src.ingestion.canvas_loader import CanvasLoader, _DEFAULT_SKIP_DIRS, _STAGING_DIRS
     from src.ingestion.code_loader import CodeLoader, _DEFAULT_SKIP_ROOTS
     from src.ingestion.ipynb_loader import NotebookLoader
     from src.ingestion.pdf_loader import PDFLoader
@@ -227,7 +227,8 @@ def test_without_the_parser_keys_every_lane_behaves_as_today(tmp_path, monkeypat
     code = CodeLoader.from_config(cfg)
     assert code.extra_skip_dirs == frozenset() and code.skip_roots == _DEFAULT_SKIP_ROOTS
     canvas = CanvasLoader.from_config(cfg)
-    assert canvas.skip_dirs == _DEFAULT_SKIP_DIRS and canvas.extra_skip_roots == frozenset()
+    # 0.37: the console's canvas staging folder is always skipped (never indexed where it waits)
+    assert canvas.skip_dirs == _DEFAULT_SKIP_DIRS | _STAGING_DIRS and canvas.extra_skip_roots == frozenset()
 
 
 # ---------------------------------------------------------------- the guard

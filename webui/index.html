@@ -199,6 +199,34 @@ if(_c){const _s=document.createElement("style");_s.id="custom-theme-style";_s.te
   color:var(--ink-dim);font-size:13px;line-height:1.55}
 .desc b{color:var(--ink)} .desc code{font-family:var(--mono);font-size:12px}
 body.descs .desc{display:block}
+/* 0.37 description-mode pictures: drawn by renderDescAnims() from the live config, colours from tokens only */
+.desc-anim{display:none}
+body.descs .desc-anim{display:block}
+.desc-anim{margin:8px 0 6px;padding:8px 10px 6px;border:1px dashed var(--edge);border-radius:var(--r);background:var(--panel)}
+.desc-anim svg{display:block;width:100%;height:auto;max-height:190px;font:12px var(--mono)}
+.desc-anim figcaption{font-size:12px;line-height:1.5;color:var(--ink-dim);margin-top:4px}
+.desc-anim figcaption b{color:var(--ink)}
+.desc-anim .da-src{fill:none;stroke:var(--ink-dim);stroke-width:1}
+.desc-anim .da-tick{stroke:var(--ink-dim);stroke-width:1;opacity:.6}
+.desc-anim .da-el{fill:color-mix(in srgb,var(--green) 30%,transparent);stroke:var(--green)}
+.desc-anim .da-chunk{fill:color-mix(in srgb,var(--blue) 20%,transparent);stroke:var(--blue)}
+.desc-anim .da-ov{fill:color-mix(in srgb,var(--amber) 55%,transparent)}
+.desc-anim .da-node{fill:var(--panel);stroke:var(--blue);stroke-width:1.5}
+.desc-anim .da-seed{fill:var(--amber);stroke:var(--amber)}
+.desc-anim .da-edge{stroke:var(--ink-dim);stroke-width:1;opacity:.7}
+.desc-anim .da-bridge{stroke:var(--green);stroke-dasharray:4 3;fill:none}
+.desc-anim .da-box{fill:color-mix(in srgb,var(--blue) 14%,transparent);stroke:var(--blue)}
+.desc-anim .da-bar{fill:color-mix(in srgb,var(--blue) 45%,transparent)}
+.desc-anim text{fill:var(--ink-dim)}
+.desc-anim .da-strong{fill:var(--ink)}
+.desc-anim .da-cut,.desc-anim .da-hop,.desc-anim .da-slide{transform-box:fill-box;transform-origin:center}
+.desc-anim .da-cut{animation:da-cut .5s ease-out both}
+.desc-anim .da-hop{animation:da-hop .45s ease-out both}
+.desc-anim .da-slide{animation:da-slide .6s ease-in-out both}
+@keyframes da-cut{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+@keyframes da-hop{from{opacity:0;transform:scale(.3)}to{opacity:1;transform:none}}
+@keyframes da-slide{from{opacity:0;transform:translateX(-28px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){.desc-anim *{animation:none!important}}
 *{box-sizing:border-box} html,body{margin:0;padding:0}
 /* html carries the same paint so overscroll never flashes a foreign color */
 html{background:var(--bg)}
@@ -220,7 +248,9 @@ h1,h2,h3{font-family:var(--disp);font-weight:600;letter-spacing:.01em}
 @media(max-width:1300px){.wrap{padding:0 20px 80px}}
 
 /* header */
-header{border-bottom:1px solid var(--line);padding:18px 0 14px;margin-bottom:0}
+/* No border here: the tab bar (#nav) sits INSIDE the header and its own border-bottom is
+   the tab bar's line. A header border drew a second, parallel line 40px below it. */
+header{padding:18px 0 14px;margin-bottom:0}
 .hrow{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}
 /* right-side header controls: one centered group, equal heights */
 .hctrl{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;align-self:center}
@@ -280,6 +310,16 @@ section{display:none} section.on{display:block;animation:rise .25s ease}
 .stat .k{font:var(--eyebrow-size) var(--mono);color:var(--ink-dim);text-transform:uppercase;letter-spacing:var(--eyebrow-track)}
 .stat .v{font-family:var(--disp);font-size:26px;margin-top:4px}
 .stat .v small{font-size:13px;color:var(--ink-dim);font-family:var(--body)}
+/* The Ledger's five stat cards, compact. Their height came from the detail line: a
+   <br><small> inside the 26px value inherited its line box (~39px per wrapped line), and
+   Index health stacked label, date, value, detail and a button. Now the detail is its own
+   tight block, the button sits in the label row, the date joins the detail, and the value
+   scales with the window. Scoped to #stats: other .stat cards keep their look. */
+#stats .stat{padding:12px 14px}
+#stats .stat .k{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-height:22px}
+#stats .stat .k .btn{text-transform:none;letter-spacing:0}
+#stats .stat .v{font-size:clamp(20px,1.8vw,26px);line-height:1.15;margin-top:4px}
+#stats .stat .v small{display:block;margin-top:5px;font-size:12px;line-height:1.35}
 button.btn,input,select,textarea{font:13px var(--body);color:var(--ink);background:var(--panel-2);
   border:1px solid var(--line);border-radius:var(--r);padding:8px 10px}
 input:focus:not([type=checkbox],[type=radio],[type=range],[type=color]),select:focus,textarea:focus{outline:none;
@@ -324,6 +364,25 @@ tbody tr:hover td{background:var(--row-hover)}
   border:1px solid var(--bar-border);min-width:2px;transition:width .6s cubic-bezier(.2,.7,.2,1)}
 .spine:nth-child(2n) .bar{filter:hue-rotate(-6deg) brightness(1.08)}
 .spine .n{font:12px var(--mono);color:var(--ink)}
+/* Domains card, under the bars: content mix (one stacked bar + legend) and metadata gaps */
+/* .kicker.led-h: .kicker (declared later) sets margin:0 0 2px and won at equal specificity */
+.kicker.led-h{margin:22px 0 8px;color:var(--ink-dim)}
+.mixbar{display:flex;height:14px;border-radius:4px;overflow:hidden;border:1px solid var(--edge)}
+.mixbar span{display:block;min-width:2px;transition:width .6s cubic-bezier(.2,.7,.2,1)}
+.mixleg{display:grid;grid-template-columns:auto 1fr auto auto;gap:4px 10px;align-items:center;margin-top:8px;font:12px var(--mono)}
+.mixleg i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.mixleg .lbl{color:var(--ink-dim)}.mixleg .n{color:var(--ink);text-align:right}.mixleg .d{color:var(--ink-faint);text-align:right}
+.led-gap{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;width:100%;margin:0 0 4px;
+  padding:6px 10px;border:1px solid var(--edge);border-radius:var(--r);background:none;color:var(--ink-dim);
+  font:12px var(--mono);text-align:left;cursor:pointer}
+.led-gap:hover{border-color:var(--amber-dim);color:var(--ink)}
+.led-gap b{color:var(--ink);font-weight:500}.led-gap .go{color:var(--amber)}
+/* Chunk files card, top: the vault shortcut */
+.led-vault{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:6px 10px;margin:0 0 4px;
+  border:1px solid var(--edge);border-radius:var(--r);font-size:12.5px}
+.led-vault.cur{border-color:var(--amber-dim)}
+.led-vault .nm{color:var(--ink)}.led-vault .pth{font:11px var(--mono);color:var(--ink-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.led-vault .when{font:11px var(--mono);color:var(--ink-faint);white-space:nowrap}
 
 /* tape-reel spinner */
 .reel{width:18px;height:18px;display:inline-block;vertical-align:-4px;margin-right:8px}
@@ -454,23 +513,23 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 .wordmark .mark{fill:var(--amber);vertical-align:-2px;margin-right:7px}
 #theme-toggle{font-size:12px;white-space:nowrap}
 /* Settings left bar (0.35): one group at a time */
-#tab-settings .set-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:18px;align-items:start}
-#tab-settings .set-nav{position:sticky;top:12px;display:flex;flex-direction:column;gap:2px;padding:8px;
+:is(#tab-settings,#tab-ingest) .set-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:18px;align-items:start}
+:is(#tab-settings,#tab-ingest) .set-nav{position:sticky;top:12px;display:flex;flex-direction:column;gap:2px;padding:8px;
   border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel)}
-#tab-settings .set-nav-h{font:var(--eyebrow-size) var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);
+:is(#tab-settings,#tab-ingest) .set-nav-h{font:var(--eyebrow-size) var(--mono);text-transform:uppercase;letter-spacing:var(--eyebrow-track);
   color:var(--ink-faint);padding:10px 10px 4px}
-#tab-settings .set-nav button{all:unset;box-sizing:border-box;cursor:pointer;padding:8px 10px;border-radius:var(--r);
+:is(#tab-settings,#tab-ingest) .set-nav button{all:unset;box-sizing:border-box;cursor:pointer;padding:8px 10px;border-radius:var(--r);
   font-size:13px;color:var(--ink-dim);border-left:2px solid transparent}
-#tab-settings .set-nav button:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
-#tab-settings .set-nav button.on{color:var(--ink);border-left-color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent)}
-#tab-settings .set-nav button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
-#tab-settings .set-main{min-width:0}
-#tab-settings .s-off{display:none!important}
+:is(#tab-settings,#tab-ingest) .set-nav button:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+:is(#tab-settings,#tab-ingest) .set-nav button.on{color:var(--ink);border-left-color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent)}
+:is(#tab-settings,#tab-ingest) .set-nav button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+:is(#tab-settings,#tab-ingest) .set-main{min-width:0}
+:is(#tab-settings,#tab-ingest) .s-off{display:none!important}
 #tab-settings .set-savebar{position:sticky;bottom:10px;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   padding:10px 14px;margin-bottom:18px;border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--panel);
   box-shadow:0 6px 18px color-mix(in srgb,var(--ink) 10%,transparent)}
-@media (max-width:900px){#tab-settings .set-layout{grid-template-columns:1fr}
-  #tab-settings .set-nav{position:static;flex-direction:row;flex-wrap:wrap}#tab-settings .set-nav-h{display:none}}
+@media (max-width:900px){:is(#tab-settings,#tab-ingest) .set-layout{grid-template-columns:1fr}
+  :is(#tab-settings,#tab-ingest) .set-nav{position:static;flex-direction:row;flex-wrap:wrap}:is(#tab-settings,#tab-ingest) .set-nav-h{display:none}}
 /* the provider catalog cards (0.35) */
 #set-catalog .cat-search{margin:8px 0 10px}
 #set-catalog .cat-search input{flex:1}
@@ -491,7 +550,21 @@ pre.log{background:var(--log-bg);border:1px solid var(--line);border-radius:var(
 #set-catalog .cat-note{border:1px solid var(--amber-dim);border-radius:var(--r-lg);padding:8px 10px}
 .stat{transition:transform .15s ease,border-color .15s ease,background-color .25s ease}
 /* balanced stat shelf: all cards share one responsive row */
-#stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px}
+/* margin-bottom: the row below (Domains | Chunk files) is a bare .grid with no top
+   margin, so without it the stat cards sat flush on the next cards. 18px = .panel's. */
+#stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin-bottom:18px}
+/* Domains | Chunk files, an even split. As plain .g2 each 1fr column floored at its
+   content's width, so the chunk-file names widened the right card past the window (the
+   page scrolled sideways) and squeezed Domains. minmax(0,1fr) makes the halves really
+   equal: the table scrolls inside its .scrollbox instead. */
+#tab-ledger .ledger-shelf{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+/* Balance the two cards: the chunk-file list takes whatever height the row has left
+   (flex-basis 0, never under 180px), so neither card ends with a blank band whichever
+   holds more (domains, gaps and mix on the left; the vault list on the right). */
+#tab-ledger .ledger-shelf>.panel:last-child{display:flex;flex-direction:column}
+#tab-ledger .ledger-shelf>.panel:last-child>.scrollbox{flex:1 1 0;min-height:180px;max-height:none}
+@media(max-width:860px){#tab-ledger .ledger-shelf{grid-template-columns:1fr}
+  #tab-ledger .ledger-shelf>.panel:last-child>.scrollbox{flex:none;max-height:46vh}}
 /* micro-motion: buttons lift on hover, settle on press; panels rise in softly */
 button.btn{transition:background-color .18s ease,color .18s ease,border-color .18s ease,transform .12s ease,box-shadow .18s ease}
 button.btn:hover:not(:disabled){transform:translateY(-1px)}
@@ -499,8 +572,60 @@ button.btn:active:not(:disabled){transform:translateY(0)}
 section.on .panel{animation:rise .28s ease both}
 section.on .panel:nth-of-type(2),section.on .grid .panel:nth-child(2){animation-delay:.05s}
 section.on .panel:nth-of-type(3){animation-delay:.09s}
-details#customjob-details summary{transition:color .15s ease}
-details#customjob-details summary:hover{color:var(--amber)}
+/* Ingest pages (0.37): Add documents reads 1 → 2 across, then ↓ to the designer */
+#tab-ingest .ing-flow{display:grid;grid-template-columns:minmax(0,1.2fr) 28px minmax(0,1fr);gap:0 8px;align-items:start}
+#tab-ingest .ing-arrow{align-self:center;justify-self:center;width:22px;height:22px;color:var(--ink-faint);
+  background:currentColor;-webkit-mask:var(--ing-arrow) center/contain no-repeat;mask:var(--ing-arrow) center/contain no-repeat;
+  --ing-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14M13 6l6 6-6 6'/%3E%3C/svg%3E")}
+#tab-ingest .ing-arrow.down{display:block;margin:-6px auto 10px;transform:rotate(90deg)}
+#tab-ingest .ing-badge{margin-left:8px;padding:0 6px;border-radius:999px;font:11px/18px var(--mono);
+  color:var(--amber);background:color-mix(in srgb,var(--amber) 14%,transparent)}
+@media (max-width:1060px){#tab-ingest .ing-flow{grid-template-columns:minmax(0,1fr)}
+  #tab-ingest .ing-flow>.ing-arrow{transform:rotate(90deg);margin:-6px 0 10px}}
+/* Graph & canvases page + Graph tab: index status chips, the :8051 freshness banner */
+.cv-chip{display:inline-block;margin-left:8px;padding:0 7px;border-radius:999px;font:11px/18px var(--mono);white-space:nowrap;vertical-align:1px}
+.cv-chip.on{color:var(--green,#2e7d4f);background:color-mix(in srgb,var(--green,#2e7d4f) 14%,transparent)}
+.cv-chip.off{color:var(--ink-faint);background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.cv-chip.warn{color:var(--amber);background:color-mix(in srgb,var(--amber) 14%,transparent)}
+#tab-graph .gx-file .cv-chip{margin:3px 0 0;display:table}
+.idx-fresh{margin:0 0 14px;padding:9px 12px;border-radius:var(--r);font-size:13px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.idx-fresh[hidden]{display:none}
+.idx-fresh.stale,.idx-fresh.warn{border:1px solid color-mix(in srgb,var(--amber) 45%,transparent);background:color-mix(in srgb,var(--amber) 9%,transparent)}
+#tab-ingest .cv-flow{margin-bottom:18px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media (max-width:1060px){#tab-ingest .cv-flow{grid-template-columns:minmax(0,1fr)}}
+#tab-ingest .cv-srow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:6px;align-items:center;
+  padding:7px 10px;border-bottom:1px solid var(--td-line)}
+#tab-ingest .cv-sname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+#tab-ingest .cv-sname small{display:block;color:var(--ink-faint);font-size:11px}
+#tab-ingest .cv-row{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--td-line);font-size:12.5px}
+#tab-ingest .cv-row .cv-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+@media (max-width:1060px){#tab-ingest .cv-srow{grid-template-columns:minmax(0,1fr) auto}}
+/* From the vault page: the sent list and the plan's job cards */
+#tab-ingest .fv-row{display:flex;align-items:center;gap:6px;padding:5px 10px;border-bottom:1px solid var(--td-line);font-size:12.5px}
+#tab-ingest .fv-row .cv-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+#tab-ingest .fv-card{border:1px solid var(--edge);border-radius:var(--r);padding:9px 11px;margin:0 0 8px;background:var(--panel)}
+#tab-ingest .fv-card-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:13px}
+#tab-ingest .fv-card-h .hint{margin:0;flex:1;min-width:0;overflow-wrap:anywhere}
+#tab-ingest .fv-paths{display:flex;flex-direction:column;gap:2px;margin-top:6px;font-size:12px;color:var(--ink-dim)}
+#tab-ingest .fv-paths .mono,#tab-ingest .fv-skip .mono{overflow-wrap:anywhere}
+#tab-ingest .fv-skip{font-size:12.5px;color:var(--ink-dim);padding:4px 0;border-bottom:1px dashed var(--td-line)}
+/* Advanced job: kinds as cards, fields in groups, the exact command */
+#job-kind-cards{display:grid;gap:12px;margin-top:6px}
+#job-kind-cards .kind-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;margin-top:4px}
+#job-kind-cards .kind-card{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;
+  padding:9px 11px;border:1px solid var(--edge);border-radius:var(--r);background:var(--panel)}
+#job-kind-cards .kind-card b{font:600 13px var(--mono);color:var(--ink)}
+#job-kind-cards .kind-card span{font-size:12px;line-height:1.4;color:var(--ink-dim);
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#job-kind-cards .kind-card:hover{border-color:var(--line)}
+#job-kind-cards .kind-card.on{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent)}
+#job-kind-cards .kind-card:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+#customjob-details .cj-group{border:0;padding:0;margin:14px 0 0;min-width:0}
+#customjob-details .cj-group legend{padding:0;margin-bottom:2px;font:var(--eyebrow-size) var(--mono);
+  text-transform:uppercase;letter-spacing:var(--eyebrow-track);color:var(--ink-faint)}
+#customjob-details .cmd-preview{margin:6px 0 0;padding:10px 12px;border:1px solid var(--edge);border-radius:var(--r);
+  font:12px/1.5 var(--mono);white-space:pre-wrap;word-break:break-all;color:var(--ink-dim);min-height:1.5em}
+#customjob-details .cmd-preview.err{color:var(--red,#c0392b);border-color:color-mix(in srgb,var(--red,#c0392b) 45%,transparent)}
 @media (prefers-reduced-motion:reduce){
   button.btn,section.on .panel{animation:none;transition:none;transform:none}
 }
@@ -605,8 +730,32 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 .jc-cfg{font:12px var(--body);color:var(--ink-dim)}
 /* plan-preview summary card (replaces the plain-comment .note look) */
 #cg-preview{border-left:3px solid var(--amber-dim);background:var(--panel-2);
-  border-radius:0 var(--r) var(--r) 0;padding:11px 14px;font-size:13px;color:var(--ink-dim)}
+  border-radius:0 var(--r) var(--r) 0;padding:11px 14px;font-size:13px;color:var(--ink-dim);
+  max-height:30vh;overflow:auto}
 #cg-preview b{color:var(--ink)}
+/* View all: a capped list ([data-viewall]) that overflows shows a "View all" button above
+   it (.vw-bar); the button opens the list in a wide dialog (.vw-dlg). The box MOVES into
+   the dialog and back, so live re-renders and row buttons keep working while it is open.
+   The cap is lifted there with !important because the boxes set --sb-h inline. */
+.vw-bar{display:flex;justify-content:flex-end;margin-top:8px}
+.vw-bar+[data-viewall]{margin-top:4px!important}
+/* .ui-dlg.vw-dlg, not .vw-dlg: .ui-dlg's 480px width is declared further down, and at
+   equal specificity the later rule won (the dialog opened at 480px). */
+.ui-dlg.vw-dlg{width:min(1200px,calc(100vw - 48px))}
+.vw-dlg [data-viewall]{max-height:calc(100vh - 170px)!important;margin-top:0!important}
+.vw-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.vw-head h2{margin:0}
+/* Resizable columns (table[data-resizable]): a grip on each header's right edge. Headers in
+   a .scrollbox are position:sticky already, which anchors the absolute grip. Once a width
+   is set the table goes table-layout:fixed, so long cells clip with an ellipsis. */
+/* right:0, wholly inside its own header: each sticky <th> is its own stacking context, so a
+   grip hanging past the edge was painted over (and un-clickable) under the next header. */
+.col-grip{position:absolute;top:0;right:0;width:10px;height:100%;cursor:col-resize;z-index:2;touch-action:none}
+.col-grip::after{content:"";position:absolute;top:22%;bottom:22%;right:0;width:1px;background:var(--line)}
+.col-grip:hover::after,.col-grip.drag::after{background:var(--amber);width:2px}
+table[data-resizable][style*="fixed"] td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* An empty capped box (no job cards, no canvas preview yet) draws no stray frame. */
+.scrollbox:empty{border:0}
 /* info-tab cards: hover lift, still theme-driven */
 .infocard{transition:transform .15s ease,border-color .15s ease}
 .infocard:hover{transform:translateY(-2px);border-color:var(--amber-dim)}
@@ -645,13 +794,15 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
   padding:15px 16px 10px;font-size:14px;line-height:1.55}
 #tab-query .q-compose-meta{min-height:38px;border-top:1px solid var(--line);display:flex;
   align-items:center;gap:12px;padding:6px 12px;color:var(--ink-faint);font-size:10.5px}
-#tab-query .q-shortcuts{display:flex;align-items:center;gap:13px;margin-left:auto;white-space:nowrap}
+/* Shortcuts on the left, the model pill pushed to the right (0.36.1 swapped them); qmPlace
+   clamps the pill's popover inside the window, so the right-hand pill opens leftward. */
+#tab-query .q-shortcuts{display:flex;align-items:center;gap:13px;white-space:nowrap}
 #tab-query kbd{font:9.5px var(--mono);color:var(--ink-dim);background:var(--panel);border:1px solid var(--line);
   border-bottom-color:var(--ink-faint);border-radius:var(--r-sm);padding:2px 5px;margin-right:4px;box-shadow:0 1px 0 var(--line)}
 #tab-query #q-busy{margin:0;display:flex;align-items:center;gap:7px}
 #tab-query #q-busy .hint{margin:0}
 /* the composer's model picker (0.35): a pill that opens a provider rail + model list + effort track */
-#tab-query .qm-wrap{position:relative;min-width:0}
+#tab-query .qm-wrap{position:relative;min-width:0;margin-left:auto}
 #tab-query .qm-pill{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:300px;padding:0 10px 0 4px;
   border:1px solid var(--line);border-radius:var(--r-pill);background:var(--panel);color:var(--ink);font-size:12px;cursor:pointer;corner-shape:round}
 #tab-query .qm-pill:hover,#tab-query .qm-pill[aria-expanded="true"]{border-color:var(--amber-dim)}
@@ -776,7 +927,10 @@ tr.fcfg td{background:var(--panel-2);border-bottom:1px solid var(--line);padding
 #tab-query .q-subs .qsub{min-width:96px;height:30px;padding:0 18px;border:0;border-radius:var(--r-pill);
   background:transparent;color:var(--ink-dim);font-weight:500;transition:background-color .15s,color .15s;corner-shape:round}
 #tab-query .q-subs .qsub:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 7%,transparent)}
-#tab-query .q-subs .qsub.on{background:var(--amber);color:var(--btn-primary-ink);font-weight:600}
+/* The selected pill is a soft tint, not a solid accent fill: the full-strength fill was the
+   brightest thing on the dark page and bloomed like a glow around Answer / Compare / Graph. */
+#tab-query .q-subs .qsub.on{background:color-mix(in srgb,var(--amber) 18%,transparent);color:var(--amber);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 45%,transparent);font-weight:600}
 #tab-query .q-subs .qsub:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
 #tab-query .q-off{display:none!important}
 /* Each mode pane opens with its name and what it does. */
@@ -1441,12 +1595,12 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
   <nav id="nav">
     <button data-tab="ledger" class="on">Ledger</button>
     <button data-tab="ingest">Ingest</button>
-    <button data-tab="docs">Documents</button>
+    <button data-tab="query">Query</button>
     <button data-tab="vault">Vault</button>
-    <button data-tab="ocr">OCR</button>
+    <button data-tab="docs">Documents</button>
     <button data-tab="graph">Graph</button>
     <button data-tab="jobs">Jobs</button>
-    <button data-tab="query">Query</button>
+    <button data-tab="ocr">OCR</button>
     <button data-tab="eval">Eval</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="info">Info</button>
@@ -1465,18 +1619,29 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div class="stat"><div class="k">Chroma vectors</div><div class="v"><div class="skel" style="width:60%"></div></div></div>
     <div class="stat"><div class="k">On disk</div><div class="v"><div class="skel" style="width:40%"></div></div></div>
   </div>
-  <div class="desc" style="margin-top:12px"><b>How to read this shelf:</b> the <b>JSONL chunk files are the source of truth</b> — everything else is derived from them. <b>Chroma vectors</b> = the dense (semantic) index; <b>Index health</b> compares it against the sparse (BM25 keyword) index recorded at its last build — <b>✓ in sync</b> means both indexes describe the same corpus, <b>✗ drifted</b> means one moved without the other (fix: <i>Rebuild BM25</i> in Ingest → Quick actions, then restart :8051). The JSONL count normally sits a few chunks ABOVE the vector count — known duplicates are skipped at embedding time, which is expected, not drift.</div>
-  <div class="grid g2">
+  <div class="desc" style="margin:0 0 18px"><b>How to read this shelf:</b> the <b>JSONL chunk files are the source of truth</b> — everything else is derived from them. <b>Chroma vectors</b> = the dense (semantic) index; <b>Index health</b> compares it against the sparse (BM25 keyword) index recorded at its last build — <b>✓ in sync</b> means both indexes describe the same corpus, <b>✗ drifted</b> means one moved without the other (fix: the <i>Rebuild BM25</i> button on the Index health card, then restart :8051). The JSONL count normally sits a few chunks ABOVE the vector count — known duplicates are skipped at embedding time, which is expected, not drift.</div>
+  <div class="grid g2 ledger-shelf">
     <div class="panel">
       <div class="panel-head"><div><span class="kicker">Corpus by domain</span><h2>Domains</h2></div></div>
       <p class="hint">Chunk share per domain — the shelf, spine by spine.</p>
       <div class="spines" id="spines"><div class="skel"></div><div class="skel" style="width:80%"></div><div class="skel" style="width:65%"></div></div>
+      <!-- Under the bars (the card is as tall as Chunk files beside it): what the corpus is
+           made of, and the metadata it is missing. renderCorpusIndicators fills both. -->
+      <span class="kicker led-h">Metadata gaps</span>
+      <div id="led-gaps"><div class="skel" style="width:70%"></div></div>
+      <span class="kicker led-h">Content mix</span>
+      <div id="led-mix"><div class="skel"></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div><span class="kicker">Lanes on disk</span><h2>Chunk files</h2></div>
+      <!-- Vaults shortcut: the registered vaults, the active one marked; Switch runs the same
+           switchVault() as Settings → Vaults (confirm, switch, offer the restarts). -->
+      <div class="panel-head"><div><span class="kicker">Registered vaults</span><h2>Vaults</h2></div>
+        <button type="button" class="btn mini" id="led-vaults-manage" title="Settings → Vaults: add, switch or forget vaults">manage →</button></div>
+      <div id="led-vaults"><div class="skel" style="width:60%"></div></div>
+      <div class="panel-head" style="margin-top:20px"><div><span class="kicker">Lanes on disk</span><h2>Chunk files</h2></div>
         <select id="jsonl-sort" aria-label="Sort chunk files" title="Order of the chunk files below (remembered in this browser)"><option value="new">newest first</option><option value="old">oldest first</option><option value="chunks">most chunks</option></select></div>
       <p class="hint">JSONL is the source of truth; indexes are derived.</p>
-      <div class="scrollbox"><table><thead><tr><th>File</th><th style="text-align:right">Chunks</th><th>Modified</th></tr></thead>
+      <div class="scrollbox"><table data-resizable="jsonl"><thead><tr><th>File</th><th style="text-align:right">Chunks</th><th>Modified</th></tr></thead>
         <tbody id="jsonl-rows"><tr><td colspan="3"><div class="skel"></div></td></tr></tbody></table></div>
       <div class="note">After any index-changing job, <b>restart serve_api (:8051)</b> — it loads indexes once at startup and stays warm.</div>
     </div>
@@ -1489,7 +1654,20 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 
 <!-- ============================= INGEST ============================= -->
 <section id="tab-ingest">
-  <div class="grid g21">
+  <!-- 0.37: one page at a time, chosen in the left bar (the Settings tab's pattern). Element ids
+       are the ones the cards always had; only their containers changed. -->
+  <div class="set-layout ing-layout">
+  <nav class="set-nav" role="tablist" aria-label="Ingest pages">
+    <span class="set-nav-h">Ingest</span>
+    <button type="button" role="tab" data-ipage="add">Add documents<span class="ing-badge" id="ing-badge-add" hidden></span></button>
+    <button type="button" role="tab" data-ipage="graph">Graph &amp; canvases<span class="ing-badge" id="ing-badge-graph" hidden></span></button>
+    <button type="button" role="tab" data-ipage="advanced">Advanced job<span class="ing-badge" id="ing-badge-advanced" hidden></span></button>
+    <button type="button" role="tab" data-ipage="vault">From the vault<span class="ing-badge" id="ing-badge-vault" hidden></span></button>
+  </nav>
+  <div class="set-main">
+
+  <div data-ipage-panel="add">
+  <div class="ing-flow">
     <div class="panel">
       <div class="panel-head"><div><span class="kicker">Inbox</span><h2>1 · Add documents</h2></div></div>
       <p class="hint">Files land in the vault inbox — <span class="mono" id="inbox-path">…</span> — then get indexed by an inbox ingest job.</p>
@@ -1497,7 +1675,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <div class="dropzone" id="dropzone">Drop files here, or click to choose (PDFs ingest directly; docx/pptx/html/… convert to .md first)</div>
       <input type="file" id="filepick" multiple style="display:none">
       <div id="upload-busy" style="display:none;margin-top:10px"><svg class="reel" viewBox="0 0 24 24"><circle class="b" cx="12" cy="12" r="9"/><circle class="a" cx="12" cy="12" r="6"/></svg>Uploading…</div>
-      <div class="scrollbox" style="--sb-h:40vh;margin-top:12px"><table><tbody id="inbox-rows"><tr><td class="empty">Inbox is empty.</td></tr></tbody></table></div>
+      <div class="scrollbox" data-viewall="Inbox" style="--sb-h:40vh;margin-top:12px"><table><tbody id="inbox-rows"><tr><td class="empty">Inbox is empty.</td></tr></tbody></table></div>
       <label class="f" style="margin-top:14px">Batch defaults <span class="hint" style="margin:0;display:inline;text-transform:none;letter-spacing:0">(inherited by every file WITHOUT its own <svg class="i" role="img" aria-label="per-file"><use href="#i-settings"/></svg> settings)</span></label>
       <div class="fc-grid" style="margin-top:6px">
         <input id="inbox-domain" placeholder="domain (opt): swe / ml / nlp…" title="Stamped on every chunk — feeds domain scope routing. Inbox files have no course folder, so they land 'general' otherwise. Per-file settings (the gear button on a file) override this.">
@@ -1507,11 +1685,13 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
         <input id="inbox-dest" placeholder="batch destination: stays in inbox" title="Vault-relative folder that default-lane files MOVE to when their ingest is queued (before parsing, so the index records the final path). Blank = stay in the inbox and archive to _ingested. A file's own destination (its gear button) overrides this.">
         <button class="btn icon" id="inbox-dest-pick" title="Pick the batch destination folder inside the vault" aria-label="Pick the batch destination folder"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg></button>
       </div>
+      <figure class="desc-anim" data-anim="chunking" data-for="inbox-chunking" aria-label="How the picked chunking splits an oversized section"></figure>
       <div class="row" style="margin-top:10px">
         <button class="btn primary" id="btn-ingest-inbox" title="Queue every default-routed file (pdf / md / code / notebook) with the batch settings — same as the designer's 'default only'. Files with different per-file settings batch separately, automatically.">Ingest inbox now</button>
         <span class="hint" style="margin:0">dup-check → ingest → append · files with a per-file destination move to their vault home; the rest archive to <span class="mono">_ingested</span></span>
       </div>
     </div>
+    <span class="ing-arrow" aria-hidden="true"></span>
     <div class="panel">
     <div class="panel-head"><div><span class="kicker">Optional step</span><h2>2 · Fetch &amp; convert</h2></div></div>
     <p class="hint">Pull online articles as <b>.md</b> (markitdown) or as a <b>printed .pdf</b> of the rendered page (headless Chromium — LaTeX, tables and highlighted code exactly as the site shows them). Or convert uploaded files (pdf / docx / pptx / xlsx / html / …) to markdown. Outputs stage in <span class="mono">_converted</span> — <b>preview</b>, then <b>promote</b> to the inbox.</p>
@@ -1530,24 +1710,28 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
         <input id="fx-ocrpages" placeholder='OCR pages for →md convert (opt): 1-4,9' style="width:250px" title="1-based PDF pages to ALSO run through Tesseract OCR when converting an inbox file with →md — appended to the markitdown text. For scanned pages with no text layer. Use the eye (preview) button on the PDF to find the page numbers.">
       </div>
       <div style="margin-top:12px"><label class="f">Staged conversions (_converted)</label>
-        <div class="scrollbox" style="--sb-h:30vh;margin-top:6px"><table><tbody id="fx-converted"><tr><td class="empty">Nothing staged.</td></tr></tbody></table></div>
+        <div class="scrollbox" data-viewall="Converted & fetched files" style="--sb-h:30vh;margin-top:6px"><table><tbody id="fx-converted"><tr><td class="empty">Nothing staged.</td></tr></tbody></table></div>
       </div>
   </div>
-  </div><!-- /top grid -->
+  </div><!-- /flow 1 → 2 -->
+  <span class="ing-arrow down" aria-hidden="true"></span>
 
-  <div class="grid g21">
+  <!-- Full width: this row's narrow column was the "Maintenance · Quick actions" card, whose
+       three buttons now sit where their work is (Rebuild BM25: Ledger → Index health;
+       Recalibrate dry-run: Vault → Draft edits; OCR pass (VLM): OCR tab). -->
+  <div>
   <div class="panel">
     <div class="panel-head"><div><span class="kicker">Job cards</span><h2>3 · Jobs designer</h2></div><p class="hint">review the plan, then queue</p></div>
     <p class="hint">Every routable file — <b>pdf · md · code · notebook</b> — rides one of two lanes: <b>default</b> = batch settings, <b>custom</b> = its own <svg class="i" role="img" aria-label="per-file"><use href="#i-settings"/></svg> tuning (domain / tags / chunking / destination, plus OCR &amp; pages for PDFs). Files sharing identical effective settings batch into one job; different settings split automatically. Read the plan cards, then press <b>Queue the plan</b>.</p>
     <div class="desc">The flow is: <b>1</b> route files in panel 1 (the select shows each file's kind), <b>2</b> tune with <svg class="i" role="img" aria-label="per-file settings"><use href="#i-settings"/></svg> where needed — domain / tags / chunking / OCR / pages for PDFs, chunking for markdown, plus a <b>destination folder</b> for any kind (the file moves to its vault home when the job is queued, BEFORE parsing, so the index records the final path; blank = stays in the inbox and archives to <code>_ingested</code>), <b>3</b> check the job cards + plan preview here, <b>4</b> queue. <b>Queue the plan</b> runs everything shown; the two smaller buttons queue one lane at a time. PDFs on the default lane pass the duplicate guard of the classic inbox endpoint; md/code metadata comes from headings / paths — retag from Documents afterwards if needed. The <b>Advanced</b> form below shares the same serial queue but scopes over the whole vault.</div>
     <label class="f" style="margin-top:8px">Job cards <span class="hint" style="margin:0;display:inline;text-transform:none;letter-spacing:0">(one card = one queued job; edit a file's <svg class="i" role="img" aria-label="settings"><use href="#i-settings"/></svg> to move it between cards)</span></label>
-    <div id="cg-groups" style="margin-top:6px"></div>
+    <div id="cg-groups" class="scrollbox pad" data-viewall="Job cards" style="--sb-h:40vh;margin-top:6px"></div>
     <div class="row" style="margin-top:10px">
       <select id="cg-chunking" title="Fallback chunking for custom files without their own per-file chunking. default = each lane's config default. document = element-aware (code/tables/lists never cut). none = no splitting.">
         <option value="">chunking (custom fallback): default</option><option value="heading">chunking: heading</option><option value="fixed">chunking: fixed</option><option value="document">chunking: document</option><option value="none">chunking: none</option></select>
     </div>
     <div style="margin-top:12px"><label class="f">Plan preview</label>
-      <div id="cg-preview" class="note" style="margin-top:6px">Inbox is empty.</div>
+      <div id="cg-preview" class="note" data-viewall="Plan preview" style="margin-top:6px">Inbox is empty.</div>
     </div>
     <div class="row" style="margin-top:12px">
       <button class="btn primary" id="cg-queue-plan" title="Queue exactly what the plan preview shows — every lane, every group."><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Queue the plan</button>
@@ -1557,13 +1741,18 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <span id="cg-msg" class="hint" style="margin:0"></span>
     </div>
     <div class="note"><b>Notebooks &amp; scripts</b> (.ipynb / .py / .R / .Rmd) route as kind <b>nb</b> — the notebook loader owns them because it has a Python <span class="mono">ast</span> / <span class="mono"># %%</span> cell splitter that raw code ingestion lacks. <b>.js / .ts / .sql / .go / …</b> route as <b>code</b>. Whole-vault sweeps still live under Advanced.</div>
+  </div><!-- /jobs designer -->
+  </div><!-- /designer row -->
+  </div><!-- /page: add -->
 
-    <details id="customjob-details" style="margin-top:16px">
-    <summary style="cursor:pointer;font-family:var(--disp);font-weight:600;font-size:16px">Advanced · vault-wide custom job <span class="hint" style="margin:0;display:inline;font-family:var(--body);font-weight:400;font-size:13px">— raw CLI control, whole-vault scopes</span></summary>
-    <p class="hint" style="margin-top:10px">Full control over the same CLI the terminal uses — for whole-course ingests, book OCR runs, index rebuilds. Shares the serial queue with the inbox jobs above.</p>
+  <div data-ipage-panel="advanced" class="s-off">
+  <div class="panel" id="customjob-details">
+    <div class="panel-head"><div><span class="kicker">Vault-wide</span><h2>Advanced job</h2></div><p class="hint">raw CLI control, whole-vault scopes</p></div>
+    <p class="hint">Full control over the same CLI the terminal uses — for whole-course ingests, book OCR runs, index rebuilds. Shares the serial queue with the inbox jobs.</p>
     <div class="desc">This is the raw job form the terminal commands map to — for <b>vault-wide</b> passes (whole-course PDF ingests, book OCR runs, notebook/code sweeps, index rebuilds), not for inbox files (the designer above handles those with guards). Each kind mirrors a <code>main.py</code> subcommand; queue one and follow it on the Jobs tab.</div>
     <label class="f">Kind</label>
-    <select id="job-kind">
+    <div id="job-kind-cards" role="radiogroup" aria-label="Job kind"></div>
+    <select id="job-kind" hidden>
       <option value="ingest_pdfs">ingest-pdfs</option>
       <option value="ingest_notebooks">ingest-notebooks</option>
       <option value="ingest_code">ingest-code</option>
@@ -1578,112 +1767,150 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div class="hint" id="job-kind-hint" style="margin:6px 0 0"></div>
 
     <div id="jf-ingest_pdfs" class="jform">
+      <fieldset class="cj-group" data-group="scope"><legend>Scope</legend>
       <div class="grid g2">
         <div><label class="f">Include path (substring)</label><input id="p-include" placeholder="e.g. Current Courses, Inbox, GenAI"></div>
         <div><label class="f">Exclude path</label><input id="p-exclude" placeholder="optional"></div>
-        <div><label class="f">Output JSONL</label><input id="p-output" placeholder="data/pdf_chunks.jsonl"></div>
         <div><label class="f">Max pages / PDF</label><input id="p-maxpages" type="number" min="1" placeholder="all"></div>
         <div><label class="f">Pages (subset)</label><input id="p-pages" placeholder="e.g. 1-50,60,70-80" title="Ingest only these 1-based pages (inclusive ranges + singletons). Trims front-matter/index/back-matter. Takes precedence over Max pages."></div>
-        <div><label class="f">OCR engine</label>
-          <select id="p-ocr"><option value="">auto (config)</option><option>tesseract</option><option>paddle</option><option>vlm</option><option>none</option></select></div>
+      </div></fieldset>
+      <fieldset class="cj-group" data-group="chunking"><legend>Chunking</legend>
+      <div class="grid g2">
         <div><label class="f">Chunking</label>
           <select id="p-chunking" title="How OVERSIZED sections are split. heading = paragraph packing that respects the text's structure (the long-standing default). fixed = strict sliding window with even sizes — for OCR'd or wall-of-text PDFs whose paragraph structure is noise. document = element-aware: code blocks, tables and lists never get cut internally. none = no splitting at all (one chunk per section — embeddings truncate very long text). Small sections chunk identically under every mode.">
-            <option value="">heading (default)</option><option>fixed</option><option>document</option><option>none</option></select></div>
+            <option value="">config default</option><option>heading</option><option>fixed</option><option>document</option><option>none</option></select></div>
+      </div>
+      <figure class="desc-anim" data-anim="chunking" data-for="p-chunking" aria-label="How the picked chunking splits an oversized section"></figure></fieldset>
+      <fieldset class="cj-group" data-group="ocr"><legend>OCR</legend>
+      <div class="grid g2">
+        <div><label class="f">OCR engine</label>
+          <select id="p-ocr"><option value="">auto (config)</option><option>tesseract</option><option>paddle</option><option>vlm</option><option>none</option></select></div>
         <div style="align-self:end" class="row">
           <label class="chk"><input type="checkbox" id="p-noimages" checked>--no-images</label>
         </div>
-      </div>
+      </div></fieldset>
+      <fieldset class="cj-group" data-group="output"><legend>Output</legend>
+      <div class="grid g2">
+        <div><label class="f">Output JSONL</label><input id="p-output" placeholder="data/pdf_chunks.jsonl"></div>
+      </div></fieldset>
       <div class="note">Books folders: scope them with the Include/Exclude path fields (e.g. include <span class="mono">Tech Books</span>) — the old only/skip-Books toggles are covered by paths now, and the CLI flags still exist for terminal use.</div>
     </div>
 
     <div id="jf-ingest_notebooks" class="jform" style="display:none">
+      <fieldset class="cj-group" data-group="output"><legend>Output</legend>
       <div class="grid g2">
         <div><label class="f">Output JSONL</label><input id="p-nb-output" placeholder="data/ipynb_chunks.jsonl"></div>
         <div style="align-self:end" class="row">
           <label class="chk"><input type="checkbox" id="p-nb-figs">save figures</label>
           <label class="chk"><input type="checkbox" id="p-nb-noout">skip cell outputs</label>
         </div>
-      </div>
+      </div></fieldset>
     </div>
 
     <div id="jf-ingest_code" class="jform" style="display:none">
+      <fieldset class="cj-group" data-group="scope"><legend>Scope</legend>
       <div class="grid g2">
         <div><label class="f">Include path (substring)</label><input id="p-code-include" placeholder="e.g. Capstone, Current Courses"></div>
         <div><label class="f">Exclude path</label><input id="p-code-exclude" placeholder="optional"></div>
-        <div><label class="f">Output JSONL</label><input id="p-code-output" placeholder="data/code_chunks.jsonl"></div>
         <div><label class="f">Extensions (subset)</label><input id="p-code-exts" placeholder=".js,.ts,.sql (blank = all mapped)"></div>
-      </div>
+      </div></fieldset>
+      <fieldset class="cj-group" data-group="output"><legend>Output</legend>
+      <div class="grid g2">
+        <div><label class="f">Output JSONL</label><input id="p-code-output" placeholder="data/code_chunks.jsonl"></div>
+      </div></fieldset>
       <div class="note">Covers the languages the notebook loader doesn't (.js/.ts/.sql/.go/.java/.c/.cpp/.rs/.sh/…). <b>.py/.R/.Rmd/.ipynb</b> stay on <b>ingest-notebooks</b>. Agent-project roots (Workspace1, Workspace2, …) are skipped unless an Include path names them.</div>
     </div>
 
     <div id="jf-ingest_canvas" class="jform" style="display:none">
+      <fieldset class="cj-group" data-group="scope"><legend>Scope</legend>
       <div class="grid g2">
         <div><label class="f">Include path (substring)</label><input id="p-canvas-include" placeholder="e.g. Capstone, Current Courses"></div>
+      </div></fieldset>
+      <fieldset class="cj-group" data-group="output"><legend>Output</legend>
+      <div class="grid g2">
         <div><label class="f">Output JSONL</label><input id="p-canvas-output" placeholder="data/canvas_chunks.jsonl"></div>
         <div><label class="f">Force domain</label><input id="p-canvas-domain" placeholder="domain (opt): swe / ml / nlp…"></div>
         <div><label class="f">Force tags</label><input id="p-canvas-tags" placeholder="#tags (opt): a, b"></div>
-      </div>
+      </div></fieldset>
       <div class="note">One chunk per text node; that node's edges become a Connections footer + edge metadata. Canvas filenames rarely carry a course keyword — scope with Include path and set Force domain, or chunks land domain=general, course=unknown.</div>
     </div>
 
     <div id="jf-index_append" class="jform" style="display:none">
+      <fieldset class="cj-group" data-group="scope"><legend>Scope</legend>
       <label class="f">Chunk file to append</label>
       <select id="p-append-file"></select>
+      </fieldset>
       <div class="note">Idempotent upsert by doc_id — safe to re-run. Don't trust the terminal's hardcoded "Next:" hint; this dropdown lists what actually exists.</div>
     </div>
 
     <div id="jf-recalibrate" class="jform" style="display:none">
-      <label class="chk" style="margin-top:10px"><input type="checkbox" id="p-recal-dry" checked>dry run (report only)</label>
+      <fieldset class="cj-group" data-group="output"><legend>Output</legend>
+      <label class="chk"><input type="checkbox" id="p-recal-dry" checked>dry run (report only)</label>
+      </fieldset>
       <div class="note">Wet run updates Chroma metadata in place — queue a BM25 rebuild after (the sparse pickle carries its own metadata copy).</div>
     </div>
 
     <div id="jf-map" class="jform" style="display:none">
+      <fieldset class="cj-group" data-group="scope"><legend>Scope</legend>
       <div class="grid g2">
         <div style="grid-column:1/-1"><label class="f" for="p-map-pdf">PDF</label><input id="p-map-pdf" style="width:100%" placeholder="Books/Some Book.pdf (inside the vault, or a full path)" title="The PDF to map: a path inside the vault, or a full path to a file inside the vault"></div>
         <div><label class="f" for="p-map-pages">Pages</label><input id="p-map-pages" placeholder="e.g. 1-55" title="A page range, first-last. Give pages or a chapter, not both."></div>
         <div><label class="f" for="p-map-chapter">Chapter</label><input id="p-map-chapter" placeholder="a title from the PDF's outline" title="A chapter title as the PDF's outline names it. Give pages or a chapter, not both."></div>
+      </div></fieldset>
+      <fieldset class="cj-group" data-group="output"><legend>Output</legend>
+      <div class="grid g2">
         <div><label class="f" for="p-map-title">Title</label><input id="p-map-title" placeholder="optional: the book's title"></div>
         <div><label class="f" for="p-map-template">Template</label>
           <select id="p-map-template"><option value="">auto</option><option>concept</option><option>comparison</option><option>procedure</option><option>outline</option></select></div>
         <div style="align-self:end" class="row">
           <label class="chk"><input type="checkbox" id="p-map-dry">dry run (plan only)</label>
         </div>
-      </div>
+      </div></fieldset>
       <div class="note">The map is built outside the vault and shows up in the Graph tab under <b>Knowledge maps</b>. Nothing is added to the index.</div>
     </div>
 
-    <div class="row" style="margin-top:14px">
+    <label class="f" style="margin-top:14px">Command <span class="hint" style="margin:0;display:inline;text-transform:none;letter-spacing:0">(exactly what the job runs; refreshed as you edit)</span></label>
+    <pre id="job-preview" class="cmd-preview" aria-live="polite"></pre>
+    <div class="row" style="margin-top:10px">
       <button class="btn primary" id="btn-queue">Queue job</button>
       <span id="queue-msg" class="hint" style="margin:0"></span>
     </div>
-    </details>
-  </div><!-- /jobs designer -->
+  </div><!-- /advanced job -->
+  </div><!-- /page: advanced -->
 
-  <div class="panel">
-    <div class="panel-head"><div><span class="kicker">Maintenance</span><h2>Quick actions</h2></div></div>
-    <p class="hint">One click, one queued job. Watch it on the Jobs tab.</p>
-    <div class="desc"><b>Rebuild BM25</b> re-derives the sparse index from the JSONLs (run after deletes/retags if a rebuild wasn't queued). <b>Recalibrate courses</b> re-runs path-based course detection over the metadata, dry-run only from here. <b>OCR pass (VLM)</b> prefills the Advanced form for a DeepSeek-OCR ingest — needs the :8100 server up.</div>
-    <div class="row" style="margin-bottom:8px"><button class="btn" data-quick="rebuild_bm25">Rebuild BM25</button></div>
-    <div class="hint" style="margin:-2px 0 10px">sync sparse after ingest / delete / recalibrate</div>
-    <div class="row" style="margin-bottom:8px"><button class="btn" data-quick="recalibrate_dry">Recalibrate courses (dry-run)</button></div>
-    <div class="hint" style="margin:-2px 0 10px">metadata-only; run wet from the Advanced form</div>
-    <div class="row"><button class="btn" data-quick="ocr_vlm">OCR pass (VLM)…</button></div>
-    <div class="hint" style="margin:-2px 0 0">prefills the Advanced form with <span class="mono">--ocr-engine vlm</span></div>
-  </div>
-  </div><!-- /designer grid -->
-
+  <div data-ipage-panel="graph" class="s-off">
   <!-- ===== 4 · GRAPH & CANVASES =====================================
        Its own section, NOT another row in the Advanced dropdown. A canvas
        is not one more file format: the content is a graph, it lives in
        several unrelated trees, its filenames carry no course keyword, and
        the thing worth checking before committing is how many chunks come
        out carrying edges — which no other lane has to answer. -->
+  <div class="idx-fresh" id="idx-fresh-ingest" role="status" hidden></div>
+  <div class="grid g2 cv-flow">
+  <div class="panel">
+    <div class="panel-head"><div><span class="kicker">Drop &amp; place</span><h2>New canvases</h2></div></div>
+    <p class="hint">Dropped canvases wait in the inbox's <span class="mono">_canvas</span> folder, where nothing indexes them. Place each into a vault folder: that moves it there and queues its ingest and append in one step. Finished knowledge maps are listed too; placing one copies its canvas.</p>
+    <div class="dropzone" id="cv-drop">Drop .canvas files here, or click to choose</div>
+    <input type="file" id="cv-pick" accept=".canvas" multiple style="display:none">
+    <label class="f" style="margin-top:12px">Waiting to be placed</label>
+    <div class="scrollbox" id="cv-staged" data-viewall="Canvases waiting to be placed" style="--sb-h:30vh;margin-top:6px"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><div><span class="kicker">Walkable?</span><h2>In the vault</h2></div></div>
+    <p class="hint">Every canvas in the scope below, with what the index holds for it. <b>Make walkable</b> removes its old rows, re-ingests it and appends it; restart :8051 after the jobs finish.</p>
+    <div class="hint" id="cv-status-strip" style="margin:0 0 8px"></div>
+    <div class="scrollbox" id="cv-canvases" data-viewall="Canvases in the vault" style="--sb-h:30vh"></div>
+    <div class="row" style="margin-top:10px"><button type="button" class="btn" id="cv-make-all" disabled title="Re-index every canvas in scope that is not indexed or changed since, except those under parser.skip_roots or canvas.skip_roots">Make all unindexed or changed walkable</button></div>
+  </div>
+  </div>
+
   <div class="grid g21" id="graph-ingest">
   <div class="panel">
-    <div class="panel-head"><div><span class="kicker">.canvas files</span><h2>4 · Graph &amp; canvases</h2></div></div>
+    <div class="panel-head"><div><span class="kicker">.canvas files</span><h2>Scan &amp; ingest canvases</h2></div></div>
     <p class="hint">Obsidian canvases are graphs. Each text node becomes a chunk that carries its own edges — <b>preview first</b>, then queue.</p>
     <div class="desc">The edges you drew between nodes are the one place in the vault where you already wrote down <b>how two ideas relate</b>. This lane flattens them into each chunk at ingest time as a <code>Connections</code> footer plus aligned edge metadata, which is what the <b>Graph RAG</b> panel on the Query tab traverses. Scope with a real folder rather than a guessed substring; <b>stamp a domain</b>, because canvas filenames almost never carry a course keyword and unscoped chunks land as <code>general / unknown</code>; then <b>Preview</b> — it runs the real loader into a scratch file, indexes nothing, and reports what you would actually get.</div>
 
+    <figure class="desc-anim" data-anim="graphwalk" aria-label="How a graph walk spreads from a seed node"></figure>
     <label class="f" style="margin-top:12px">Scope</label>
     <div class="fc-grid" style="margin-top:6px">
       <select id="cv-folder" title="Where canvases actually live in this vault, with counts. Picking one sets the include path below.">
@@ -1714,7 +1941,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <label class="chk" title="Queue an index --append of the produced JSONL right after the ingest, on the same serial queue."><input type="checkbox" id="cv-append" checked>append to the index</label>
       <span id="cv-msg" class="hint" style="margin:0"></span>
     </div>
-    <div id="cv-preview-out" style="margin-top:12px"></div>
+    <div id="cv-preview-out" class="scrollbox pad" data-viewall="Canvas preview" style="--sb-h:46vh;margin-top:12px"></div>
   </div>
 
   <div class="panel">
@@ -1726,6 +1953,30 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div class="note"><b>After appending, restart :8051</b> — it loads the indexes once and stays warm. Then the <b>Graph RAG</b> panel on the Query tab can traverse what you just built.</div>
   </div>
   </div><!-- /graph ingest -->
+  </div><!-- /page: graph -->
+
+  <div data-ipage-panel="vault" class="s-off">
+  <div class="panel" id="fv-page">
+    <div class="panel-head"><div><span class="kicker">From the Vault tab</span><h2>From the vault</h2></div></div>
+    <p class="hint">Files you send from the Vault tab (tree, search or versioning list) land here as a job plan you review before anything is queued. New files get their own scoped ingest and append; indexed canvases re-index; indexed notes, notebooks and code refresh through document versioning; indexed PDFs cannot be refreshed yet.</p>
+    <label class="f">Sent from the Vault tab</label>
+    <div class="scrollbox" id="fv-list" style="--sb-h:22vh;margin-top:6px"></div>
+    <div class="row" style="margin-top:10px">
+      <label class="chk" title="Refresh indexed notes, notebooks and code that document versioning has no record of. Without it they are refused: nothing proves which bytes were indexed."><input type="checkbox" id="fv-allow-unknown">allow unknown</label>
+      <span style="flex:1"></span>
+      <button type="button" class="btn" id="fv-clear">Clear the list</button>
+    </div>
+    <label class="f" style="margin-top:12px">Plan <span class="hint" style="margin:0;display:inline;text-transform:none;letter-spacing:0">(nothing is queued until you press Queue; × drops a card's files)</span></label>
+    <div class="scrollbox pad" id="fv-plan" data-viewall="From the vault: plan" style="--sb-h:40vh;margin-top:6px"></div>
+    <div class="row" style="margin-top:10px">
+      <button type="button" class="btn primary" id="fv-queue" disabled>Queue the plan</button>
+      <span id="fv-msg" class="hint" style="margin:0"></span>
+    </div>
+  </div>
+  </div><!-- /page: vault -->
+
+  </div><!-- /set-main -->
+  </div><!-- /set-layout -->
 </section>
 
 <!-- ============================= DOCUMENTS ============================= -->
@@ -1738,6 +1989,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <select id="d-domain"><option value="">all domains</option></select>
       <select id="d-tag" title="Filter to documents carrying this #tag"><option value="">all tags</option></select>
       <select id="d-jsonl"><option value="">all chunk files</option></select>
+      <select id="d-missing" title="Only documents missing this metadata (the Ledger's Metadata gaps open this)"><option value="">any metadata</option><option value="domain">no domain</option><option value="course">no course</option><option value="tags">no tags</option></select>
       <button class="btn" id="d-go">Filter</button>
     </div>
     <div id="d-busy" style="display:none;margin-top:12px"><div class="skel"></div><div class="skel" style="width:85%"></div><div class="skel" style="width:70%"></div></div>
@@ -1776,11 +2028,14 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       </div>
       <div class="row" style="margin-top:8px">
         <button class="btn" id="v-stage" disabled>Stage for selected (0)</button>
+        <button class="btn" id="v-send" disabled title="Send the ticked files (tree and search, indexed or not) to Ingest → From the vault, as a plan you review before anything is queued">Send to Ingest (0)</button>
         <span style="flex:1"></span>
         <button class="btn primary" id="v-apply" disabled>Apply all…</button>
         <button class="btn" id="v-discard" disabled>Discard</button>
       </div>
-      <table style="margin-top:10px"><tbody id="v-staged"><tr><td class="empty">Nothing staged.</td></tr></tbody></table>
+      <div class="scrollbox" data-viewall="Staged metadata edits" style="--sb-h:30vh;margin-top:10px"><table><tbody id="v-staged"><tr><td class="empty">Nothing staged.</td></tr></tbody></table></div>
+      <div class="row" style="margin-top:10px"><button class="btn mini" data-quick="recalibrate_dry" title="Queue a dry run of path-based course detection over every chunk's metadata: it reports what would change and writes nothing. The wet run is in Ingest → Advanced (kind: recalibrate).">Recalibrate courses (dry-run)</button>
+        <span class="hint" style="margin:0">re-checks every chunk's course from its path; report only</span></div>
       <div class="panel-head" style="margin-top:20px"><div><span class="kicker">Filename search</span><h2>Find anywhere in the vault</h2></div></div>
       <p class="hint">Filename search across the whole vault — RAG-membership check + staging for books outside the tree root.</p>
       <div class="row"><input id="v-q" placeholder="filename contains…" style="flex:1"><button class="btn" id="v-go">Search</button></div>
@@ -1822,6 +2077,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
         <button class="btn" id="ver-plan" disabled>Plan selected</button>
         <button class="btn primary" id="ver-update" disabled>Update selected</button>
         <button class="btn primary" id="ver-update-all">Update all modified</button>
+        <button class="btn" id="ver-send" disabled title="Send the selected files to Ingest → From the vault">Send to Ingest</button>
         <label class="chk" title="Without this an unknown file is refused: nothing proves which bytes were indexed."><input type="checkbox" id="ver-allow-unknown">allow unknown</label>
         <span style="flex:1"></span>
         <button class="btn" id="ver-adopt" disabled>Adopt selected (verify)</button>
@@ -1864,6 +2120,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
         <button class="btn mini" id="os-export" title="Download the ticked documents' studio text as one zip: markdown per document (real page numbers) plus figure crops">export ticked (.zip)</button>
       </div>
       <div id="os-engines" class="os-engines"></div>
+      <div class="row" style="margin-top:6px"><button class="btn mini" data-quick="ocr_vlm" title="Switch to Ingest and prefill the Advanced form for a whole-book PDF ingest with --ocr-engine vlm (DeepSeek-OCR). Needs the VLM endpoint above to be up.">Whole-book ingest with VLM OCR…</button></div>
       <div id="os-docinfo"></div>
       <div class="os-strip" id="os-strip" role="list" aria-label="Pages"></div>
     </div>
@@ -1942,6 +2199,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <p class="hint">Every <span class="mono">.canvas</span> in the vault. Edits stay in this tab until you press Save.</p>
       <div class="row"><input id="gx-filter" placeholder="filter…" style="flex:1;min-width:0" aria-label="Filter canvases"><button class="btn" id="gx-rescan" title="Walk the vault again" aria-label="Rescan the vault for canvases"><svg class="i" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button></div>
       <div class="gx-km" id="gx-km"></div>
+      <div class="idx-fresh" id="idx-fresh-graph" role="status" hidden></div>
       <div class="gx-list" id="gx-list"><div class="skel"></div></div>
       <details id="gx-emb" class="gx-emb">
         <summary><span class="gx-caret" aria-hidden="true">▸</span><span><b>Graph embedder</b><small>which model seeds graph mode's search</small></span></summary>
@@ -2026,6 +2284,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <div class="q-compose-main">
         <textarea id="q-text" rows="3" placeholder="Ask a question about the active vault…" title="Ctrl+Enter asks · Ctrl+Shift+Enter searches only"></textarea>
         <div class="q-compose-meta">
+          <div class="q-shortcuts" aria-label="Keyboard shortcuts"><span><kbd>Ctrl ↵</kbd> Ask</span><span><kbd>Ctrl ⇧ ↵</kbd> Search</span></div>
           <div class="qm-wrap">
             <button type="button" class="qm-pill" id="qm-pill" aria-haspopup="dialog" aria-expanded="false" aria-controls="qm-pop"><span class="qm-glyph" id="qm-pill-glyph" aria-hidden="true">?</span><span class="qm-pill-name" id="qm-pill-name">model…</span><span class="qm-meter" id="qm-pill-meter" aria-hidden="true"></span><svg class="i qm-chev" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
             <div class="qm-pop" id="qm-pop" role="dialog" aria-label="Choose the model for this tab" popover="manual">
@@ -2042,7 +2301,6 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
             </div>
           </div>
           <div id="q-busy" style="display:none"><svg class="reel" viewBox="0 0 24 24"><circle class="b" cx="12" cy="12" r="9"/><circle class="a" cx="12" cy="12" r="6"/></svg><span class="hint" id="q-busy-msg">retrieving…</span><ol class="q-steps" id="q-steps" aria-live="polite" hidden><li data-step="retrieve"><i></i><span>Retrieving evidence</span><em></em></li><li data-step="write"><i></i><span>Writing the answer</span><em></em></li><li data-step="check"><i></i><span>Checking citations</span><em></em></li></ol></div>
-          <div class="q-shortcuts" aria-label="Keyboard shortcuts"><span><kbd>Ctrl ↵</kbd> Ask</span><span><kbd>Ctrl ⇧ ↵</kbd> Search</span></div>
         </div>
       </div>
       <div class="q-actions">
@@ -2082,6 +2340,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       </div>
       <div class="fset fset-context">
         <div class="fset-head"><span class="fset-icon"><svg viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6"/></svg></span><div class="fset-copy"><div class="fset-t">Ranking &amp; context</div><small>Order results and expand evidence</small></div></div>
+        <figure class="desc-anim" data-anim="fusion" aria-label="How the lanes fuse into the rerank pool"></figure>
         <div class="q-context-grid">
           <label class="q-field"><span>Reranker</span><select id="q-rerank" title="Choose semantic, external HTTP, lexical, or fused ordering"><option value="">Config default</option><option value="cross_encoder">Cross-encoder</option><option value="http">HTTP rerank service</option><option value="lexical">Lexical</option><option value="none">None · fused order</option></select></label>
           <label class="q-field"><span>Parent sections</span><select id="q-parent" title="Swap matched note chunks for their full enclosing section"><option value="">Preset default</option><option value="on">Enabled</option><option value="off">Disabled</option></select></label>
@@ -2139,6 +2398,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
       <div class="qcmp-head">
         <div class="qcmp-title">
           <p>Retrieval only — no LLM runs until you pick an action below. Depth lives here rather than on the main query so an ordinary question never pays for graph expansion it didn't ask for.</p>
+          <figure class="desc-anim" data-anim="graphwalk" aria-label="How a graph walk spreads from a seed node"></figure>
         </div>
         <div class="qcmp-controls">
           <label class="q-tool"><span>Seed from</span>
@@ -2832,12 +3092,12 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
     <div class="infocards">
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3"/></svg></span><div><span class="ic-type">Observe</span><h3>Ledger</h3></div></div><p>See corpus and index health without changing anything.</p><div class="ic-features"><span>Index health</span><span>Domain mix</span><span>Recent jobs</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 19h16"/></svg></span><div><span class="ic-type">Add</span><h3>Ingest</h3></div></div><p>Bring files and web material through one staged, inspectable workflow.</p><div class="ic-features"><span>Per-file settings</span><span>OCR</span><span>Queued jobs</span></div></div>
-      <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8m-8 4h8m-8 4h5"/></svg></span><div><span class="ic-type">Curate</span><h3>Documents</h3></div></div><p>Inspect what the index knows, then retag or remove sources.</p><div class="ic-features"><span>Filter</span><span>Preview</span><span>Retag</span></div></div>
+      <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M8 10h4m-2-2v4"/></svg></span><div><span class="ic-type">Explore</span><h3>Query</h3></div></div><p>Tune retrieval, inspect sources, then ask for a grounded answer.</p><div class="ic-features"><span>Search only</span><span>Ask</span><span>Export</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v11H4z"/></svg></span><div><span class="ic-type">Browse</span><h3>Vault</h3></div></div><p>Browse the real vault with indexed-state badges and staged metadata edits.</p><div class="ic-features"><span>Tree</span><span>RAG badges</span><span>Search</span></div></div>
-      <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 9h10M7 13h10M7 17h6"/></svg></span><div><span class="ic-type">Read</span><h3>OCR</h3></div></div><p>Fix scans region by region, each with its own engine, and ingest the pages marked done. The × moves a queued file to the vault's .trash, never deleting it.</p><div class="ic-features"><span>Regions</span><span>Per-region engines</span><span>Queue ×</span></div></div>
+      <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8m-8 4h8m-8 4h5"/></svg></span><div><span class="ic-type">Curate</span><h3>Documents</h3></div></div><p>Inspect what the index knows, then retag or remove sources.</p><div class="ic-features"><span>Filter</span><span>Preview</span><span>Retag</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4m0-11-6.8 4"/></svg></span><div><span class="ic-type">Edit</span><h3>Graph</h3></div></div><p>Edit a canvas and its edge labels. A model you pick suggests labels with #tags; a canvas can leave the index; graph mode can seed with its own embedder.</p><div class="ic-features"><span>Suggest label</span><span>#tags</span><span>Remove from index</span><span>Graph embedder</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg></span><div><span class="ic-type">Operate</span><h3>Jobs</h3></div></div><p>Follow the serial worker from queue to live log, cancel, or retry safely.</p><div class="ic-features"><span>Live logs</span><span>Cancel</span><span>Retry</span></div></div>
-      <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M8 10h4m-2-2v4"/></svg></span><div><span class="ic-type">Explore</span><h3>Query</h3></div></div><p>Tune retrieval, inspect sources, then ask for a grounded answer.</p><div class="ic-features"><span>Search only</span><span>Ask</span><span>Export</span></div></div>
+      <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 9h10M7 13h10M7 17h6"/></svg></span><div><span class="ic-type">Read</span><h3>OCR</h3></div></div><p>Fix scans region by region, each with its own engine, and ingest the pages marked done. The × moves a queued file to the vault's .trash, never deleting it.</p><div class="ic-features"><span>Regions</span><span>Per-region engines</span><span>Queue ×</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><path d="m9 11 3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg></span><div><span class="ic-type">Measure</span><h3>Eval</h3></div></div><p>Review drafted evaluation questions one at a time: verify, edit or reject each, and track every suite against its quota.</p><div class="ic-features"><span>Suites</span><span>Review queue</span><span>Keyboard review</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/></svg></span><div><span class="ic-type">Configure</span><h3>Settings</h3></div></div><p>Switch vaults and configure models, providers, paths and OCR. Design a theme token by token, and turn experimental features on or off.</p><div class="ic-features"><span>Vaults</span><span>Models</span><span>Theme designer</span><span>Experimental</span></div></div>
       <div class="infocard"><div class="ic-top"><span class="ic-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4m0-4h.01"/></svg></span><div><span class="ic-type">Learn</span><h3>Info</h3></div></div><p>How the query and ingestion pipelines work: every stage shows what it does, its config keys and whether it is on right now.</p><div class="ic-features"><span>Pipelines</span><span>Live config</span><span>Query knobs</span></div></div>
@@ -3230,6 +3490,56 @@ function navTo(tab){
 }
 
 /* ---------- ledger ---------- */
+/* Ledger → Domains card, under the bars. Content mix groups the manifest's raw file types
+   (pdf, note, daily_note, ipynb, rmd, py, r, code, canvas …) into what a reader thinks in;
+   a type no group names lands in Other, so nothing is dropped. Metadata gaps count the
+   documents with no domain / course / tags; each row opens Documents filtered to them
+   (/api/documents?missing=, the same test the count used). */
+const MIX_GROUPS=[["PDFs",["pdf"],"--amber"],["Notes",["note","daily_note","md"],"--blue"],
+  ["Notebooks",["ipynb","rmd"],"--green"],["Code",["py","r","code"],"--red"],["Canvases",["canvas"],"--ink-dim"]];
+function renderCorpusIndicators(o){
+  const mix=o.by_file_type||{},groups=MIX_GROUPS.map(([n,types,c])=>({n,c,chunks:0,docs:0,types}));
+  const other={n:"Other",c:"--ink-faint",chunks:0,docs:0};
+  for(const [t,v] of Object.entries(mix)){
+    const g=groups.find(g=>g.types.includes(t))||other;g.chunks+=v.chunks;g.docs+=v.docs}
+  const rows=[...groups,other].filter(g=>g.chunks).sort((a,b)=>b.chunks-a.chunks);
+  const total=rows.reduce((a,g)=>a+g.chunks,0)||1,pct=n=>{const p=100*n/total;return p>=9.5?p.toFixed(0):p.toFixed(1)};
+  $("#led-mix").innerHTML=rows.length?`<div class="mixbar" role="img" aria-label="Chunks by source type">${
+      rows.map(g=>`<span style="width:${100*g.chunks/total}%;background:var(${g.c})" title="${esc(g.n)}: ${fmt(g.chunks)} chunks"></span>`).join("")}</div>
+    <div class="mixleg">${rows.map(g=>`<i style="background:var(${g.c})"></i><span class="lbl">${esc(g.n)}</span>
+      <span class="n">${fmt(g.chunks)} · ${pct(g.chunks)}%</span><span class="d">${fmt(g.docs)} docs</span>`).join("")}</div>`
+    :`<div class="empty">No chunks found.</div>`;
+  const gp=o.gaps||{},docs=o.files||0;
+  $("#led-gaps").innerHTML=[["domain","no domain"],["course","no course"],["tags","no tags"]].map(([k,label])=>{
+    const n=gp["no_"+k]||0;
+    return `<button type="button" class="led-gap" data-missing="${k}" title="Open Documents filtered to the documents with ${label}">
+      <span>${label}</span><b>${fmt(n)} <small style="color:var(--ink-faint)">/ ${fmt(docs)} docs</small></b><span class="go">show →</span></button>`;
+  }).join("");
+}
+/* Ledger → Chunk files card: the vault shortcut. Loaded once per page (a switch restarts the
+   console, which reloads the page), not on every 10 s overview poll. */
+async function loadLedgerVaults(){
+  const box=$("#led-vaults");box.dataset.loaded="1";
+  try{
+    const r=await api("/api/vaults");
+    box.innerHTML=(r.vaults||[]).map(v=>`<div class="led-vault${v.current?" cur":""}">
+      <div style="min-width:0"><span class="nm">${esc(v.label||vaultName(v.path))}</span>
+        ${v.current?'<span class="pill done" style="margin-left:6px">active</span>':""}
+        <div class="pth" title="${esc(v.path)}">${esc(v.path)}</div></div>
+      <span class="when" title="last used">${esc(v.last_used||"—")}</span>
+      ${v.current?"<span></span>":`<button type="button" class="btn mini led-vswitch" data-path="${esc(v.path)}">Switch</button>`}
+    </div>`).join("")||`<div class="empty">No vaults registered yet.</div>`;
+  }catch(e){box.innerHTML=`<span style="color:var(--red)">vaults: ${esc(e.message)}</span>`}
+}
+$("#led-vaults").addEventListener("click",e=>{const b=e.target.closest(".led-vswitch");if(b)switchVault(b.dataset.path)});
+$("#led-vaults-manage").onclick=()=>{navTo("settings");setGroupPick("vaults")};
+// A gap row opens Documents filtered to those documents. The other filters are cleared
+// first, so the list holds exactly what the counter counted.
+document.addEventListener("click",e=>{
+  const g=e.target.closest("[data-missing]");if(!g)return;
+  ["#d-q","#d-domain","#d-tag","#d-jsonl"].forEach(s=>$(s).value="");
+  $("#d-missing").value=g.dataset.missing;navTo("docs");loadDocs(true);
+});
 async function loadOverview(){
   try{
     const o=await api("/api/overview");
@@ -3238,20 +3548,22 @@ async function loadOverview(){
     $("#dot-rag").className="dot "+(o.rag_api.ready?"ok":"bad");
     const denseN=typeof o.chroma_count==="number"?o.chroma_count:null;
     let healthHtml;
+    const checked=o.sparse_built?" · checked "+esc(o.sparse_built.slice(0,10)):"";
     if(o.sparse_count==null)
-      healthHtml=`<div class="v" style="font-size:20px">unknown<br><small>the next BM25 rebuild records its count and this card starts checking</small></div>`;
+      healthHtml=`<div class="v" style="font-size:20px">unknown<small>the next BM25 rebuild records its count and this card starts checking</small></div>`;
     else if(denseN==null)
-      healthHtml=`<div class="v" style="font-size:20px">unknown<br><small>ChromaDB unavailable — sparse holds ${fmt(o.sparse_count)}</small></div>`;
+      healthHtml=`<div class="v" style="font-size:20px">unknown<small>ChromaDB unavailable — sparse holds ${fmt(o.sparse_count)}${checked}</small></div>`;
     else if(denseN===o.sparse_count)
-      healthHtml=`<div class="v" style="color:var(--green)">✓ in sync<br><small>both indexes hold ${fmt(o.sparse_count)} chunks</small></div>`;
+      healthHtml=`<div class="v" style="color:var(--green)">✓ in sync<small>both hold ${fmt(o.sparse_count)} chunks${checked}</small></div>`;
     else
-      healthHtml=`<div class="v" style="color:var(--red)">✗ drifted<br><small>dense ${fmt(denseN)} vs sparse ${fmt(o.sparse_count)} — run <b>Rebuild BM25</b> (Ingest → Quick actions), then restart :8051</small></div>`;
+      healthHtml=`<div class="v" style="color:var(--red)">✗ drifted<small>dense ${fmt(denseN)} vs sparse ${fmt(o.sparse_count)}${checked} — press <b>Rebuild BM25</b>, then restart :8051</small></div>`;
     $("#stats").innerHTML=`
       <div class="stat"><div class="k">Chunks (JSONL)</div><div class="v">${fmt(o.chunks)}</div></div>
       <div class="stat"><div class="k">Documents</div><div class="v">${fmt(o.files)}</div></div>
       <div class="stat"><div class="k">Chroma vectors</div><div class="v">${fmt(o.chroma_count)}</div></div>
-      <div class="stat" title="Are the two derived indexes telling the same story? Compares the dense (ChromaDB) vector count with the sparse (BM25) document count recorded when the sparse index was last built."><div class="k">Index health <small>${o.sparse_built?("· checked "+esc(o.sparse_built.slice(0,10))):""}</small></div>${healthHtml}</div>
-      <div class="stat"><div class="k">On disk</div><div class="v">${gb(o.disk.chroma_db+o.disk.bm25_index+o.disk.jsonl_total)}<br><small>chroma ${gb(o.disk.chroma_db)} · bm25 ${gb(o.disk.bm25_index)}</small></div></div>`;
+      <div class="stat" title="Are the two derived indexes telling the same story? Compares the dense (ChromaDB) vector count with the sparse (BM25) document count recorded when the sparse index was last built."><div class="k"><span>Index health</span>
+        <button class="btn mini" data-quick="rebuild_bm25" title="Queue a job that re-derives the sparse (BM25) index from every chunk JSONL. Run it after a delete or retag that didn't queue its own rebuild, or when this card says drifted. Restart :8051 afterwards.">Rebuild BM25</button></div>${healthHtml}</div>
+      <div class="stat"><div class="k">On disk</div><div class="v">${gb(o.disk.chroma_db+o.disk.bm25_index+o.disk.jsonl_total)}<small>chroma ${gb(o.disk.chroma_db)} · bm25 ${gb(o.disk.bm25_index)}</small></div></div>`;
     const doms=Object.entries(o.by_domain), max=Math.max(...doms.map(d=>d[1]),1);
     const domTotal=doms.reduce((a,d)=>a+d[1],0)||1;
     $("#spines").innerHTML=doms.map(([d,n])=>{
@@ -3260,7 +3572,8 @@ async function loadOverview(){
         <div><div class="bar" style="width:${Math.max(2,100*n/max)}%"></div></div>
         <div class="n">${fmt(n)}<span class="pct">${pct>=9.5?pct.toFixed(0):pct.toFixed(1)}%</span></div></div>`;
     }).join("")||`<div class="empty">No chunks found.</div>`;
-    state.overview=o;renderJsonlRows();
+    state.overview=o;renderJsonlRows();renderCorpusIndicators(o);
+    if(!$("#led-vaults").dataset.loaded)loadLedgerVaults();
     $("#recent-jobs").innerHTML=o.recent_jobs.length?o.recent_jobs.map(j=>
       `<tr><td class="mono">${esc(j.kind)}</td><td><span class="pill ${j.status==="running"?"run":j.status}">${j.status}</span></td>
        <td class="mono" style="color:var(--ink-faint)">${esc(j.argv).slice(0,80)}</td></tr>`).join("")
@@ -3284,7 +3597,7 @@ function renderJsonlRows(){
   const when=t=>{if(t==null)return"—";const d=new Date(t*1000);
     return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`};
   $("#jsonl-rows").innerHTML=rows.map(([f,n])=>
-    `<tr><td class="mono">${esc(f)}</td><td style="text-align:right" class="mono">${fmt(n)}</td><td class="mono" style="color:var(--ink-faint);white-space:nowrap">${when(mt[f])}</td></tr>`).join("")
+    `<tr><td class="mono" title="${esc(f)}">${esc(f)}</td><td style="text-align:right" class="mono">${fmt(n)}</td><td class="mono" style="color:var(--ink-faint);white-space:nowrap">${when(mt[f])}</td></tr>`).join("")
     ||`<tr><td colspan="3" class="empty">No chunk files hold any chunks yet.</td></tr>`;
 }
 
@@ -3365,6 +3678,7 @@ async function loadInbox(){
     const live=new Set(state.inboxFiles.map(f=>f.name));
     for(const m of [state.route,state.fileCfg,state.cfgOpen])
       for(const n of Object.keys(m))if(!live.has(n))delete m[n];
+    setIngestBadge("add",state.inboxFiles.length);
     $("#inbox-rows").innerHTML=state.inboxFiles.length?state.inboxFiles.map(f=>{
       const k=fileKind(f.name),routable=ROUTABLE_KINDS.includes(k);
       const route=state.route[f.name]||"default";
@@ -3878,10 +4192,14 @@ async function kmCheckRag(x){
     kmSet(x.map_job,{rag:"failed",rag_err:`${state.ragApi} did not answer for ${KM_RAG_DEADLINE/60000} minutes`});kmRender()}
 }
 
-/* ---------- ingest: quick actions + custom job ---------- */
-$$("#tab-ingest [data-quick]").forEach(b=>b.onclick=async()=>{
+/* ---------- quick actions + ingest custom job ---------- */
+// The quick-action buttons live where their work is: Rebuild BM25 on the Ledger's Index
+// health card (re-rendered every 10 s, hence delegation, not a bound onclick),
+// Recalibrate dry-run in Vault → Draft edits, the VLM OCR prefill in the OCR tab.
+document.addEventListener("click",async e=>{
+  const b=e.target.closest("[data-quick]");if(!b)return;
   const q=b.dataset.quick;
-  if(q==="ocr_vlm"){$("#customjob-details").open=true;
+  if(q==="ocr_vlm"){navTo("ingest");setIngestPage("advanced");
     $("#job-kind").value="ingest_pdfs";$("#job-kind").dispatchEvent(new Event("change"));
     $("#p-ocr").value="vlm";$("#p-include").focus();
     $("#customjob-details").scrollIntoView({behavior:"smooth",block:"start"});
@@ -3890,6 +4208,58 @@ $$("#tab-ingest [data-quick]").forEach(b=>b.onclick=async()=>{
              recalibrate_dry:{kind:"recalibrate",params:{dry_run:true}}};
   try{await api("/api/jobs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(map[q])});
     toast("Job queued — see Jobs tab")}catch(e){toast(e.message,1)}
+});
+/* ---------- resizable table columns ---------- */
+// table[data-resizable="<key>"]: drag a header's right edge to resize THAT column only; the
+// last column takes whatever is left, so shrinking File slides Chunks and Modified toward
+// it. Widths are kept per table in this browser (ledger-colw:<key>); double-click a grip to
+// go back to the automatic layout.
+$$("table[data-resizable]").forEach(t=>{
+  const key="ledger-colw:"+t.dataset.resizable,ths=[...t.tHead.rows[0].cells];
+  const apply=w=>{t.style.tableLayout="fixed";
+    ths.forEach((th,i)=>th.style.width=i<ths.length-1&&w[i]?w[i]+"px":"")};
+  let saved=null;
+  try{saved=JSON.parse(localStorage.getItem(key)||"null")}
+  catch(e){console.warn(key+": unreadable saved widths, using the automatic layout",e)}
+  if(Array.isArray(saved))apply(saved);
+  ths.slice(0,-1).forEach((th,i)=>{
+    const g=document.createElement("span");g.className="col-grip";
+    g.title="Drag to resize this column · double-click to reset";th.append(g);
+    g.addEventListener("dblclick",()=>{localStorage.removeItem(key);t.style.tableLayout="";
+      ths.forEach(x=>x.style.width="")});
+    g.addEventListener("pointerdown",e=>{
+      e.preventDefault();g.setPointerCapture(e.pointerId);g.classList.add("drag");
+      const w=ths.map(x=>x.getBoundingClientRect().width),x0=e.clientX,w0=w[i];
+      const move=ev=>{w[i]=Math.max(48,w0+ev.clientX-x0);apply(w)};
+      g.addEventListener("pointermove",move);
+      g.addEventListener("pointerup",()=>{g.removeEventListener("pointermove",move);g.classList.remove("drag");
+        localStorage.setItem(key,JSON.stringify(w.map(Math.round)))},{once:true});
+    });
+  });
+});
+/* ---------- View all: a capped list opens in a wide dialog ---------- */
+// Each [data-viewall] box gets a "View all" button that shows only while the box actually
+// overflows its cap (a short list needs none). Opening MOVES the box into the dialog and a
+// placeholder keeps its spot; closing (the Close button or Esc) puts it back.
+// Moving, not copying, is the point: renderers find rows by id and row buttons keep their
+// handlers, so an inbox that refreshes while the dialog is open refreshes in the dialog.
+$$("[data-viewall]").forEach(box=>{
+  const bar=document.createElement("div");bar.className="vw-bar";bar.hidden=true;
+  bar.innerHTML=`<button type="button" class="btn mini" title="Open this list in a large window">View all</button>`;
+  box.before(bar);
+  const sync=()=>{if(!box.closest("dialog"))bar.hidden=box.scrollHeight<=box.clientHeight+1};
+  new ResizeObserver(sync).observe(box);
+  new MutationObserver(sync).observe(box,{childList:true,subtree:true,characterData:true});
+  bar.firstElementChild.onclick=()=>{
+    const d=document.createElement("dialog");d.className="ui-dlg vw-dlg";
+    d.innerHTML=`<div class="vw-head"><h2></h2><button type="button" class="btn mini" data-close>Close</button></div>`;
+    d.querySelector("h2").textContent=box.dataset.viewall;
+    const home=document.createComment("view-all");box.before(home);
+    d.append(box);document.body.append(d);
+    d.querySelector("[data-close]").onclick=()=>d.close();
+    d.addEventListener("close",()=>{home.replaceWith(box);d.remove();sync()});
+    d.showModal();
+  };
 });
 const JOB_KIND_HINTS={
   ingest_pdfs:"Extract + chunk vault PDFs (text layer, OCR fallback) into a JSONL. Scope with include/exclude paths or the Books filters; --pages trims front/back matter. Follow with index --append.",
@@ -3903,14 +4273,49 @@ const JOB_KIND_HINTS={
   recalibrate:"Re-run path-based course detection over existing metadata (no re-embed). Dry-run reports; wet run updates ChromaDB and needs a BM25 rebuild after.",
   map:"Build a knowledge map of one PDF's page range or chapter: a graph of its ideas, each backed by quotes and page numbers. It is kept outside the vault and opens read-only in the Graph tab under Knowledge maps; nothing is indexed. Dry run plans the work without building the map.",
 };
+// Advanced job (0.37): the kinds as cards in four groups; #job-kind stays the state holder.
+const KIND_GROUPS={ingest:["ingest_pdfs","ingest_notebooks","ingest_code","ingest_canvas"],
+  index:["index_append","index_rebuild","rebuild_bm25"],metadata:["recalibrate","route_pointers"],maps:["map"]};
+const KIND_GROUP_NAMES={ingest:"Ingest",index:"Index",metadata:"Metadata",maps:"Maps",other:"Other"};
+function renderKindCards(){
+  const opts=[...$("#job-kind").options],cur=$("#job-kind").value,grouped=Object.values(KIND_GROUPS).flat();
+  const groups=Object.entries(KIND_GROUPS).map(([g,ks])=>[g,opts.filter(o=>ks.includes(o.value))]);
+  const rest=opts.filter(o=>!grouped.includes(o.value));
+  if(rest.length)groups.push(["other",rest]);
+  $("#job-kind-cards").innerHTML=groups.filter(([,os])=>os.length).map(([g,os])=>
+    `<div class="kind-group"><span class="kicker">${KIND_GROUP_NAMES[g]}</span><div class="kind-grid">${os.map(o=>{
+      const on=o.value===cur,h=JOB_KIND_HINTS[o.value]||"";
+      return `<button type="button" role="radio" class="kind-card${on?" on":""}" data-kind="${esc(o.value)}" aria-checked="${on}" tabindex="${on?0:-1}" title="${esc(h)}"><b>${esc(o.textContent)}</b><span>${esc(h)}</span></button>`;
+    }).join("")}</div></div>`).join("");
+}
+$("#job-kind-cards").addEventListener("click",e=>{const b=e.target.closest("[data-kind]");if(!b)return;
+  $("#job-kind").value=b.dataset.kind;$("#job-kind").dispatchEvent(new Event("change",{bubbles:true}));
+  $(`#job-kind-cards [data-kind="${b.dataset.kind}"]`).focus()});
+$("#job-kind-cards").addEventListener("keydown",e=>{
+  const bs=$$("#job-kind-cards [data-kind]"),i=bs.indexOf(document.activeElement);if(i<0)return;
+  const n=e.key==="ArrowRight"||e.key==="ArrowDown"?i+1:e.key==="ArrowLeft"||e.key==="ArrowUp"?i-1:null;
+  if(n===null)return;e.preventDefault();bs[(n+bs.length)%bs.length].click();
+});
 $("#job-kind").onchange=()=>{const k=$("#job-kind").value;
   $$(".jform").forEach(f=>f.style.display="none");
   const f=$("#jf-"+k);if(f)f.style.display="block";
   $("#job-kind-hint").textContent=JOB_KIND_HINTS[k]||"";
   if(k==="index_append")$("#p-append-file").innerHTML=state.jsonls.map(j=>`<option>data/${esc(j)}</option>`).join("");
+  renderKindCards();
 };
 $("#job-kind-hint").textContent=JOB_KIND_HINTS[$("#job-kind").value]||"";
-$("#btn-queue").onclick=async()=>{
+renderKindCards();
+// Placeholders show what the job falls back to, read from config.yaml on disk, never typed here.
+const CJ_DEFAULT_KEYS={"p-output":"pdf.output_file","p-nb-output":"notebooks.output_file",
+  "p-code-output":"code.output_file","p-canvas-output":"canvas.output_file"};
+async function fillJobDefaults(){
+  const v=(await api("/api/pipeline-state")).values||{};
+  for(const [id,key] of Object.entries(CJ_DEFAULT_KEYS)){
+    const el=$("#"+id);if(!el||v[key]==null)continue;
+    el.placeholder=String(v[key]);
+  }
+}
+function customJobParams(){
   const k=$("#job-kind").value;let params={};
   if(k==="ingest_pdfs")params={include_path:$("#p-include").value||undefined,exclude_path:$("#p-exclude").value||undefined,
     output:$("#p-output").value||undefined,max_pages:$("#p-maxpages").value||undefined,
@@ -3929,17 +4334,38 @@ $("#btn-queue").onclick=async()=>{
   if(k==="recalibrate")params={dry_run:$("#p-recal-dry").checked};
   if(k==="map"){
     const pages=$("#p-map-pages").value.trim(),chapter=$("#p-map-chapter").value.trim();
-    if(!!pages===!!chapter){toast("Give pages or a chapter, one of the two.",1);return}
-    if(pages&&!/^\d+-\d+$/.test(pages)){toast("Pages must look like 1-55.",1);return}
+    if(!!pages===!!chapter)return {kind:k,params,error:"Give pages or a chapter, one of the two."};
+    if(pages&&!/^\d+-\d+$/.test(pages))return {kind:k,params,error:"Pages must look like 1-55."};
     params={pdf:$("#p-map-pdf").value.trim(),pages:pages||undefined,chapter:chapter||undefined,
       title:$("#p-map-title").value.trim()||undefined,template:$("#p-map-template").value||undefined,
       dry_run:$("#p-map-dry").checked||undefined};
   }
+  return {kind:k,params,error:null};
+}
+$("#btn-queue").onclick=async()=>{
+  const {kind:k,params,error}=customJobParams();
+  if(error){toast(error,1);return}
   try{const r=await api("/api/jobs",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({kind:k,params})});
     $("#queue-msg").textContent="queued "+r.job.id;toast("Job "+r.job.id+" queued")}
   catch(e){toast(e.message,1)}
 };
+// The command preview: what POST /api/jobs would run, refused the same way. A refusal keeps
+// Queue off; only the newest request may write (an older, slower answer is dropped).
+let _jobPvSeq=0,_jobPvT=0;
+async function refreshJobPreview(){
+  const seq=++_jobPvSeq,pre=$("#job-preview"),btn=$("#btn-queue");
+  const show=(text,err)=>{if(seq!==_jobPvSeq)return;pre.textContent=text;pre.classList.toggle("err",err);btn.disabled=err};
+  const {kind,params,error}=customJobParams();
+  if(error){show(error,true);return}
+  try{const r=await api("/api/jobs/preview",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({kind,params})});
+    show("python "+r.argv.slice(1).map(a=>/[\s"']/.test(a)?JSON.stringify(a):a).join(" "),false)}
+  catch(e){show(e.message,true)}
+}
+function queueJobPreview(){clearTimeout(_jobPvT);_jobPvT=setTimeout(refreshJobPreview,300)}
+$("#customjob-details").addEventListener("input",queueJobPreview);
+$("#customjob-details").addEventListener("change",queueJobPreview);
 
 /* ================= 4 · Graph & canvases (Ingest tab) =================
    Its own lane, with the two things no other ingest lane needs: a scope
@@ -4016,9 +4442,131 @@ function canvasScopedOutput(){
   if(!out.value||out.value===out.dataset.auto){out.value=name;out.dataset.auto=name}
   out.placeholder=name;
 }
-$("#cv-folder").onchange=()=>{$("#cv-include").value="";canvasScopedOutput()};
-$("#cv-include").oninput=canvasScopedOutput;
-$("#cv-rescan").onclick=()=>loadCanvasFolders(true);
+$("#cv-folder").onchange=()=>{$("#cv-include").value="";canvasScopedOutput();renderCanvasStatus()};
+$("#cv-include").oninput=()=>{canvasScopedOutput();renderCanvasStatus()};
+$("#cv-rescan").onclick=()=>{loadCanvasFolders(true);loadCanvasStatus(true)};
+
+/* ===== Graph & canvases page (0.37): drop → stage → place & make walkable, and what the index
+   holds for each canvas. A dropped canvas waits in <inbox>/_canvas/ (the canvas lane never walks
+   it); Place moves it into the vault and queues its re-index chain in one call. ===== */
+state.cvStatus={};state.cvFiles=[];
+function canvasChip(s){
+  if(!s)return "";
+  if(s.missing)return `<span class="cv-chip warn" title="Deleted since the last scan: rescan">missing</span>`;
+  if(s.excluded&&!s.chunks)return `<span class="cv-chip off" title="Under parser.skip_roots or canvas.skip_roots: a whole-vault canvas ingest and Make all leave it out. Make walkable on this row indexes one under parser.skip_roots; canvas.skip_roots refuses it.">excluded by config</span>`;
+  if(!s.chunks)return `<span class="cv-chip off" title="No chunks of this canvas are in the index">not indexed</span>`;
+  const limit="Judged by file times, which can miss a change: a retag, a delete or another canvas's re-index rewrites the shared chunk file.";
+  if(s.changed)return `<span class="cv-chip warn" title="The canvas is newer than the chunk file holding its chunks. ${limit}">changed since indexed</span>`;
+  return `<span class="cv-chip on" title="${s.chunks} chunk(s) indexed. ${limit}">indexed</span>`;
+}
+async function renderFreshness(el){
+  if(!el)return;
+  let f;
+  try{f=await api("/api/index/freshness")}
+  catch(e){el.hidden=false;el.className="idx-fresh warn";el.textContent="Could not check the query API: "+e.message;return}
+  if(f.stale===null){el.hidden=false;el.className="idx-fresh warn";
+    el.textContent=`${f.error||"query API down"}. Whether :8051 serves the latest index is unknown.`;return}
+  if(!f.stale){el.hidden=true;el.textContent="";return}
+  el.hidden=false;el.className="idx-fresh stale";
+  el.innerHTML=`:8051 has not loaded the latest index changes: an index job finished after it started. <button type="button" class="btn mini" data-fresh-restart>Restart :8051</button>`;
+}
+document.addEventListener("click",e=>{if(e.target.closest("[data-fresh-restart]"))$("#rag-restart").click()});
+async function uploadCanvases(files){
+  if(!files.length)return;
+  const fd=new FormData();[...files].forEach(f=>fd.append("files",f));fd.append("subdir","_canvas");
+  try{const r=await api("/api/upload",{method:"POST",body:fd});toast(`Staged ${r.saved.length} canvas(es) — place each into a vault folder`)}
+  catch(e){toast("upload: "+e.message,1)}
+  $("#cv-pick").value="";loadStagedCanvases();
+}
+const cvDrop=$("#cv-drop");
+cvDrop.onclick=()=>$("#cv-pick").click();
+cvDrop.ondragover=e=>{e.preventDefault();cvDrop.classList.add("hot")};
+cvDrop.ondragleave=()=>cvDrop.classList.remove("hot");
+cvDrop.ondrop=e=>{e.preventDefault();cvDrop.classList.remove("hot");uploadCanvases(e.dataTransfer.files)};
+$("#cv-pick").onchange=e=>uploadCanvases(e.target.files);
+async function loadStagedCanvases(){
+  const box=$("#cv-staged");
+  let s,k;
+  try{[s,k]=await Promise.all([api("/api/canvas/staged"),api("/api/km/maps")])}
+  catch(e){box.innerHTML=`<div class="empty">${esc(e.message)}</div>`;return}
+  let dest="";try{dest=localStorage.getItem("ledger-canvas-dest")||""}catch(e){}
+  const row=(src,key,label,sub)=>`<div class="cv-srow" data-src="${src}" data-key="${esc(key)}"><div class="cv-sname">${esc(label)}<small>${sub}</small></div>`+
+    `<input class="cv-dest" placeholder="vault folder" aria-label="Vault folder for ${esc(label)}" value="${esc(dest)}">`+
+    `<button type="button" class="btn mini" data-cv-pick>Pick…</button><button type="button" class="btn mini primary" data-cv-place>Place &amp; make walkable</button></div>`;
+  box.innerHTML=[...s.files.map(f=>row("inbox",f.name,f.name,"dropped")),
+                 ...(k.maps||[]).map(m=>row("map",m.path,m.label,"knowledge map"))].join("")
+    ||`<div class="empty">Nothing waiting. Drop canvases above; finished knowledge maps show here too.</div>`;
+  setIngestBadge("graph",s.files.length);
+}
+$("#cv-staged").addEventListener("click",async e=>{
+  const row=e.target.closest(".cv-srow");if(!row)return;
+  const input=row.querySelector(".cv-dest");
+  if(e.target.closest("[data-cv-pick]")){const rel=await pickVaultFolder();if(rel)input.value=rel;return}
+  const b=e.target.closest("[data-cv-place]");if(!b)return;
+  const dest=input.value.trim();if(!dest){toast("Pick the vault folder it goes to first.",1);input.focus();return}
+  try{localStorage.setItem("ledger-canvas-dest",dest)}catch(_){}
+  const body={source:row.dataset.src,dest_dir:dest,...(row.dataset.src==="inbox"?{name:row.dataset.key}:{map_path:row.dataset.key})};
+  b.disabled=true;
+  try{const r=await api("/api/canvas/place",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    toast(`Placed at ${r.placed}: ${r.jobs.length} job(s) queued — restart :8051 after they finish`)}
+  catch(err){toast(err.message,1)}
+  b.disabled=false;loadStagedCanvases();loadCanvasStatus(true);
+});
+function cvState(s){return !s||!s.chunks?"off":s.missing?"missing":s.changed?"changed":"on"}
+// The bulk set: unindexed or changed, minus what the config keeps out of a whole-vault canvas ingest.
+function cvBulk(files){return files.filter(f=>!state.cvStatus[f]?.excluded&&["off","changed"].includes(cvState(state.cvStatus[f])))}
+function cvScoped(){
+  const inc=($("#cv-include").value.trim()||$("#cv-folder").value||"").toLowerCase();
+  return state.cvFiles.filter(f=>!inc||f.toLowerCase().includes(inc));
+}
+async function loadCanvasStatus(refresh){
+  const box=$("#cv-canvases");
+  try{const r=await api("/api/canvas/files?"+new URLSearchParams({refresh:refresh?1:0,status:1}));
+    state.cvFiles=r.files;state.cvStatus=r.status||{}}
+  catch(e){box.innerHTML=`<div class="empty">${esc(e.message)}</div>`;return}
+  renderCanvasStatus();
+}
+function renderCanvasStatus(){
+  const files=cvScoped(),n={off:0,changed:0,on:0,missing:0},ex=files.filter(f=>state.cvStatus[f]?.excluded&&!state.cvStatus[f].chunks).length;
+  files.forEach(f=>n[cvState(state.cvStatus[f])]++);
+  $("#cv-status-strip").textContent=`${fmt(n.off-ex)} not indexed · ${fmt(n.changed)} changed since indexed · ${fmt(n.on)} indexed`
+    +(ex?` · ${fmt(ex)} excluded by config`:"")+(n.missing?` · ${fmt(n.missing)} missing`:"");
+  $("#cv-canvases").innerHTML=files.map(f=>`<div class="cv-row"><span class="cv-path" title="${esc(f)}">${esc(f)}</span>${canvasChip(state.cvStatus[f])}`
+    +`<button type="button" class="btn mini" data-cv-walk="${esc(f)}"${state.cvStatus[f]?.missing?" disabled":""}>Make walkable</button></div>`).join("")
+    ||`<div class="empty">No canvases in this scope.</div>`;
+  $("#cv-make-all").disabled=!cvBulk(files).length;
+}
+async function makeWalkable(path){
+  return api("/api/canvas/reindex",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path})});
+}
+$("#cv-canvases").addEventListener("click",async e=>{
+  const b=e.target.closest("[data-cv-walk]");if(!b)return;
+  b.disabled=true;
+  try{const r=await makeWalkable(b.dataset.cvWalk);toast(`${r.jobs.length} job(s) queued for ${b.dataset.cvWalk} — restart :8051 after they finish`)}
+  catch(err){toast(err.message,1)}
+  b.disabled=false;
+});
+async function makeAllWalkable(){
+  const scoped=cvScoped(),todo=cvBulk(scoped);
+  if(!todo.length)return;
+  const out=scoped.filter(f=>state.cvStatus[f]?.excluded&&["off","changed"].includes(cvState(state.cvStatus[f]))).length;
+  const list=todo.slice(0,30).join("\n")+(todo.length>30?`\n… and ${todo.length-30} more`:"");
+  if(!(await uiConfirm(`Re-index these ${todo.length} canvas(es)? Each removes its old rows, re-ingests and appends.`
+    +(out?` ${out} under parser.skip_roots or canvas.skip_roots are left out (Make walkable on a row indexes one under parser.skip_roots; canvas.skip_roots refuses it).`:"")+`\n\n${list}`,
+    {title:"Make all unindexed or changed walkable",okLabel:"Queue them"})))return;
+  let done=0;
+  for(const f of todo){
+    toast(`Queueing ${done+1}/${todo.length}: ${f}`);
+    try{await makeWalkable(f);done++}
+    catch(e){toast(`Stopped at ${f}: ${e.message} (${done} queued before it)`,1);break}
+  }
+  if(done===todo.length)toast(`${done} re-index chain(s) queued — restart :8051 after they finish`);
+  loadCanvasStatus();
+}
+$("#cv-make-all").onclick=makeAllWalkable;
+function loadCanvasPage(){
+  loadStagedCanvases();loadCanvasStatus();renderFreshness($("#idx-fresh-ingest"));
+}
 $("#cv-preview").onclick=async()=>{
   const b=$("#cv-preview");b.disabled=true;
   $("#cv-msg").textContent="running the loader into a scratch file…";
@@ -4067,7 +4615,7 @@ async function loadFacets(){try{const f=await api("/api/facets");
 }catch(e){}}
 async function loadDocs(reset=true){
   if(reset){state.docsOffset=0;state.selDocs.clear();$("#d-del").disabled=true;$("#d-preview").style.display="none"}
-  state.docsQuery={q:$("#d-q").value,domain:$("#d-domain").value,tag:$("#d-tag").value,jsonl:$("#d-jsonl").value};
+  state.docsQuery={q:$("#d-q").value,domain:$("#d-domain").value,tag:$("#d-tag").value,jsonl:$("#d-jsonl").value,missing:$("#d-missing").value};
   $("#d-busy").style.display="block";
   try{
     const p=new URLSearchParams({...state.docsQuery,limit:50,offset:state.docsOffset});
@@ -4090,7 +4638,7 @@ async function loadDocs(reset=true){
 }
 $("#d-go").onclick=()=>loadDocs(true);
 $("#d-q").addEventListener("keydown",e=>{if(e.key==="Enter")loadDocs(true)});
-["#d-domain","#d-tag","#d-jsonl"].forEach(s=>$(s).addEventListener("change",()=>loadDocs(true)));
+["#d-domain","#d-tag","#d-jsonl","#d-missing"].forEach(s=>$(s).addEventListener("change",()=>loadDocs(true)));
 $("#d-more").onclick=()=>{state.docsOffset+=50;loadDocs(false)};
 $("#d-rows").addEventListener("click",async e=>{
   if(e.target.closest(".ver-keep,.ver-hist-btn")){                 // the versioning controls are not a row click
@@ -4202,11 +4750,94 @@ $("#j-cancel").onclick=async()=>{try{await api(`/api/jobs/${state.job}/cancel`,{
 
 /* ---------- vault tree ---------- */
 state.vaultSel=new Map();state.vaultStaged=[];
+// ---- Vault → Ingest (0.37): ticked paths travel to Ingest → From the vault, kept per browser tab
+state.fromVault=(()=>{try{return JSON.parse(sessionStorage.getItem("ledger-from-vault")||"[]")}catch(e){return []}})();
+function saveFromVault(){
+  try{sessionStorage.setItem("ledger-from-vault",JSON.stringify(state.fromVault))}catch(e){}
+  setIngestBadge("vault",state.fromVault.length);
+}
+function addFromVault(paths){
+  const have=new Set(state.fromVault.map(p=>p.toLowerCase()));
+  for(const raw of paths){const p=String(raw).replace(/\\/g,"/");if(!have.has(p.toLowerCase())){state.fromVault.push(p);have.add(p.toLowerCase())}}
+  saveFromVault();navTo("ingest");setIngestPage("vault");
+}
+let _fvSeq=0;
+function fvRender(){
+  $("#fv-list").innerHTML=state.fromVault.map((p,i)=>`<div class="fv-row"><span class="cv-path" title="${esc(p)}">${esc(p)}</span>`
+    +`<button type="button" class="btn mini" data-fv-del="${i}" aria-label="Remove ${esc(p)}">×</button></div>`).join("")
+    ||`<div class="empty">Nothing sent yet. Tick files in the Vault tab (tree, search or versioning list) and press Send to Ingest.</div>`;
+  fvPlan();
+}
+async function fvPlan(){
+  const seq=++_fvSeq,box=$("#fv-plan");
+  state.fvPlan=null;$("#fv-queue").disabled=true;
+  if(!state.fromVault.length){box.innerHTML="";return}
+  box.innerHTML=`<div class="skel"></div><div class="skel" style="width:70%"></div>`;
+  try{
+    const p=await api("/api/ingest/from_vault/plan",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({paths:state.fromVault,allow_unknown:$("#fv-allow-unknown").checked})});
+    if(seq!==_fvSeq)return;
+    state.fvPlan=p;box.innerHTML=fvPlanHtml(p);$("#fv-queue").disabled=!(p.new.length+p.refresh.length);
+  }catch(e){if(seq===_fvSeq)box.innerHTML=`<div class="empty">${esc(e.message)}</div>`}
+}
+function fvGroupHtml(g){
+  const what=g.action==="canvas_reindex"?"remove old rows → ingest → append (→ graph embed when set)"
+    :g.action==="versions_update"?`versions_update${g.estimate?` · about ${fmt(g.estimate.embeds)} chunk(s) to embed${g.estimate.over_cap?" · over the cap":""}`:""}`
+    :g.jobs.map(j=>j.kind).join(" → ")+` · ${g.jobs[0].params.output}`;
+  return `<div class="fv-card"><div class="fv-card-h"><b>${esc(g.lane)}</b> · ${g.paths.length} file(s)<span class="hint">${esc(what)}</span>`
+    +`<button type="button" class="btn mini" data-fv-drop="${esc(JSON.stringify(g.paths))}" aria-label="Drop these files from the list">×</button></div>`
+    +`<div class="fv-paths">${g.paths.map(p=>`<span class="mono">${esc(p)}</span>`).join("")}</div></div>`;
+}
+function fvPlanHtml(p){
+  const sec=(t,items,fn)=>items.length?`<span class="kicker led-h">${t}</span>${items.map(fn).join("")}`:"";
+  return sec("New · ingest, then append",p.new,fvGroupHtml)+sec("Refresh · already indexed",p.refresh,fvGroupHtml)
+    +sec("Skipped",p.skipped,s=>`<div class="fv-skip"><span class="mono">${esc(s.path)}</span> — ${esc(s.reason)}</div>`)
+    ||`<div class="empty">Nothing to plan.</div>`;
+}
+async function fvQueue(){
+  const p=state.fvPlan;if(!p)return;
+  const n=p.new.length+p.refresh.length,v=p.refresh.find(g=>g.action==="versions_update");
+  const msg=`Queue ${n} group(s) from the vault?`
+    +(v?`\n\nThe versioning refresh embeds about ${v.estimate.embeds} chunk(s)${v.estimate.over_cap?", over versioning.max_embed_chunks":""}.`:"")
+    +(p.skipped.length?`\n\n${p.skipped.length} file(s) are skipped; the plan says why.`:"");
+  if(!(await uiConfirm(msg,{title:"Queue from the vault",okLabel:"Queue"})))return;
+  // Only what the server says it queued leaves the list: skipped and refused files stay, with their reasons.
+  const drop=paths=>{const q=new Set((paths||[]).map(p=>p.toLowerCase()));
+    state.fromVault=state.fromVault.filter(p=>!q.has(p.toLowerCase()));saveFromVault()};
+  try{const r=await api("/api/ingest/from_vault/queue",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({paths:state.fromVault,allow_unknown:$("#fv-allow-unknown").checked,confirm_embeds:!!v})});
+    drop(r.queued_paths);
+    $("#fv-msg").textContent=`queued ${r.jobs.length} job(s): ${r.jobs.join(", ")}`
+      +(r.skipped.length?` · ${r.skipped.length} skipped file(s) stay listed with their reasons`:"");
+    toast(`${r.jobs.length} job(s) queued — see the Jobs tab; restart :8051 after they finish`)}
+  catch(e){if(e.body)drop(e.body.queued_paths);$("#fv-msg").textContent=e.message;toast(e.message,1)}
+  fvRender();
+}
+$("#fv-list").addEventListener("click",e=>{const b=e.target.closest("[data-fv-del]");if(!b)return;
+  state.fromVault.splice(+b.dataset.fvDel,1);saveFromVault();fvRender()});
+$("#fv-plan").addEventListener("click",e=>{const b=e.target.closest("[data-fv-drop]");if(!b)return;
+  const drop=new Set(JSON.parse(b.dataset.fvDrop).map(p=>p.toLowerCase()));
+  state.fromVault=state.fromVault.filter(p=>!drop.has(p.toLowerCase()));saveFromVault();fvRender()});
+$("#fv-allow-unknown").onchange=fvPlan;
+$("#fv-clear").onclick=()=>{state.fromVault=[];saveFromVault();fvRender()};
+$("#fv-queue").onclick=fvQueue;
+$("#v-send").onclick=()=>{const paths=[...state.vaultPick.keys()];
+  state.vaultPick.clear();state.vaultSel.clear();$$(".v-chk").forEach(c=>c.checked=false);vSync();addFromVault(paths)};
+$("#ver-send").onclick=()=>addFromVault([...state.ver.sel]);
+// 0.37: every row can be ticked. vaultPick (path -> name) feeds Send to Ingest; vaultSel
+// (source_file -> name) keeps feeding metadata staging, for indexed rows only, as before.
+state.vaultPick=new Map();
+function vToggle(chk){
+  const on=chk.checked;
+  if(chk.dataset.sf)on?state.vaultSel.set(chk.dataset.sf,chk.dataset.name):state.vaultSel.delete(chk.dataset.sf);
+  on?state.vaultPick.set(chk.dataset.path,chk.dataset.name):state.vaultPick.delete(chk.dataset.path);
+  vSync();
+}
 function vFileRow(f){
   const badge=f.in_rag
     ?`<span class="pill" style="color:var(--green);border-color:currentColor">✓ ${fmt(f.chunks)}</span>${f.domain?` <span class="pill">${esc(f.domain)}</span>`:""}${(f.tags||[]).map(t=>` <span class="pill" style="font-size:10px">#${esc(t)}</span>`).join("")}`
     :`<span class="pill" style="opacity:.45">not indexed</span>`;
-  const chk=f.in_rag?`<input type="checkbox" class="v-chk" data-sf="${esc(f.source_file)}" data-name="${esc(f.name)}" ${state.vaultSel.has(f.source_file)?"checked":""}> `:`<span style="display:inline-block;width:20px"></span>`;
+  const chk=`<input type="checkbox" class="v-chk" data-path="${esc(f.path)}" data-name="${esc(f.name)}"${f.in_rag?` data-sf="${esc(f.source_file)}"`:""} ${state.vaultPick.has(f.path)?"checked":""} aria-label="Select ${esc(f.name)}"> `;
   return `<div style="padding-left:4px;white-space:nowrap">${chk}<span title="${esc(f.path)}">${esc(f.name)}</span> ${badge}${f.version?" "+verBadge(f.version):""}</div>`;
 }
 function vRenderLevel(d){
@@ -4221,7 +4852,7 @@ async function loadVaultRoot(){
 }
 $("#v-tree").addEventListener("click",async e=>{
   const chk=e.target.closest(".v-chk");
-  if(chk){chk.checked?state.vaultSel.set(chk.dataset.sf,chk.dataset.name):state.vaultSel.delete(chk.dataset.sf);vSync();return}
+  if(chk){vToggle(chk);return}
   const dir=e.target.closest(".v-dir");if(!dir)return;
   const kids=dir.nextElementSibling,tw=dir.querySelector(".v-tw");
   verSetFolder(dir.dataset.path);
@@ -4235,11 +4866,13 @@ $("#v-tree").addEventListener("click",async e=>{
 });
 $("#v-results").addEventListener("click",e=>{
   const chk=e.target.closest(".v-chk");
-  if(chk){chk.checked?state.vaultSel.set(chk.dataset.sf,chk.dataset.name):state.vaultSel.delete(chk.dataset.sf);vSync()}
+  if(chk)vToggle(chk);
 });
 function vSync(){
   $("#v-stage").disabled=!state.vaultSel.size;
   $("#v-stage").textContent=`Stage for selected (${state.vaultSel.size})`;
+  $("#v-send").disabled=!state.vaultPick.size;
+  $("#v-send").textContent=`Send to Ingest (${state.vaultPick.size})`;
   const st=state.vaultStaged;
   $("#v-apply").disabled=$("#v-discard").disabled=!st.length;
   $("#v-staged").innerHTML=st.length?st.map((s,i)=>`
@@ -4257,7 +4890,7 @@ $("#v-stage").onclick=()=>{
   if(!domain&&!add.length&&!rem.length){toast("set a domain or tags first",1);return}
   state.vaultStaged.push({source_files:[...state.vaultSel.keys()],names:[...state.vaultSel.values()],
     domain,add_tags:add,remove_tags:rem});
-  state.vaultSel.clear();$$(".v-chk").forEach(c=>c.checked=false);
+  state.vaultSel.clear();state.vaultPick.clear();$$(".v-chk").forEach(c=>c.checked=false);
   $("#v-domain").value=$("#v-add").value=$("#v-rem").value="";vSync();
 };
 $("#v-discard").onclick=()=>{state.vaultStaged=[];vSync();toast("draft discarded")};
@@ -4378,6 +5011,7 @@ function verSync(){
   const n=state.ver.sel.size;
   $("#ver-plan").disabled=$("#ver-update").disabled=$("#ver-adopt").disabled=!n;
   $("#ver-plan").textContent=n?`Plan selected (${n})`:"Plan selected";
+  $("#ver-send").disabled=!n;$("#ver-send").textContent=n?`Send to Ingest (${n})`:"Send to Ingest";
   $("#ver-all").checked=!!state.ver.rows.length&&n===state.ver.rows.length;
 }
 /* follow a queued job until it ends, then refresh the panel */
@@ -6177,6 +6811,7 @@ function qsubShow(name){
   $$("#tab-query [data-qpane]").forEach(el=>el.classList.toggle("q-off",!el.dataset.qpane.split(" ").includes(want)));
   state.qsub=want;
   if(state.booted)maybeLoadCompareCatalog();
+  if(want==="graph")renderDescAnims();
 }
 function qsubPick(name){localStorage.setItem("ledger-query-sub",name);qsubShow(name)}
 function qsubSync(){qsubShow(localStorage.getItem("ledger-query-sub")||"answer")}
@@ -6888,9 +7523,92 @@ function renderFontSelects(){
 $("#font-reset").onclick=()=>{localStorage.removeItem("ledger-fonts");fontsApply();toast("Fonts reset to the theme defaults")};
 fontsApply();
 
+// ---- Description-mode pictures (0.37): chunking, the graph walk and fusion, drawn from the LIVE
+// config (GET /api/pipeline-state, read fresh on every draw), never from numbers typed in here.
+async function renderDescAnims(){
+  const figs=[...$$(".desc-anim")];
+  if(!document.body.classList.contains("descs")||!figs.length)return;
+  const seq=state.daSeq=(state.daSeq||0)+1;
+  let v;
+  try{v=(await api("/api/pipeline-state")).values||{}}
+  catch(e){if(seq===state.daSeq)figs.forEach(f=>f.innerHTML=`<figcaption>Could not read the config for this picture: ${esc(e.message)}</figcaption>`);return}
+  if(seq!==state.daSeq)return;
+  for(const f of figs){
+    const sel=f.dataset.for?$("#"+f.dataset.for):null;
+    f.innerHTML=f.dataset.anim==="chunking"?daChunking(v,sel?sel.value:""):f.dataset.anim==="graphwalk"?daGraphWalk(v):daFusion(v);
+  }
+}
+function daChunking(v,picked){
+  const max=+v["parser.max_chunk_size"],ov=Math.max(0,+v["parser.overlap_size"]||0);
+  const cfg=String(v["parser.chunking"]||"heading");          // split_section's own default when unset
+  const s=String(picked||cfg).toLowerCase();
+  if(!(max>0))return `<figcaption>parser.max_chunk_size is not set, so there is nothing to draw.</figcaption>`;
+  const X=10,W=580,k=W/(max*2.6),cw=max*k,ow=Math.min(ov,max-1)*k;   // the drawn section is 2.6× the max
+  const P=[.12,.19,.09,.21,.15,.24].map(p=>p*W);                       // paragraph widths: a shape, not a setting
+  let ticks="",x=X;
+  P.forEach((p,i)=>{if(i)ticks+=`<line class="da-tick" x1="${x}" x2="${x}" y1="8" y2="26"/>`;x+=p});
+  const ex=X+P[0]+P[1]+P[2],el=s==="document"?`<rect class="da-el" x="${ex}" y="8" width="${P[3]}" height="18"/><text x="${ex+P[3]/2}" y="21" text-anchor="middle">code block</text>`:"";
+  const spans=[];
+  if(s==="none")spans.push([0,W]);
+  else if(s==="fixed"){const step=Math.max(cw-ow,8);for(let a=0;a<W&&spans.length<12;a+=step)spans.push([a,Math.min(a+cw,W)])}
+  else{let a=0,acc=0;for(const p of P){if(acc>0&&acc+p>cw){spans.push([a,a+acc]);a+=acc-ow;acc=ow}acc+=p}spans.push([a,Math.min(a+acc,W)])}
+  const rows=spans.map(([a,b],i)=>{const y=i%2?62:40;
+    return `<g class="da-cut" style="animation-delay:${(i*.3).toFixed(2)}s"><rect class="da-chunk" x="${X+a}" y="${y}" width="${Math.max(b-a,2)}" height="16" rx="2"/>`
+      +(i&&ow>0?`<rect class="da-ov" x="${X+a}" y="${y}" width="${Math.min(ow,b-a)}" height="16"/>`:"")
+      +`<text x="${X+a+4}" y="${y+12}">#${i+1}</text></g>`}).join("");
+  const how={none:"keeps the whole section as <b>one chunk</b>, whatever its size (embedding models truncate long inputs)",
+    fixed:`cuts strict windows of <b>${fmt(max)}</b> characters, each starting <b>${fmt(Math.max(max-ov,1))}</b> after the last`,
+    document:"packs whole elements up to the max and never cuts inside a code fence, table or list",
+    heading:"packs whole paragraphs up to the max"}[s]||`is not a strategy the loaders know (<b>${esc(s)}</b>): the ingest refuses it`;
+  const src=picked?(picked.toLowerCase()===cfg.toLowerCase()?"":` (picked here; config: ${esc(cfg)})`):" (config)";
+  return `<svg viewBox="0 0 600 84" role="img" aria-label="${esc(s)} chunking of one oversized section"><rect class="da-src" x="${X}" y="8" width="${W}" height="18" rx="2"/>${ticks}${el}${rows}</svg>`
+    +`<figcaption><b>${esc(s)}</b>${src} ${how}${s!=="none"&&ov>0?`; each next chunk repeats the last <b>${fmt(ov)}</b> characters (shaded)`:""}. `
+    +`Max <b>${fmt(max)}</b> characters a chunk; the bar on top is one section too long for one chunk.</figcaption>`;
+}
+function daGraphWalk(v){
+  const depth=Math.max(0,Math.floor(+v["graph.max_depth"]||0)),per=Math.max(0,Math.floor(+v["graph.max_per_hop"]||0));
+  const total=Math.max(0,Math.floor(+v["graph.max_total"]||0)),bridges=!!v["graph.bridges"];
+  const SHOW=6,HOPS=Math.min(depth,4),H=124,colW=HOPS?Math.min(130,470/HOPS):0;   // drawing caps, not settings
+  let out="",left=total,px=40,py=H/2,stop="";
+  if(bridges)out+=`<g class="da-hop"><path class="da-bridge" d="M40 ${py+7} V${H-26}"/><rect class="da-box" x="8" y="${H-26}" width="64" height="16" rx="2"/><text x="40" y="${H-14}" text-anchor="middle">chunks</text></g>`;
+  out+=`<g class="da-hop"><circle class="da-seed" cx="${px}" cy="${py}" r="7"/><text x="${px}" y="${py-12}" text-anchor="middle">seed</text></g>`;
+  for(let h=1;h<=HOPS;h++){
+    const n=Math.min(per,left);
+    if(n<=0){stop=left<=0?"max_total":"max_per_hop";break}
+    left-=n;
+    const d=Math.min(n,SHOW),x=40+h*colW,ys=[...Array(d)].map((_,i)=>20+(i+.5)*(H-48)/d);
+    out+=`<g class="da-hop" style="animation-delay:${(h*.45).toFixed(2)}s">`
+      +ys.map(y=>`<line class="da-edge" x1="${px}" y1="${py}" x2="${x}" y2="${y}"/><circle class="da-node" cx="${x}" cy="${y}" r="5"/>`).join("")
+      +`<text x="${x}" y="11" text-anchor="middle">hop ${h}</text>`+(n>d?`<text x="${x}" y="${H-12}" text-anchor="middle">+${n-d}</text>`:"")+`</g>`;
+    px=x;py=ys[0];
+  }
+  if(stop)out+=`<text class="da-strong" x="592" y="${H-12}" text-anchor="end">${stop} reached</text>`;
+  else if(depth>HOPS)out+=`<text x="592" y="${H-12}" text-anchor="end">… ${depth-HOPS} more hop(s)</text>`;
+  return `<svg viewBox="0 0 600 ${H}" role="img" aria-label="A graph walk spreading from one seed">${out}</svg>`
+    +`<figcaption>From each seed the walk follows your canvas edges up to <b>${depth}</b> hop(s); a node adds at most <b>${per}</b> neighbours a hop (one node expands per hop here) `
+    +`and the walk stops at <b>${total}</b> nodes in all. Bridges <b>${bridges?"on":"off"}</b>${bridges?": a file node also steps into the indexed chunks of the file it names":""}.</figcaption>`;
+}
+function daFusion(v){
+  const lw=v["retrieval.lane_weights"]||{},pool=Math.max(0,+v["retrieval.rerank_pool"]||0),top=Math.max(0,+v["retrieval.rerank_top_k"]||0);
+  const lanes=Object.entries(lw).filter(([,w])=>+w>0);
+  if(!lanes.length)return `<figcaption>retrieval.lane_weights gives no lane a weight above 0, so there is nothing to fuse.</figcaption>`;
+  const mw=Math.max(...lanes.map(([,w])=>+w)),rh=15,H=Math.max(lanes.length*rh+16,64),mid=H/2,t0=lanes.length*.08+.3;
+  const bars=lanes.map(([n,w],i)=>{const y=8+i*rh,bw=Math.max(110*(+w)/mw,3);
+    return `<g class="da-slide" style="animation-delay:${(i*.08).toFixed(2)}s"><text x="102" y="${y+9}" text-anchor="end">${esc(n)}</text>`
+      +`<rect class="da-bar" x="108" y="${y+1}" width="${bw}" height="9" rx="2"/><line class="da-edge" x1="${108+bw}" y1="${y+5}" x2="300" y2="${mid}"/></g>`}).join("");
+  const box=(d,x,w,h,a,b,strong)=>`<g class="da-hop" style="animation-delay:${d.toFixed(2)}s"><rect class="da-box" x="${x}" y="${mid-h/2}" width="${w}" height="${h}" rx="4"/>`
+    +`<text${strong?' class="da-strong"':""} x="${x+w/2}" y="${mid+(b?-3:4)}" text-anchor="middle">${a}</text>${b?`<text x="${x+w/2}" y="${mid+11}" text-anchor="middle">${b}</text>`:""}</g>`;
+  return `<svg viewBox="0 0 600 ${H}" role="img" aria-label="Lanes fused into the rerank pool">${bars}`
+    +box(t0,300,120,36,`pool ${pool||"all"}`,"weighted RRF",1)+`<line class="da-edge" x1="420" y1="${mid}" x2="450" y2="${mid}"/>`
+    +box(t0+.4,450,64,28,"rerank")+`<line class="da-edge" x1="514" y1="${mid}" x2="534" y2="${mid}"/>`+box(t0+.8,534,58,28,`top ${top}`,"",1)+`</svg>`
+    +`<figcaption>Each lane ranks on its own; fusion adds <b>weight ÷ (k + rank)</b> per lane (bar = its weight in retrieval.lane_weights; whether a lane runs at all is its own setting). `
+    +`The best <b>${pool?fmt(pool):"all"}</b> fused candidates reach the reranker, which keeps the top <b>${fmt(top)}</b>.</figcaption>`;
+}
+["inbox-chunking","p-chunking"].forEach(id=>$("#"+id).addEventListener("change",renderDescAnims));
 const descBtn=$("#desc-toggle");
 function applyDescs(on){
   document.body.classList.toggle("descs",on);
+  if(on)renderDescAnims();
   localStorage.setItem("ledger-descs",on?"1":"0");
   descBtn.classList.toggle("primary",on);
   descBtn.setAttribute("aria-pressed",on?"true":"false");
@@ -7658,6 +8376,37 @@ $("#tab-settings .set-nav").addEventListener("keydown",e=>{
   if(e.key==="ArrowDown"||e.key==="ArrowRight")n=i+1;else if(e.key==="ArrowUp"||e.key==="ArrowLeft")n=i-1;
   else if(e.key==="Home")n=0;else if(e.key==="End")n=bs.length-1;else return;
   e.preventDefault();const b=bs[(n+bs.length)%bs.length];setGroupPick(b.dataset.sgroup);b.focus();
+});
+// Ingest pages (0.37): the same one-at-a-time bar as Settings, remembered per browser.
+const INGEST_PAGES=["add","graph","advanced","vault"];
+function setIngestPage(p){
+  if(!INGEST_PAGES.includes(p))p="add";
+  try{localStorage.setItem("ledger-ingest-page",p)}catch(e){}
+  $$("#tab-ingest .set-nav [data-ipage]").forEach(b=>{
+    const on=b.dataset.ipage===p;b.classList.toggle("on",on);b.setAttribute("aria-selected",on?"true":"false");b.tabIndex=on?0:-1});
+  $$("#tab-ingest [data-ipage-panel]").forEach(el=>el.classList.toggle("s-off",el.dataset.ipagePanel!==p));
+  if(p==="advanced"){
+    fillJobDefaults().catch(e=>toast("Could not read the config defaults: "+e.message,1));
+    queueJobPreview();
+  }
+  if(p==="graph")loadCanvasPage();
+  if(p==="vault")fvRender();
+  if(p!=="vault")renderDescAnims();       // a page with a description picture just opened
+}
+function setIngestBadge(page,n){
+  const b=$("#ing-badge-"+page);if(!b)return;
+  b.textContent=n>0?String(n):"";b.hidden=!(n>0);
+}
+setIngestPage((()=>{try{return localStorage.getItem("ledger-ingest-page")}catch(e){return null}})());
+loadStagedCanvases();                   // the Graph & canvases badge, before that page is opened
+setIngestBadge("vault",state.fromVault.length);
+$("#tab-ingest .set-nav").addEventListener("click",e=>{const b=e.target.closest("[data-ipage]");if(b)setIngestPage(b.dataset.ipage)});
+$("#tab-ingest .set-nav").addEventListener("keydown",e=>{
+  const bs=$$("#tab-ingest .set-nav [data-ipage]"),i=bs.indexOf(document.activeElement);if(i<0)return;
+  let n;
+  if(e.key==="ArrowDown"||e.key==="ArrowRight")n=i+1;else if(e.key==="ArrowUp"||e.key==="ArrowLeft")n=i-1;
+  else if(e.key==="Home")n=0;else if(e.key==="End")n=bs.length-1;else return;
+  e.preventDefault();const b=bs[(n+bs.length)%bs.length];setIngestPage(b.dataset.ipage);b.focus();
 });
 
 /* ---------- the provider catalog (0.35): a card per built-in provider (and per configured one
@@ -9425,13 +10174,15 @@ async function gxLoadSuggestOptions(){
 }
 async function gxLoadFiles(refresh){
   const el=$("#gx-list");el.innerHTML=`<div class="skel"></div><div class="skel" style="width:70%"></div>`;
-  try{const r=await api("/api/canvas/files?"+new URLSearchParams({refresh:refresh?1:0}));state.gx.files=r.files;gxRenderFiles()}
+  renderFreshness($("#idx-fresh-graph"));
+  try{const r=await api("/api/canvas/files?"+new URLSearchParams({refresh:refresh?1:0,status:1}));
+    state.gx.files=r.files;state.gx.status=r.status||{};gxRenderFiles()}
   catch(e){el.innerHTML=`<div class="empty">${esc(e.message)}</div>`}
 }
 function gxRenderFiles(){
   const q=$("#gx-filter").value.trim().toLowerCase(),all=state.gx.files||[],files=all.filter(f=>!q||f.toLowerCase().includes(q));
   $("#gx-list").innerHTML=files.slice(0,500).map(f=>{const i=f.lastIndexOf("/");
-    return `<button type="button" class="gx-file" data-path="${esc(f)}"${f===state.gx.path?' aria-current="true"':""}>${esc(f.slice(i+1).replace(/\.canvas$/i,""))}<small>${esc(i>0?f.slice(0,i):"(vault root)")}</small></button>`}).join("")
+    return `<button type="button" class="gx-file" data-path="${esc(f)}"${f===state.gx.path?' aria-current="true"':""}>${esc(f.slice(i+1).replace(/\.canvas$/i,""))}<small>${esc(i>0?f.slice(0,i):"(vault root)")}</small>${canvasChip((state.gx.status||{})[f])}</button>`}).join("")
     ||`<div class="empty">${all.length?"No canvas matches.":"No .canvas files in this vault."}</div>`;
 }
 async function gxLoad(path,keepView){

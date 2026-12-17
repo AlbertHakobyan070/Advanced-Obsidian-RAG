@@ -15,6 +15,94 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.37.0] - 2026-12-17
+
+A console release. Ingest becomes four pages: adding documents, a canvas drop zone that makes new
+graphs walkable, an Advanced job form that shows the command it will run, and a page that takes
+files chosen in the Vault tab and plans their ingest or refresh. Graph tab rows say whether each
+canvas is indexed, and a banner says when the query API is serving an older index. Description
+mode gains pictures drawn from the live config. The Ledger tidies up and answers two new questions:
+what the corpus is made of, and which documents are missing metadata.
+
+### Added
+- Ingest tab sidebar with four pages: **Add documents**, **Graph & canvases**, **Advanced job** and
+  **From the vault**. The console reopens the page you left, and a badge counts what waits on a
+  page (inbox files, dropped canvases, files sent from the Vault tab).
+- **Advanced job**: every job kind as a card, its fields grouped (scope, chunking, OCR, output)
+  with the config's own values as placeholders, and the exact command line the job will run,
+  refreshed as you type. A value the job would refuse shows that refusal and holds Queue.
+  `POST /api/jobs/preview` returns the command line, or the refusal, and queues nothing.
+- **Graph & canvases**: a drop zone stages `.canvas` files in the inbox's `_canvas` folder
+  (`POST /api/upload` with `subdir=_canvas`; `GET /api/canvas/staged` lists them), a folder the
+  canvas lane never reads. **Place & make walkable** moves a staged canvas, or copies a
+  knowledge-map canvas, into a vault folder you pick and queues its re-index
+  (`POST /api/canvas/place`). It never overwrites and refuses a staged canvas that is already
+  indexed, and every refusal it can know about comes before the move. Beside it, every canvas in
+  the vault with its status and **Make walkable**, for one canvas or for every unindexed or changed
+  one in scope; canvases under `parser.skip_roots` or `canvas.skip_roots` are marked "excluded by
+  config" and left out of that bulk action.
+- Canvas status chips (indexed, not indexed, changed since indexed) on the Graph tab's file list
+  and the Graph & canvases page: `GET /api/canvas/files?status=1`.
+- A freshness banner on the Graph tab and the Graph & canvases page when `:8051` was started
+  before the last index-changing job finished, with a Restart button: `GET /api/index/freshness`.
+- **Vault → Ingest**: tick any files in the Vault tab (tree, search results or the versioning list,
+  indexed or not) and **Send to Ingest**. The From the vault page shows the plan before anything
+  is queued: a new file gets a scoped ingest and an append into its own chunk file; an indexed
+  canvas re-indexes; indexed notes, notebooks and code refresh through document versioning (with
+  an *allow unknown* tick); an indexed PDF is listed as not refreshable yet. A file whose ingest
+  filter would also pick up a file you did not send is skipped, and the plan names that file.
+  `POST /api/ingest/from_vault/plan` and `POST /api/ingest/from_vault/queue`; the queue builds the
+  plan again on the server.
+- The Vault tab's tree and search list canvases and code files too, each row naming the ingest
+  lane that reads it.
+- Description-mode pictures, drawn from the live config: how the picked chunking splits a long
+  section (Add documents, Advanced job), how a graph walk spreads from a seed (Graph & canvases,
+  Query → Graph) and how the lanes fuse into the rerank pool (Query → Ranking & context). They
+  play once and stay still when the system asks for reduced motion.
+- Ledger → Domains card: **Metadata gaps** (documents with no domain, no course or no tags), then
+  **Content mix** (chunks and documents per source type: PDFs, notes, notebooks, code, canvases,
+  other). Each gap opens the Documents tab filtered to exactly those documents. `/api/overview`
+  reports `by_file_type` and `gaps`; `/api/documents` takes `missing=domain|course|tags` (any other
+  value is refused with a 400, not ignored), and the Documents tab has the matching filter.
+- Ledger → Chunk files card: above the chunk-file table, the registered vaults, the active one
+  marked, with a Switch shortcut (the same confirm, switch and restart flow as Settings → Vaults)
+  and a link to Settings → Vaults.
+- The chunk-file table's columns resize by dragging a header's edge; the last column takes what is
+  left, so narrowing File slides Chunks and Modified toward it. Widths are kept in the browser;
+  double-click a grip to reset.
+- **View all**: lists that could outgrow their card (the inbox, converted files, job cards, the
+  plan preview, the canvas preview, the Vault tab's staged edits and the new Ingest pages' lists)
+  are capped, and while one overflows a button opens it in a wide dialog. The list itself moves into the dialog, so it keeps
+  refreshing and its row buttons keep working.
+- **End-to-end test** (opt-in, `NOETRIX_E2E=1`): a real console on a throwaway copy of the code,
+  with a scratch config, vault and store, runs the real jobs for Place, a refused collision,
+  Vault → Ingest and the full-rebuild guard. See docs/operations.md, Testing.
+
+### Changed
+- Tab order: Ledger, Ingest, Query, Vault, Documents, Graph, Jobs, OCR, Eval, Settings, Info. The
+  Info tab's workspace map follows the same order.
+- The old Advanced dropdown and the "4 · Graph & canvases" panel are now Ingest pages of their own.
+- The Ingest tab's "Maintenance · Quick actions" card is gone and its buttons sit where their work
+  is: Rebuild BM25 on the Ledger's Index health card, Recalibrate courses (dry-run) under Vault →
+  Draft edits, the VLM OCR prefill in the OCR tab (it switches to Ingest and fills the Advanced job
+  page, as before). The Jobs designer spans the full row.
+- The canvas lane skips a folder named `_canvas`, wherever it sits, as it already skips `.obsidian`
+  and the like: that is the drop zone's staging folder.
+- A finished `versions_update` job now also counts as index-changing for the freshness banner (it
+  already restarted `:8051`).
+- The Ledger's stat cards are compact and their values scale with the window: the detail line is
+  its own block, Index health's Rebuild button sits in its label row, and the check date joins
+  the detail line.
+- Domains and Chunk files split the row evenly, and the chunk-file list fills whatever height the
+  row leaves, so neither card ends in a blank band.
+- Query composer: the keyboard hints sit on the left and the model pill on the right.
+- The selected Answer / Compare / Graph pill is a soft amber tint instead of a bright white glow.
+
+### Fixed
+- A second line under the tab bar: the header drew its own border 40px below the tab bar's.
+- The Ledger's stat cards sat flush on the cards below them, and the Chunk files card was wider
+  than the window, so the page scrolled sideways.
+
 ## [0.36.0] - 2026-12-16
 
 A hardening release, from a full code review. The console renders untrusted text safely, stored

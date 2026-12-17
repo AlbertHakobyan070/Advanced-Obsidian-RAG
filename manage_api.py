@@ -290,6 +290,10 @@ class Job:
 
 
 _JOBS: dict[str, Job] = {}
+# Jobs whose success changes what :8051 serves once it reloads: the auto-restart and the
+# console's "index changed since :8051 started" banner (GET /api/index/freshness) both key on it.
+_INDEX_CHANGING_KINDS = ("index_append", "index_rebuild", "rebuild_bm25", "graph_embed",
+                         "route_pointers", "versions_update")
 _ORDER: list[str] = []
 _QUEUE: "Queue[str]" = Queue()
 _PROCS: dict[str, subprocess.Popen] = {}
@@ -1075,9 +1079,7 @@ def _worker() -> None:
             # queued with params.restart_rag (a knowledge-map escalation's
             # append, whose user goes on to the Query tab) restarts regardless.
             if (job.status == "done"
-                    and job.kind in ("index_append", "index_rebuild",
-                                     "rebuild_bm25", "graph_embed", "route_pointers",
-                                     "versions_update")):
+                    and job.kind in _INDEX_CHANGING_KINDS):
                 try:
                     auto = load_config().get("webui.auto_restart_rag", False)
                 except Exception:
@@ -1344,17 +1346,38 @@ def index_page():
                         status_code=404)
 
 
+# What "missing" means per metadata field, for the Ledger's gap counters (/api/overview
+# `gaps`) and the Documents filter they open (/api/documents?missing=). One table for
+# both, so a counter always equals the list it links to. No domain = "" or the literal
+# "unknown": by_domain files both under "unknown".
+_MISSING = {
+    "domain": lambda d: (d["domain"] or "unknown").lower() == "unknown",
+    "course": lambda d: not d["course"],
+    "tags": lambda d: not d.get("tags"),
+}
+
+
 @app.get("/api/overview")
 def overview() -> dict:
     manifest = build_manifest()
     by_domain: dict[str, int] = {}
     by_jsonl: dict[str, int] = {}
+    by_type: dict[str, dict] = {}
+    gaps = {f"no_{k}": 0 for k in _MISSING}
     total_chunks = 0
     for d in manifest.values():
         total_chunks += d["chunks"]
         by_domain[d["domain"] or "unknown"] = by_domain.get(d["domain"] or "unknown", 0) + d["chunks"]
         for j in d["jsonls"]:
             by_jsonl[j] = by_jsonl.get(j, 0) + d["chunks"]
+        # ponytail: a document counts under its FIRST file type, exact while every
+        # document has one (true of the whole live store); per-type chunk counts in
+        # _scan_one_jsonl if mixed-type documents ever appear.
+        t = by_type.setdefault((d["file_types"] or ["unknown"])[0], {"chunks": 0, "docs": 0})
+        t["chunks"] += d["chunks"]
+        t["docs"] += 1
+        for k, is_missing in _MISSING.items():
+            gaps[f"no_{k}"] += is_missing(d)
 
     chroma_count: Any
     try:
@@ -1398,6 +1421,10 @@ def overview() -> dict:
         "chunks": total_chunks,
         "by_domain": dict(sorted(by_domain.items(), key=lambda x: -x[1])),
         "by_jsonl": dict(sorted(by_jsonl.items(), key=lambda x: -x[1])),
+        # The Ledger's Domains card: content mix (chunks + documents per file type,
+        # biggest first) and the metadata-gap counters.
+        "by_file_type": dict(sorted(by_type.items(), key=lambda x: -x[1]["chunks"])),
+        "gaps": gaps,
         "chroma_count": chroma_count,
         "sparse_count": sparse_count,
         "sparse_built": sparse_built,
@@ -1417,7 +1444,14 @@ def overview() -> dict:
 
 @app.get("/api/documents")
 def documents(q: str = "", domain: str = "", course: str = "",
-              jsonl: str = "", tag: str = "", limit: int = 50, offset: int = 0) -> dict:
+              jsonl: str = "", tag: str = "", missing: str = "",
+              limit: int = 50, offset: int = 0) -> dict:
+    # missing=domain|course|tags: only documents without that metadata (the Ledger's
+    # gap counters link here). An unknown field is refused: ignoring it would list
+    # every document under a label that promised a gap.
+    if missing and missing not in _MISSING:
+        return JSONResponse({"ok": False, "error": f"missing={missing!r}: use one of "
+                             + ", ".join(_MISSING)}, status_code=400)
     manifest = build_manifest()
     ql = q.strip().lower()
     tagl = tag.strip().lstrip("#").lower()
@@ -1432,6 +1466,8 @@ def documents(q: str = "", domain: str = "", course: str = "",
         if jsonl and jsonl not in d["jsonls"]:
             continue
         if tagl and tagl not in [str(t).lower() for t in (d.get("tags") or [])]:
+            continue
+        if missing and not _MISSING[missing](d):
             continue
         rows.append(d)
     rows.sort(key=lambda r: (-r["chunks"], r["source_file"]))
@@ -1744,6 +1780,15 @@ def jobs_create(body: JobIn) -> dict:
     return {"ok": True, "job": job.public()}
 
 
+@app.post("/api/jobs/preview")
+def jobs_preview(body: JobIn) -> dict:
+    """The command a job would run, refused exactly as POST /api/jobs refuses it. Queues nothing."""
+    try:
+        return {"ok": True, "argv": _build_argv(body.kind, body.params)}
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
 @app.get("/api/jobs")
 def jobs_list() -> dict:
     # Snapshot under the lock, render outside it: public() takes the lock
@@ -2016,9 +2061,18 @@ def _inbox() -> Path:
     return inbox
 
 
+from fastapi import Form as _Form        # the upload's subdir field and the OCR Studio import's pages
+
+_UPLOAD_SUBDIRS = {"_canvas": ".canvas"}  # staging folder -> the one extension it takes
+
+
 @app.post("/api/upload")
-def upload(files: list[UploadFile]) -> dict:
+def upload(files: list[UploadFile], subdir: str = _Form("")) -> dict:
     """Save files INTO the vault inbox; ingest them with an Inbox-scoped job.
+
+    subdir "_canvas" stages canvases in <inbox>/_canvas/ instead (0.37): the canvas lane never
+    walks that folder, and POST /api/canvas/place moves one into the vault. Every file must be a
+    .canvas there, checked before anything is written; any other subdir is refused.
 
     Plain def, so the copy runs in the threadpool, not on the event loop. Each file is held to
     webui.upload_max_mb WHILE it is copied (413: that file is deleted, the ones saved before it
@@ -2032,6 +2086,19 @@ def upload(files: list[UploadFile]) -> dict:
         return JSONResponse({"ok": False, "saved": [], "inbox": str(inbox),
                              "error": f"webui.upload_max_mb must be null (no cap) or a number of MB above "
                                       f"0, got {cap_mb!r} (config.yaml): nothing was saved"}, status_code=500)
+    if subdir:
+        if subdir not in _UPLOAD_SUBDIRS:
+            return JSONResponse({"ok": False, "saved": [], "inbox": str(inbox),
+                                 "error": f"subdir {subdir!r} is not a staging folder: use one of "
+                                          f"{sorted(_UPLOAD_SUBDIRS)} or none"}, status_code=400)
+        ext = _UPLOAD_SUBDIRS[subdir]
+        wrong = [uf.filename for uf in files if not (uf.filename or "").lower().endswith(ext)]
+        if wrong:
+            return JSONResponse({"ok": False, "saved": [], "inbox": str(inbox),
+                                 "error": f"only {ext} files go to {subdir}/, not: {', '.join(wrong)} "
+                                          f"(nothing was saved)"}, status_code=400)
+        inbox = inbox / subdir
+        inbox.mkdir(exist_ok=True)
     saved = []
     for uf in files:
         name = re.sub(r"[^\w.\- ()\[\]]", "_", Path(uf.filename or "upload").name)
@@ -2628,12 +2695,42 @@ def _rag_lookup() -> dict[str, tuple[str, dict]]:
     return {sf.replace("\\", "/").lower(): (sf, d)
             for sf, d in build_manifest().items()}
 
-_TREE_EXTS = {".pdf", ".md", ".ipynb", ".py", ".r", ".rmd"}
 _TREE_SKIP = {".obsidian", ".trash", ".git", "node_modules",
               ".smart-connections", ".obsidian-git", "_ingested", "_Backups"}
 
 
-def _file_row(f: Path, rel: str, rag: dict[str, tuple[str, dict]]) -> dict:
+def _lane_exts() -> dict[str, set[str]]:
+    """Each ingest lane's file extensions, lower-cased, as the console's config sets them (0.37):
+    the notebook lane owns notebooks.extensions (.ipynb/.py/.R/.Rmd by default), the code lane
+    the rest of code.extensions (its built-in language map when unset)."""
+    from src.ingestion.code_loader import DEFAULT_LANGUAGE_MAP
+    from src.ingestion.ipynb_loader import SUPPORTED_EXTS
+    nb = {str(e).lower() for e in (CFG.get("notebooks.extensions", None) or SUPPORTED_EXTS)}
+    code = {str(e).lower() for e in (CFG.get("code.extensions", None) or DEFAULT_LANGUAGE_MAP)} - nb
+    return {"pdf": {".pdf"}, "markdown": {".md"}, "canvas": {".canvas"}, "notebook": nb, "code": code}
+
+
+def _lane_of(path: str, lanes: dict[str, set[str]] | None = None) -> str | None:
+    """The ingest lane that reads this file (pdf | markdown | notebook | code | canvas), or None."""
+    ext = os.path.splitext(str(path))[1].lower()
+    return next((lane for lane, exts in (lanes or _lane_exts()).items() if ext in exts), None)
+
+
+def _walk_vault(vault: Path, skip: set[str], hidden: bool = False,
+                exts: set[str] | None = None) -> Iterator[tuple[Path, str]]:
+    """(file, vault-relative posix) for every file a lane reads, in ONE os.walk that prunes the
+    `skip` folder names, and dot-folders and dot-files unless hidden=True."""
+    exts = set().union(*_lane_exts().values()) if exts is None else exts
+    for dirpath, dirnames, filenames in os.walk(vault):
+        dirnames[:] = [d for d in dirnames if d not in skip and (hidden or not d.startswith("."))]
+        for name in filenames:
+            if (hidden or not name.startswith(".")) and os.path.splitext(name)[1].lower() in exts:
+                f = Path(dirpath) / name
+                yield f, f.relative_to(vault).as_posix()
+
+
+def _file_row(f: Path, rel: str, rag: dict[str, tuple[str, dict]],
+              lanes: dict[str, set[str]] | None = None) -> dict:
     # Inbox PDFs are archived to _ingested/ AFTER indexing, so their disk path
     # gained a segment their indexed source_file doesn't have — strip it.
     hit = (rag.get(rel.lower())
@@ -2642,7 +2739,8 @@ def _file_row(f: Path, rel: str, rag: dict[str, tuple[str, dict]]) -> dict:
     return {
         "name": f.name, "path": rel, "bytes": f.stat().st_size,
         "ext": f.suffix.lower(),
-        "indexable": f.suffix.lower() in _TREE_EXTS,
+        "indexable": _lane_of(f.name, lanes) is not None,
+        "lane": _lane_of(f.name, lanes),
         "in_rag": bool(d),
         "chunks": d["chunks"] if d else 0,
         "domain": (d.get("domain") or "") if d else "",
@@ -2677,6 +2775,7 @@ def vault_tree(path: str = "") -> dict:
                       f"{here or '(vault root)'}"}, status_code=404)
 
     rag = _rag_lookup()
+    lanes = _lane_exts()
     dirs, files = [], []
     for entry in sorted(base.iterdir(), key=lambda p: (p.is_file(), p.name.lower())):
         if entry.name in _TREE_SKIP or entry.name.startswith("."):
@@ -2684,8 +2783,8 @@ def vault_tree(path: str = "") -> dict:
         entry_rel = entry.relative_to(vault).as_posix()
         if entry.is_dir():
             dirs.append({"name": entry.name, "path": entry_rel})
-        elif entry.suffix.lower() in _TREE_EXTS:
-            files.append(_file_row(entry, entry_rel, rag))
+        elif _lane_of(entry.name, lanes):
+            files.append(_file_row(entry, entry_rel, rag, lanes))
     view = _versions_view()
     if view is not None:                  # versioning on: each file's state in the newest scan
         from src.versioning.state import iso_or_none, norm_key
@@ -2792,6 +2891,212 @@ def versions_update(body: VersionsUpdateIn) -> dict:
     return _versions_job("versions_update", {"source_files": body.source_files, "all_modified": body.all_modified,
                                              "allow_unknown": body.allow_unknown,
                                              "confirm_embeds": body.confirm_embeds})
+
+
+# ---- Vault → Ingest (0.37) -------------------------------------------------------------------
+# Files ticked in the Vault tab become a job PLAN the user reviews, then the same plan is built
+# again here and queued. New files: one scoped ingest + append per group, writing its own chunk
+# file. Indexed files: canvases through the canvas re-index chain; notes, notebooks and code
+# through document versioning (the author's rule, 2026-12-16); PDFs are not refreshable yet.
+
+class FromVaultIn(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=500)
+    allow_unknown: bool = False
+
+
+class FromVaultQueueIn(FromVaultIn):
+    confirm_embeds: bool = False
+
+
+_LANE_INGEST = {"pdf": "ingest_pdfs", "notebook": "ingest_notebooks", "code": "ingest_code",
+                "markdown": "ingest_md"}
+
+
+def _versions_plan_for(source_files: list[str], allow_unknown: bool) -> dict:
+    """The versioning update plan for these indexed files (reads only, loads no model)."""
+    from src.versioning.update import plan
+    return plan(_vcfg(), files=source_files, allow_unknown=allow_unknown)
+
+
+def _vault_out(lane: str, stem: str, paths: list[str]) -> str:
+    """A group's own chunk file: ASCII whatever the file names, stable for the same paths."""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)[:40].strip("_.") or "files"
+    h = hashlib.sha256("\n".join(sorted(paths)).encode("utf-8")).hexdigest()[:8]
+    return f"data/vault_{lane}_{slug}_{h}_chunks.jsonl"
+
+
+def _from_vault_plan(paths: list[str], allow_unknown: bool) -> dict:
+    """{new, refresh, skipped} for these vault files; queues nothing.
+
+    The lanes scope a run by a path SUBSTRING (plus exact file names for pdf, notebook and code),
+    so a group whose filter would also catch a file nobody picked is skipped, named: one walk of
+    the vault pruning only parser.skip_dirs (which every lane prunes) gives a superset of what any
+    loader could select. A loader rule that drops a picked file only makes its job ingest less."""
+    from src.versioning.state import VersioningDisabled
+    vault = _vault_root().resolve()
+    lanes, rag = _lane_exts(), _rag_lookup()
+    skipped, seen, picked = [], set(), []          # picked: (rel, lane, manifest key | None)
+    for raw in paths:
+        why = _remote_path_refusal(raw)
+        rel = _vault_rel(raw)
+        p = (vault / rel).resolve() if rel and not why else vault
+        if why or p == vault or not _vault_contains(vault, p):
+            skipped.append({"path": raw, "reason": why or "outside the vault: name a file by its "
+                                                         "path relative to the vault folder"})
+            continue
+        if not p.is_file():
+            skipped.append({"path": raw, "reason": "not on disk"})
+            continue
+        rel = p.relative_to(vault).as_posix()
+        if rel.lower() in seen:
+            continue
+        seen.add(rel.lower())
+        lane = _lane_of(rel, lanes)
+        if lane is None:
+            skipped.append({"path": rel, "reason": f"no ingest lane reads {p.suffix or 'extensionless'} files"})
+            continue
+        hit = rag.get(rel.lower()) or rag.get(rel.lower().replace("/_ingested/", "/"))
+        picked.append((rel, lane, hit[0] if hit else None))
+
+    new, refresh, groups = [], [], {}
+    cwalk = None
+
+    def canvas_group(rel: str) -> dict | None:
+        """The canvas re-index group, or None with the chain's own refusal in `skipped`."""
+        nonlocal cwalk
+        cwalk = _canvas_walk() if cwalk is None else cwalk      # one canvas walk for every canvas
+        try:
+            _canvas_reindex_check(rel, vault / rel, cwalk)
+        except (ValueError, FileNotFoundError) as e:
+            why = str(e)                    # the page prints "<path> — <reason>": don't say the path twice
+            skipped.append({"path": rel, "reason": why[len(rel) + 1:] if why.startswith(rel + " ") else why})
+            return None
+        return {"lane": "canvas", "paths": [rel], "action": "canvas_reindex", "jobs": []}
+
+    for rel, lane, key in picked:
+        if key is not None:
+            continue
+        if lane == "canvas":
+            new += filter(None, [canvas_group(rel)])
+            continue
+        folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        groups.setdefault((lane, rel if lane == "markdown" else folder), []).append(rel)
+    walk = None
+    for (lane, where), rels in groups.items():
+        if lane == "markdown":
+            prm, stem = {"include_path": rels[0].lower()}, Path(rels[0]).stem
+        else:
+            prm = {"include_path": f"{where.lower()}/" if where else "",
+                   "include_files": sorted(Path(r).name for r in rels)}
+            stem = Path(where).name if where else "vault_root"
+        if walk is None:
+            walk = [r for _f, r in _walk_vault(vault, set(CFG.get("parser.skip_dirs", None) or []),
+                                                hidden=True)]
+        names = {n.lower() for n in prm.get("include_files", [])}
+        extra = sorted({r for r in walk if _lane_of(r, lanes) == lane and prm["include_path"] in r.lower()
+                        and (not names or r.rsplit("/", 1)[-1].lower() in names)} - set(rels))
+        reason = None
+        if extra:
+            reason = (f"the {lane} lane's include filter would also match: {', '.join(extra[:5])}"
+                      + (f" and {len(extra) - 5} more" if len(extra) > 5 else ""))
+        else:
+            prm["output"] = _vault_out(lane, stem, rels)
+            jobs = [{"kind": _LANE_INGEST[lane], "params": prm},
+                    {"kind": "index_append", "params": {"file": prm["output"]}}]
+            try:
+                for j in jobs:
+                    _build_argv(j["kind"], j["params"])      # refused now, not when it is queued
+            except (ValueError, KeyError) as e:
+                reason = str(e)
+        if reason:
+            skipped += [{"path": r, "reason": reason} for r in rels]
+        else:
+            new.append({"lane": lane, "paths": sorted(rels), "action": "ingest", "jobs": jobs})
+
+    vfiles = {}                                    # manifest key -> rel
+    for rel, lane, key in picked:
+        if key is None:
+            continue
+        if lane == "canvas":
+            refresh += filter(None, [canvas_group(rel)])
+        elif lane == "pdf":
+            skipped.append({"path": rel, "reason": "not refreshable yet: versioning only detects PDF "
+                                                   "changes (a page-range ingest cannot be reproduced)"})
+        else:
+            vfiles[key] = rel
+    if vfiles:
+        try:
+            vp = _versions_plan_for(sorted(vfiles), allow_unknown)
+        except VersioningDisabled:
+            skipped += [{"path": r, "reason": "turn on document versioning to refresh indexed files "
+                                              "(Settings → Versioning)"} for r in vfiles.values()]
+        else:
+            ok = []
+            for f in vp["files"]:
+                rel = vfiles.get(f["source_file"], f["source_file"])
+                if f.get("why_not"):
+                    skipped.append({"path": rel, "reason": f["why_not"]})
+                else:
+                    ok.append(f["source_file"])
+            if ok:
+                refresh.append({"lane": "versioning", "paths": sorted(vfiles.get(k, k) for k in ok),
+                                "action": "versions_update",
+                                "jobs": [{"kind": "versions_update",
+                                          "params": {"source_files": ok, "all_modified": False,
+                                                     "allow_unknown": allow_unknown}}],
+                                "estimate": {"embeds": vp["embeds"], "over_cap": vp["over_cap"]}})
+    return {"new": new, "refresh": refresh, "skipped": skipped}
+
+
+@app.post("/api/ingest/from_vault/plan")
+def from_vault_plan(body: FromVaultIn):
+    """What sending these vault files to Ingest would queue. Queues nothing."""
+    try:
+        return {"ok": True, **_from_vault_plan(body.paths, body.allow_unknown)}
+    except ValueError as e:
+        return _refuse(e)
+
+
+@app.post("/api/ingest/from_vault/queue")
+def from_vault_queue(body: FromVaultQueueIn):
+    """Builds the plan again (a client's plan is never trusted) and queues exactly it. Group by
+    group: the first one refused stops the run with its refusal (the chain's own status code), the
+    jobs already queued and the paths they cover (`queued_paths`), never a silent partial."""
+    try:
+        p = _from_vault_plan(body.paths, body.allow_unknown)
+    except ValueError as e:
+        return _refuse(e)
+    groups, skipped, jobs, queued_paths = p["new"] + p["refresh"], list(p["skipped"]), [], []
+    if not groups:
+        return JSONResponse({"ok": False, "jobs": [], "queued_paths": [], "skipped": skipped,
+                             "error": "nothing to queue: "
+                             + "; ".join(f"{s['path']}: {s['reason']}" for s in skipped)}, status_code=400)
+
+    def refused(g: dict, why: str, code: int) -> JSONResponse:
+        return JSONResponse({"ok": False, "jobs": jobs, "queued_paths": queued_paths, "skipped": skipped,
+                             "refused": [{"path": x, "reason": why} for x in g["paths"]],
+                             "error": f"queued {len(jobs)} job(s), then the {g['lane']} group "
+                                      f"({', '.join(g['paths'][:3])}) was refused: {why}"}, status_code=code)
+
+    vault = _vault_root().resolve()
+    for g in groups:
+        try:
+            if g["action"] == "canvas_reindex":
+                r = _canvas_reindex_jobs((vault / g["paths"][0]).resolve(), g["paths"][0])
+                if isinstance(r, JSONResponse):     # planned fine, refused now (the index busy, say)
+                    return refused(g, json.loads(r.body).get("error", ""), r.status_code)
+                jobs += [j["id"] for j in r["jobs"]]
+            elif g["action"] == "versions_update":
+                prm = {**g["jobs"][0]["params"], "confirm_embeds": body.confirm_embeds}
+                jobs.append(enqueue("versions_update", prm).id)
+            else:
+                j1 = enqueue(g["jobs"][0]["kind"], g["jobs"][0]["params"])
+                jobs.append(j1.id)
+                jobs.append(enqueue("index_append", g["jobs"][1]["params"], after=j1.id).id)
+        except (ValueError, KeyError) as e:
+            return refused(g, str(e), 400)
+        queued_paths += g["paths"]
+    return {"ok": True, "jobs": jobs, "queued_paths": queued_paths, "skipped": skipped}
 
 
 @app.post("/api/versions/keep")
@@ -3265,15 +3570,87 @@ def km_map_delete(body: KmMapPathIn):
 
 
 @app.get("/api/canvas/files")
-def canvas_files(refresh: int = 0) -> dict:
+def canvas_files(refresh: int = 0, status: int = 0) -> dict:
     """Every .canvas in the vault (vault-relative paths), from the cached scan."""
     vault = _vault_root()
     if not vault.is_dir():
         return JSONResponse({"ok": False, "error": f"the vault folder does not exist: {vault}"},
                             status_code=404)
     entry, cached = _canvas_scan(vault, bool(refresh))
-    return {"ok": True, "files": entry["files"], "cached": cached,
-            "age_s": int(time.time() - entry["at"])}
+    out = {"ok": True, "files": entry["files"], "cached": cached, "age_s": int(time.time() - entry["at"])}
+    if status:                               # the chips: only when asked (it reads the chunk manifest)
+        out["status"] = _canvas_status(vault, entry["files"])
+    return out
+
+
+def _canvas_status(vault: Path, files: list[str]) -> dict[str, dict]:
+    """{rel: {chunks, changed}} per canvas, computed fresh (the file list may be cached).
+
+    changed = the canvas file is newer than the newest chunk file holding its chunks. It can
+    under-report: a retag, a delete or another canvas's re-index rewrites a shared chunk file and
+    bumps its mtime (versioning's touched_since_ingest states the same limit). Cheap on purpose:
+    a re-parse against the indexed rows on every list load would cost seconds.
+    excluded = under canvas.skip_roots or parser.skip_roots: a whole-vault canvas ingest leaves it
+    out, so bulk actions leave it out too (a scoped run, Make walkable, still reads parser.skip_roots,
+    never canvas.skip_roots)."""
+    from src.ingestion.canvas_loader import CanvasLoader
+    loader = CanvasLoader.from_config(CFG)
+    man = {sf.replace("\\", "/").lower(): d for sf, d in build_manifest().items()}
+    mtime = {p.name: p.stat().st_mtime for p in chunk_files()}
+    out = {}
+    for rel in files:
+        d = man.get(rel.lower())
+        if not d:
+            out[rel] = {"chunks": 0, "changed": False}
+        else:
+            newest = max((mtime[j] for j in d.get("jsonls", []) if j in mtime), default=None)
+            try:
+                changed = newest is not None and (vault / rel).stat().st_mtime > newest
+                out[rel] = {"chunks": int(d.get("chunks", 0)), "changed": changed}
+            except FileNotFoundError:        # deleted since the (cached) scan: say so, keep the list
+                out[rel] = {"chunks": int(d.get("chunks", 0)), "changed": False, "missing": True}
+        top = rel.split("/")[0]
+        if top in loader.skip_roots or top.lower() in loader.extra_skip_roots:
+            out[rel]["excluded"] = True
+    return out
+
+
+@app.get("/api/index/freshness")
+def index_freshness() -> dict:
+    """Has :8051 loaded the latest index changes? stale = an index-changing job ended after :8051
+    started. null (with the reason) when :8051 does not answer: never guessed."""
+    import requests
+    with _jobs_lock:
+        ended = [j.ended for j in _JOBS.values()
+                 if j.status == "done" and j.kind in _INDEX_CHANGING_KINDS and j.ended]
+    last = max(ended, default=None)
+    try:
+        uptime = requests.get(f"{RAG_API}/health", timeout=2).json().get("uptime_s")
+        if uptime is None:
+            raise ValueError("its /health reports no uptime_s")
+    except Exception as e:                   # down, refused, not JSON, or too old to say: report it
+        # A requests failure's text is a urllib3 retry traceback; the banner shows this string.
+        why = f"{RAG_API}/health failed ({type(e).__name__})" if isinstance(
+            e, requests.RequestException) else str(e)
+        return {"ok": True, "rag_started_at": None, "last_index_job_at": last, "stale": None,
+                "error": f"query API down: {why}"}
+    started = time.time() - float(uptime)
+    return {"ok": True, "rag_started_at": started, "last_index_job_at": last,
+            "stale": bool(last is not None and last > started), "error": None}
+
+
+def _canvas_staging() -> Path:
+    return _inbox() / "_canvas"
+
+
+@app.get("/api/canvas/staged")
+def canvas_staged() -> dict:
+    """Canvases dropped into the console, waiting in <inbox>/_canvas/ to be placed (newest first)."""
+    d = _canvas_staging()
+    files = [{"name": f.name, "bytes": st.st_size, "mtime": st.st_mtime}
+             for f in (d.iterdir() if d.is_dir() else []) if f.is_file() and f.suffix.lower() == ".canvas"
+             for st in [f.stat()]]
+    return {"ok": True, "dir": str(d), "files": sorted(files, key=lambda f: -f["mtime"])}
 
 
 @app.get("/api/canvas/file")
@@ -3354,32 +3731,83 @@ def canvas_reindex(body: CanvasPathIn) -> dict:
     in both. So the canvas's rows are removed first — the /api/documents/delete
     path — and then the scoped ingest writes its own file and appends it.
     """
-    from src.ingestion.canvas_loader import CanvasLoader
-    from src.ocr_studio.pages import doc_key
     try:
         p, rel = _canvas_file(body.path)
-        # A graph embedder means the twin must follow the append. A broken one
-        # (unknown, or the main embedder) is refused here, before any removal.
-        from src.embeddings.graph_twin import configured_provider
-        graph = configured_provider(load_config()) is not None
-        if graph:
-            _build_argv("graph_embed", {})
-        loader = CanvasLoader.from_config(CFG)
-        loader.include_path = rel.lower()
-        matched = loader.discover_files()
-        if [f.resolve() for f in matched] != [p]:
-            raise ValueError(
-                f"the canvas lane's include filter would match {len(matched)} file(s) for "
-                f"{rel} (it is a substring test, or the canvas sits under canvas.skip_roots, or "
-                f"under a folder the lane prunes: canvas.skip_dirs / parser.skip_dirs): "
-                + ", ".join(f.relative_to(loader.vault_path).as_posix() for f in matched[:5]))
-        n = len(loader.load_file(matched[0]))     # malformed JSON raises here, not in the job
     except (ValueError, FileNotFoundError) as e:
         return _refuse(e)
+    return _canvas_reindex_jobs(p, rel)
+
+
+def _canvas_walk(loader=None) -> list[str]:
+    """Every canvas the canvas lane's walk finds, vault-relative (it prunes the lane's skip folders)."""
+    from src.ingestion.canvas_loader import CanvasLoader, iter_canvas_files
+    loader = loader or CanvasLoader.from_config(CFG)
+    return [f.relative_to(loader.vault_path).as_posix()
+            for f in iter_canvas_files(loader.vault_path, loader.skip_dirs)]
+
+
+def _canvas_reindex_check(rel: str, src: Path, walked: list[str] | None = None) -> tuple[int, bool]:
+    """Every refusal the canvas re-index chain can give, checked WITHOUT changing anything:
+    (chunks, graph embedder configured), or ValueError / FileNotFoundError naming the problem.
+
+    `rel` is the canvas's vault path; `src` the file to read: the canvas itself once it is in the
+    vault, or the staged / knowledge-map file Place has not moved yet. `walked` = _canvas_walk(),
+    so a caller checking several canvases walks the vault once."""
+    from src.embeddings.graph_twin import configured_provider
+    from src.ingestion.canvas_loader import CanvasLoader
+    # A graph embedder means the twin must follow the append. A broken one
+    # (unknown, or the main embedder) is refused here, before any removal.
+    graph = configured_provider(load_config()) is not None
+    if graph:
+        _build_argv("graph_embed", {})
+    loader = CanvasLoader.from_config(CFG)
+    root = loader.vault_path.resolve()
+    if root != _vault_root().resolve():
+        # The scoped job selects by include_path = rel, a path relative to the CONSOLE's vault; a
+        # canvas lane rooted elsewhere (canvas/code/notebooks.vault_path come first) would find nothing.
+        raise ValueError(f"the canvas lane reads {loader.vault_path} (canvas.vault_path, or code / notebooks "
+                         f".vault_path before pdf / parser), not the console's vault {_vault_root()}: its "
+                         f"scoped job would not find {rel}")
+    parts = rel.split("/")
+    if parts[0] in loader.skip_roots or any(d in loader.skip_dirs for d in parts[:-1]):
+        raise ValueError(f"the canvas lane would never read {rel}: it sits under canvas.skip_roots or a "
+                         f"folder the lane prunes (canvas.skip_dirs / parser.skip_dirs, or _canvas)")
+    # The scoped ingest selects by include_path = rel (a substring test, CanvasLoader.discover_files):
+    # any other canvas it would also pick up is refused, named.
+    walked = _canvas_walk(loader) if walked is None else walked
+    others = [w for w in walked
+              if w != rel and rel.lower() in w.lower() and w.split("/")[0] not in loader.skip_roots]
+    if others:
+        raise ValueError(f"the canvas lane's include filter would match {len(others) + 1} file(s) for "
+                         f"{rel} (it is a substring test): it also takes "
+                         f"{', '.join(others[:5])}{' and more' if len(others) > 5 else ''}; rename one of them")
+    s = src.resolve()
+    if _vault_contains(root, s):
+        src = loader.vault_path / s.relative_to(root)    # in the lane's own frame (a vault behind a junction)
+    else:
+        loader.vault_path = s.parent      # staged outside the vault (a knowledge map, an inbox at ../): count only
+        src = s
+    try:
+        n = len(loader.load_file(src))    # malformed JSON raises ValueError here, not in the job
+    except (TypeError, AttributeError, KeyError) as e:    # valid JSON, not a canvas's shape
+        raise ValueError(f"{rel} is not a canvas the lane can read ({type(e).__name__}: {e})") from e
     if n == 0:
-        return _refuse(ValueError(
-            f"{rel} has no text node long enough to become a chunk; to drop its old "
-            f"chunks, delete it in the Documents tab"))
+        raise ValueError(f"{rel} has no text node long enough to become a chunk (a board of file nodes only, "
+                         f"say)" + ("; to drop the chunks it has, delete it in the Documents tab"
+                                    if _indexed_as(rel) else ""))
+    return n, graph
+
+
+def _canvas_reindex_jobs(p: Path, rel: str, checked: tuple[int, bool] | None = None):
+    """The re-index chain for one canvas in the vault (remove its rows, scoped ingest, append,
+    graph_embed when configured): a dict of what was queued, or the JSONResponse refusal.
+    Shared by Make walkable (POST /api/canvas/reindex), Place and Vault → Ingest (0.37).
+    `checked` = the _canvas_reindex_check result its caller already holds."""
+    from src.ocr_studio.pages import doc_key
+    try:
+        n, graph = checked or _canvas_reindex_check(rel, p)
+    except (ValueError, FileNotFoundError) as e:
+        return _refuse(e)
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", p.stem)[:40].strip("_") or "canvas"
     out = f"data/canvas_edit_{slug}_{doc_key(rel)[:8]}_chunks.jsonl"
     indexed = _indexed_as(rel)
@@ -3409,6 +3837,91 @@ def canvas_reindex(body: CanvasPathIn) -> dict:
     return {"ok": True, "chunks": n, "output": out, "removed": removed, "jobs": jobs,
             "note": "restart serve_api (:8051) once the "
                     + ("graph_embed" if graph else "append") + " job finishes."}
+
+
+class CanvasPlaceIn(BaseModel):
+    source: Literal["inbox", "map"]
+    name: str = ""                       # source inbox: a file in <inbox>/_canvas/
+    map_path: str = ""                   # source map: <book>/<chapter> under the map staging folder
+    dest_dir: str                        # an EXISTING vault folder, vault-relative
+
+
+@app.post("/api/canvas/place")
+def canvas_place(body: CanvasPlaceIn):
+    """Move a dropped canvas out of <inbox>/_canvas/ (or copy a staged knowledge map's canvas,
+    which keeps its "(generated)" name) into a vault folder, then queue its re-index chain.
+
+    Never overwrites (409), never creates a folder (404), and refuses a staged file that already
+    has indexed rows where it waits (409: moving it would orphan them). Every refusal the chain
+    can know about is checked BEFORE the move; one it meets after (the index busy, say) is
+    answered with `placed`, and the file stays where it went."""
+    from src.ingestion.canvas_loader import CanvasLoader
+    from src.utils.provenance import marks_generated_canvas
+    dest_dir = body.dest_dir.strip()
+    why = _remote_path_refusal(dest_dir)
+    if why:
+        return _refuse(ValueError(why))
+    d = dest_dir.replace("\\", "/")
+    if re.match(r"[A-Za-z]:", d) or d.startswith("/") or ".." in d.split("/"):
+        # Checked here, not left to _vault_rel: on POSIX "C:/x" is a folder name inside the vault,
+        # and "/x" would quietly become the vault folder "x".
+        return _refuse(ValueError(f"{body.dest_dir!r}: name the folder by its path relative to the vault"))
+    vault = _vault_root().resolve()
+    dest_rel = _vault_rel(dest_dir)
+    dest = (vault / dest_rel).resolve()
+    if not _vault_contains(vault, dest):
+        return _refuse(ValueError(f"{body.dest_dir!r} is not a folder inside the vault"))
+    if not dest.is_dir():
+        return _refuse(FileNotFoundError(f"no such vault folder: {dest_rel or '(vault root)'}"))
+    if body.source == "inbox":
+        name = body.name
+        if not name or Path(name).name != name or name in (".", ".."):
+            return _refuse(ValueError(f"{name!r} is not the name of a staged canvas"))
+        src = _canvas_staging() / name
+        if not src.is_file():
+            return _refuse(FileNotFoundError(f"no staged canvas named {name}"))
+        s_res = src.resolve()            # an inbox may sit outside the vault (webui.inbox_dir: ../…)
+        staged_rel = s_res.relative_to(vault).as_posix() if _vault_contains(vault, s_res) else None
+        if staged_rel and _indexed_as(staged_rel):
+            return JSONResponse({"ok": False, "error": f"{staged_rel} has indexed rows where it is "
+                                 f"staged; moving it would orphan them. Delete them in the Documents "
+                                 f"tab first."}, status_code=409)
+    else:
+        from src.knowledge_map import staged
+        try:
+            _canvas, s = staged.read_canvas(_km_staging(), body.map_path)
+            src = staged.map_dir(_km_staging(), body.map_path) / s["canvas"]
+        except (ValueError, FileNotFoundError) as e:
+            return _refuse(e)
+        name = src.name
+    if src.suffix.lower() != ".canvas":
+        return _refuse(ValueError(f"{name} is not a .canvas file"))
+    target = dest / name
+    rel = target.relative_to(vault).as_posix()
+    if target.exists():
+        return JSONResponse({"ok": False, "error": f"{rel} already exists: nothing was moved"},
+                            status_code=409)
+    try:
+        checked = _canvas_reindex_check(rel, src)
+    except (ValueError, FileNotFoundError) as e:
+        return _refuse(type(e)(f"nothing was moved: {e}"))
+    if target.exists():                  # again: the check above walks the vault, which takes seconds
+        # ponytail: still a check-then-act race of microseconds; an exclusive create would close it
+        return JSONResponse({"ok": False, "error": f"{rel} appeared while it was being checked: nothing was "
+                             f"moved"}, status_code=409)
+    if body.source == "inbox":
+        os.replace(src, target)
+    else:
+        shutil.copy2(src, target)
+    r = _canvas_reindex_jobs(target, rel, checked)
+    if isinstance(r, JSONResponse):
+        err = json.loads(r.body).get("error", "")
+        return JSONResponse({"ok": False, "placed": rel, "error": f"placed at {rel} but not queued: {err}"},
+                            status_code=r.status_code)
+    if (marks_generated_canvas(rel, CanvasLoader.from_config(CFG).generated_markers)
+            and load_config().get("retrieval.generated_mode") == "route"):
+        r["jobs"].append(enqueue("route_pointers", {}, after=r["jobs"][-1]["id"]).public())
+    return {**r, "placed": rel}
 
 
 @app.get("/api/canvas/embedder")
@@ -3604,21 +4117,15 @@ def vault_search(q: str, limit: int = 60) -> dict:
     # unlike the tree, search DOES look inside _ingested (archived inbox
     # PDFs stay findable + show their in-RAG status via the path-strip above)
     search_skip = _TREE_SKIP - {"_ingested"}
-    for ext in _TREE_EXTS:
-        for f in vault.rglob(f"*{ext}"):
-            # Components BELOW the vault root only. The absolute path also
-            # carries the directories above it, and this check additionally
-            # rejects any component starting with "." — so a vault stored
-            # under a dotted folder would make search return nothing.
-            rel = f.relative_to(vault)
-            if any(part in search_skip or part.startswith(".")
-                   for part in rel.parts):
-                continue
-            if ql not in f.name.lower():
-                continue
-            rows.append(_file_row(f, rel.as_posix(), rag))
-            if len(rows) >= limit:
-                return {"rows": rows, "truncated": True}
+    # ONE walk for every lane's extensions (it was one rglob per extension), pruning the skipped
+    # and dotted folders BELOW the vault root only: a vault stored under a dotted folder still works.
+    lanes = _lane_exts()
+    for f, rel in _walk_vault(vault, search_skip, exts=set().union(*lanes.values())):
+        if ql not in f.name.lower():
+            continue
+        rows.append(_file_row(f, rel, rag, lanes))
+        if len(rows) >= limit:
+            return {"rows": rows, "truncated": True}
     return {"rows": rows, "truncated": False}
 
 
@@ -5810,7 +6317,6 @@ def ocr_warm() -> dict:
 # working page set) lives in <data>/ocr_studio/, figure crops in
 # pdf.figures_dir, chunks in data/ocrstudio_*_chunks.jsonl.
 
-from fastapi import Form as _Form        # here, not in the header: the import route's field
 
 class StudioPageIn(BaseModel):
     path: str
@@ -7605,8 +8111,24 @@ def api_schema() -> dict:
             "GET /api/vault/tree": {
                 "permission": "read",
                 "purpose": "one folder level of the vault with per-file in-RAG "
-                           "status (browse from webui.vault_tree_root)",
+                           "status and the ingest `lane` that reads each file "
+                           "(browse from webui.vault_tree_root)",
                 "query": {"path": "vault-relative posix ('' = root)"}},
+            "POST /api/ingest/from_vault/plan": {
+                "permission": "read",
+                "purpose": "what sending these vault files to Ingest would queue, queuing nothing: "
+                           "{new, refresh, skipped}. New files: one scoped ingest + index_append per "
+                           "group into its own data/vault_<lane>_*_chunks.jsonl (a group whose filter "
+                           "would also catch an unpicked file is skipped, named). Indexed: canvases re-index, "
+                           "notes/notebooks/code refresh through versioning, PDFs are not refreshable yet",
+                "body": {"paths": "list[str] vault-relative", "allow_unknown": "bool"}},
+            "POST /api/ingest/from_vault/queue": {
+                "permission": "mutating",
+                "purpose": "builds the same plan again on the server and queues exactly it (a client's "
+                           "plan is never trusted): {jobs, queued_paths, skipped}. Index-changing; 400 if "
+                           "nothing is queueable; a group refused at queue time stops the run with ok:false, "
+                           "its status, the jobs and queued_paths so far, and `refused`",
+                "body": {"paths": "list[str]", "allow_unknown": "bool", "confirm_embeds": "bool"}},
             "GET /api/vault/search": {
                 "permission": "read",
                 "purpose": "whole-vault filename search + in-RAG membership check",
@@ -7628,7 +8150,28 @@ def api_schema() -> dict:
             "GET /api/canvas/files": {
                 "permission": "read",
                 "purpose": "every .canvas in the vault (cached vault walk; "
-                           "refresh=1 rescans) — the Graph tab's file list"},
+                           "refresh=1 rescans) — the Graph tab's file list. status=1 adds "
+                           "`status`: {path: {chunks, changed, missing?, excluded?}}, changed = edited after "
+                           "its newest chunk file was written; excluded = under parser/canvas skip_roots"},
+            "GET /api/canvas/staged": {
+                "permission": "read",
+                "purpose": "canvases dropped into <inbox>/_canvas (the canvas lane skips that folder), "
+                           "newest first: {dir, files: [{name, bytes, mtime}]}"},
+            "POST /api/canvas/place": {
+                "permission": "mutating",
+                "purpose": "WRITES INTO THE VAULT: moves a staged canvas (source=inbox) or copies a "
+                           "knowledge-map canvas (source=map) into an existing vault folder, then queues "
+                           "the canvas re-index chain (+ route_pointers for a generated canvas in route "
+                           "mode). Never overwrites (409); a staged canvas already indexed is refused "
+                           "(409); an absolute path or one outside the vault is refused (400), a missing "
+                           "folder is 404. Every refusal the chain can know about is checked before the "
+                           "move; one met after it answers ok:false with `placed`",
+                "body": {"source": "inbox | map", "name": "staged file name (inbox)",
+                         "map_path": "<book>/<chapter> (map)", "dest_dir": "vault-relative folder"}},
+            "GET /api/index/freshness": {
+                "permission": "read",
+                "purpose": "whether :8051 started before the last finished index-changing job "
+                           "(stale: true = restart it to serve that job's chunks; null = :8051 down)"},
             "GET /api/canvas/file": {
                 "permission": "read",
                 "purpose": "one canvas parsed, plus the sha256 of its bytes that "
@@ -7836,7 +8379,8 @@ def api_schema() -> dict:
                 "purpose": "save PDF(s) INTO the vault inbox (multipart 'files'). "
                            "Does not index — follow with /api/ingest_inbox. A file over "
                            "webui.upload_max_mb is refused (413; the files before it stay, "
-                           "listed in `saved`)."},
+                           "listed in `saved`). Form field subdir=_canvas stages .canvas files "
+                           "in <inbox>/_canvas instead (anything else in that call is refused first)."},
             "POST /api/ingest_inbox": {
                 "permission": "mutating",
                 "purpose": "the sanctioned inbox lane: dup-check -> ingest -> "
@@ -8115,6 +8659,11 @@ def api_schema() -> dict:
             "POST /api/jobs": {
                 "permission": "mutating",
                 "purpose": "queue a job. Kinds + params under `job_kinds` below.",
+                "body": {"kind": "str", "params": "dict"}},
+            "POST /api/jobs/preview": {
+                "permission": "read",
+                "purpose": "the exact command line POST /api/jobs would run for {kind, params}, "
+                           "or its 400 refusal; queues nothing",
                 "body": {"kind": "str", "params": "dict"}},
             "POST /api/jobs/{id}/retry": {
                 "permission": "mutating",

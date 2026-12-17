@@ -87,6 +87,11 @@ _DEFAULT_SKIP_DIRS = {
     ".obsidian", ".trash", ".git", "node_modules",
     ".smart-connections", ".obsidian-git", "_Backups",
 }
+# The console stages dropped canvases in <inbox>/_canvas/ until they are placed into the vault.
+# The inbox lives INSIDE the vault, so the canvas lane must never index one where it waits:
+# this is added to the skip set ALWAYS, also when canvas.skip_dirs replaces the defaults.
+# ponytail: a user's own folder named _canvas is skipped too; rename the staging folder if that bites.
+_STAGING_DIRS = frozenset({"_canvas"})
 
 
 def iter_canvas_files(root: Path, skip_dirs: set[str] | None = None):
@@ -107,7 +112,7 @@ def iter_canvas_files(root: Path, skip_dirs: set[str] | None = None):
     living under a directory that happened to be named `.git` or
     `node_modules` would have matched nothing at all.
     """
-    skip = set(skip_dirs) if skip_dirs is not None else set(_DEFAULT_SKIP_DIRS)
+    skip = (set(skip_dirs) if skip_dirs is not None else set(_DEFAULT_SKIP_DIRS)) | _STAGING_DIRS
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in skip]
         for name in filenames:
@@ -409,7 +414,7 @@ class CanvasLoader:
         self.vault_path = Path(vault_path)
         self.output_file = Path(output_file)
         self.min_chunk = min_chunk
-        self.skip_dirs = set(skip_dirs) if skip_dirs is not None else set(_DEFAULT_SKIP_DIRS)
+        self.skip_dirs = (set(skip_dirs) if skip_dirs is not None else set(_DEFAULT_SKIP_DIRS)) | _STAGING_DIRS
         self.skip_roots = set(skip_roots) if skip_roots is not None else set()
         self.include_path = include_path.lower() if include_path else None
         # Oversized-node splitting. None = OFF, which is the behaviour every

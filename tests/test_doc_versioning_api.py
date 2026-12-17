@@ -173,7 +173,8 @@ def test_job_kinds_build_their_argv(api):
         with pytest.raises(ValueError, match=why):
             m._build_argv(kind, prm)
     # index-changing: a done update restarts :8051 like index_append
-    assert '"versions_update"' in inspect.getsource(m._worker)
+    assert "versions_update" in m._INDEX_CHANGING_KINDS
+    assert "_INDEX_CHANGING_KINDS" in inspect.getsource(m._worker)
 
 
 def test_tree_and_documents_rows_gain_a_version_block(api):

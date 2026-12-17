@@ -402,31 +402,53 @@ and any list that grows with use scrolls inside its card. Tabs:
 - **Vault** — browse the mounted vault tree with each file's index status, stage domain
   and tag edits for indexed files and apply them in one pass (index metadata only, with
   one BM25 rebuild queued), and find any file by name. Vault files are never modified.
-- **Ingest** — a numbered flow: **1 · Add documents** (upload to the inbox; **every
-  routable type — pdf, md, code, notebook — rides a `default | custom` lane**, and every
-  file can carry its **own ⚙ settings** — domain and tags for all kinds, chunking for
-  pdf/md, OCR engine and page subset for PDFs — plus a **destination folder**: the file
-  *moves to its vault home when the job is queued, before parsing*, so the index records
-  the final path (blank = stays in the inbox, archives to `_ingested`). The **batch
-  defaults** (domain / tags / chunking / destination, each with a 📁 picker) fill in for
-  any file without its own ⚙ value. 👁 previews any md/PDF, with PDF page numbers visible
-  for OCR-range picking. An inbox file's **×** asks, then **deletes it from disk for
-  good** — nothing indexed is touched — unlike the OCR tab's ×, which moves a file to the
-  vault's `.trash`); **2 · Fetch & convert** (pull web links as `.md` via markitdown
-  **or as a printed `.pdf`** of the rendered page via headless Chromium —
-  LaTeX/tables/code intact; convert any upload — pdf/docx/pptx/xlsx/html — to `.md`, with
-  optional per-page OCR; outputs stage in `_converted` with preview until promoted, and a
-  staged file's × also asks, then deletes it for good);
-  **3 · Jobs designer** — one **card per queued job** (kind badge, lane, file chips,
-  effective-settings line): files sharing identical effective settings batch together,
-  differing ⚙ settings split automatically; then **Queue the plan** (everything shown) or
-  one lane at a time (*custom only* / *default only*). Vault-wide passes live under
-  **Advanced** in the same panel. Routing is kind-aware: `.py`/`.R`/`.ipynb`/`.Rmd` go to
-  the **notebook** lane (`ingest-notebooks` owns them — it has the Python
-  `ast`/`# %%` cell splitter), while `.js`/`.ts`/`.sql`/`.go`/… go to the **code** lane.
-  **4 · Graph & canvases** previews and queues the canvas lane for a scope, with its own
-  chunking, node depth and metadata; the preview reports how much text a node depth
-  duplicates before anything is written.
+  Tick any files, indexed or not, in the tree, the search results or the versioning list,
+  and **Send to Ingest** hands them to Ingest → From the vault as a plan.
+- **Ingest** — four pages, picked from a left bar (the console reopens the one you left):
+    - **Add documents** — **1 · Add documents** (upload to the inbox; **every
+      routable type — pdf, md, code, notebook — rides a `default | custom` lane**, and every
+      file can carry its **own ⚙ settings** — domain and tags for all kinds, chunking for
+      pdf/md, OCR engine and page subset for PDFs — plus a **destination folder**: the file
+      *moves to its vault home when the job is queued, before parsing*, so the index records
+      the final path (blank = stays in the inbox, archives to `_ingested`). The **batch
+      defaults** (domain / tags / chunking / destination, each with a 📁 picker) fill in for
+      any file without its own ⚙ value. 👁 previews any md/PDF, with PDF page numbers visible
+      for OCR-range picking. An inbox file's **×** asks, then **deletes it from disk for
+      good** — nothing indexed is touched — unlike the OCR tab's ×, which moves a file to the
+      vault's `.trash`); **2 · Fetch & convert** (pull web links as `.md` via markitdown
+      **or as a printed `.pdf`** of the rendered page via headless Chromium —
+      LaTeX/tables/code intact; convert any upload — pdf/docx/pptx/xlsx/html — to `.md`, with
+      optional per-page OCR; outputs stage in `_converted` with preview until promoted, and a
+      staged file's × also asks, then deletes it for good);
+      **3 · Jobs designer** — one **card per queued job** (kind badge, lane, file chips,
+      effective-settings line): files sharing identical effective settings batch together,
+      differing ⚙ settings split automatically; then **Queue the plan** (everything shown) or
+      one lane at a time (*custom only* / *default only*). Routing is kind-aware: `.py`/`.R`/`.ipynb`/`.Rmd` go to
+      the **notebook** lane (`ingest-notebooks` owns them — it has the Python
+      `ast`/`# %%` cell splitter), while `.js`/`.ts`/`.sql`/`.go`/… go to the **code** lane.
+    - **Graph & canvases** — a drop zone that stages `.canvas` files in the inbox's `_canvas`
+      folder (the canvas lane never reads it); each staged canvas, and each knowledge-map
+      canvas, goes into a vault folder you pick with **Place & make walkable**, which never
+      overwrites. Beside it, every canvas in the vault with a status chip (indexed, not
+      indexed, changed since indexed, excluded by config) and **Make walkable**, for one
+      canvas or every unindexed or changed one in scope (the excluded ones are left out). Below, the canvas lane's scan and ingest, with its own chunking,
+      node depth and metadata; the preview reports how much text a node depth duplicates
+      before anything is written. A banner says when `:8051` was started before the last
+      index-changing job finished, with a **Restart** button.
+    - **Advanced job** — every job kind as a card, its fields grouped (scope, chunking, OCR,
+      output) with the config's own values as placeholders, and the exact command line the
+      job will run, refreshed as you type; a value the job would refuse shows the refusal and
+      holds **Queue**.
+    - **From the vault** — files sent from the Vault tab, shown as a plan before anything is
+      queued: a new file gets a scoped ingest and an append into its own chunk file; an
+      indexed canvas re-indexes; indexed notes, notebooks and code refresh through document
+      versioning (with an *allow unknown* tick); an indexed PDF is listed as not refreshable
+      yet. A file whose ingest filter would also pick up a file you did not send is skipped,
+      and the plan says which.
+    - In **description mode**, small pictures drawn from the live config show how the picked
+      chunking splits a long section (Add documents, Advanced job), how a graph walk spreads
+      from a seed (Graph & canvases, Query → Graph) and how the lanes fuse into the rerank
+      pool (Query → Ranking & context).
 - **OCR** — hand-guided OCR of one PDF or image from the vault, or an import (a typed
   page range limits the work, and every page keeps its real number): per-page clean-up
   (deskew, contrast, threshold, denoise, a healing brush), regions drawn by hand or
@@ -444,7 +466,8 @@ and any list that grows with use scrolls inside its card. Tabs:
   since it was opened, and the previous version is kept in `canvas.backup_dir`, outside
   the vault. **Re-index** removes the canvas's chunks from the index and its chunk files,
   then ingests it into its own chunk file and appends that (and rebuilds the graph seed
-  index when one is configured). Graph-mode querying is a separate, experimental panel
+  index when one is configured). Each file in the list carries a status chip (indexed, not
+  indexed, changed since indexed), and the freshness banner appears here too. Graph-mode querying is a separate, experimental panel
   in the Query tab ([Graph mode](api.md#graph-mode)).
     - **Suggest label**, on a selected edge, asks a language model for that edge's label
       from the canvas as the editor holds it, unsaved edits included: both endpoint nodes

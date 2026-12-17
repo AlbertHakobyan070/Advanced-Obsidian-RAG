@@ -165,3 +165,16 @@ python -m pytest tests/ -q
 The suite covers chunking (a splitter must not drop text, even from a paragraph-less
 wall of prose longer than a chunk), the loaders and jobs, both APIs' contracts, the
 bench, the MCP server, the deploy assets and archives, and the versioning rule.
+
+`tests/test_e2e_console_flows.py` is an opt-in end-to-end test: it starts a real console on
+a throwaway copy of the tracked files, with a scratch config, vault and store, and runs the
+real ingest and index jobs (Place a dropped canvas, a refused collision, Vault → Ingest,
+the full-rebuild guard). The normal run skips it. To run it, set `NOETRIX_E2E=1` and point
+the Hugging Face cache variables at a cache that already holds the local embedding model,
+as `rag.bat` does (`HF_HOME`, `HF_HUB_CACHE`, plus `HF_HUB_OFFLINE=1`):
+
+```bash
+NOETRIX_E2E=1 python -m pytest tests/test_e2e_console_flows.py -v
+```
+
+It takes a few minutes, because every index job loads the embedder.
