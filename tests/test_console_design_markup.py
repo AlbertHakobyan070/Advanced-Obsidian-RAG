@@ -216,7 +216,7 @@ def test_answer_gets_a_ticked_maps_pages_deduped_and_never_its_id():
         const ragCall = async (path, opts) => { body = JSON.parse(opts.body); return {}; };
         const toast = m => { throw new Error(m); };
         const esc = String, groundableIds = () => ({ok: []});
-        const setGraphBusy = () => {}, renderGraphFork = () => {}, renderAnswerBody = () => {};
+        const setGraphBusy = () => {}, renderGraphFork = () => {}, renderAnswerBody = () => {}, answerNoteHtml = () => "";
     """) + HTML[i:HTML.index("\n}\n", i) + 2] + '\nrunGraphAnswer(false).then(() => console.log(JSON.stringify(body.docs)));'
     r = subprocess.run([NODE, "-e", scenario], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr

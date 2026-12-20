@@ -61,6 +61,7 @@ from src.ingestion.obsidian_parser import (
 )
 # Reuse the script gate so "skip Armenian" behaves identically everywhere.
 from src.ingestion.pdf_loader import detect_script, should_skip_script
+from src.utils import lane_guard
 from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
@@ -199,6 +200,7 @@ class CodeChunk:
 
 class CodeLoader:
     extra_skip_dirs: frozenset = frozenset()   # parser.skip_dirs, set by from_config
+    unlisted: list = []     # the OSErrors of the folders the last discovery could not list
 
     def __init__(
         self,
@@ -243,6 +245,7 @@ class CodeLoader:
 
         self.include_files: set[str] | None = None
 
+        self.failed: list[str] = []     # vault-relative paths behind files_failed
         self.stats = {
             "files_found": 0,
             "files_processed": 0,
@@ -296,6 +299,7 @@ class CodeLoader:
 
     def discover_files(self) -> list[Path]:
         found = []
+        self.unlisted = []
         # skip_roots only apply when NOT explicitly scoping a path in
         apply_root_skip = self.include_path is None
         # iter_vault_files prunes _SKIP_DIRS during the walk, matches on the
@@ -304,7 +308,7 @@ class CodeLoader:
         # (this vault has a real "PSS2_Solutions.sql/" folder) all collapse
         # into the call.
         for f in iter_vault_files(self.vault_path, self.exts,
-                                  _SKIP_DIRS | self.extra_skip_dirs):
+                                  _SKIP_DIRS | self.extra_skip_dirs, self.unlisted.append):
             rel = f.relative_to(self.vault_path)
             rel_posix = rel.as_posix().lower()
             # include_files: exact-filename scope for file-scoped custom jobs
@@ -381,6 +385,7 @@ class CodeLoader:
         except Exception as e:
             log.warning("Cannot read %s: %s", rel_path, e)
             self.stats["files_failed"] += 1
+            self.failed.append(rel_path)
             return []
         if not raw_text.strip():
             return []
@@ -454,6 +459,7 @@ class CodeLoader:
         files = self.discover_files()
         if verbose:
             log.info("Found %d code file(s) across %s.", len(files), sorted(self.exts))
+        lane_guard.refuse_unlisted(self.output_file, self.vault_path, self.unlisted)
         self.output_file.parent.mkdir(parents=True, exist_ok=True)
         written = 0
         seen_ids: set[str] = set()
@@ -471,10 +477,16 @@ class CodeLoader:
                         apply_forced_meta(ch.metadata, self.force_domain, self.force_tags)
                     out_f.write(json.dumps(ch.to_dict(), ensure_ascii=False) + "\n")
                     written += 1
+            # Last, while the old file is still whole (lane_guard).
+            kept = lane_guard.keep_failed_rows(out_f, self.output_file, self.failed, seen_ids)
+            lane_guard.refuse_empty_output(self.output_file, written + kept)
         if dupes:
             log.info("Skipped %d duplicate-id chunk(s) at write time.", dupes)
         if verbose:
             self._print_stats(written)
+        if self.failed:
+            log.warning("%d file(s) FAILED, %d row(s) of earlier runs kept for them: %s",
+                        len(self.failed), kept, "; ".join(self.failed))
         return self.output_file
 
     def _print_stats(self, written: int):
@@ -506,7 +518,6 @@ class CodeLoader:
 def main():
     import argparse
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from src.utils import lane_guard
     from src.utils.config_loader import load_config
 
     ap = argparse.ArgumentParser(description="Ingest raw source-code files into RAG chunks.")
@@ -536,7 +547,8 @@ def main():
         loader.exclude_path = args.exclude_path.lower()
     if args.exts:
         loader.exts = {e.strip().lower() for e in args.exts.split(",") if e.strip()}
-    loader.ingest_vault()
+    with lane_guard.exit_if_empty():
+        loader.ingest_vault()
 
 
 if __name__ == "__main__":

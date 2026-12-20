@@ -450,13 +450,14 @@ def parser_maps():
     """
     from src.ingestion import obsidian_parser as P
     saved = (dict(P.FOLDER_COURSE_MAP), dict(P.DOMAIN_MAP), dict(P.COURSE_MAP),
-             list(P.COURSE_KEYWORDS), P._DETECT_FROM_PATH)
+             list(P.COURSE_KEYWORDS), P._DETECT_FROM_PATH, P._BUILTIN_HEADINGS)
     yield P
     P.FOLDER_COURSE_MAP.clear(); P.FOLDER_COURSE_MAP.update(saved[0])
     P.DOMAIN_MAP.clear();        P.DOMAIN_MAP.update(saved[1])
     P.COURSE_MAP.clear();        P.COURSE_MAP.update(saved[2])
     del P.COURSE_KEYWORDS[:];    P.COURSE_KEYWORDS.extend(saved[3])
     P._DETECT_FROM_PATH = saved[4]
+    P._BUILTIN_HEADINGS = saved[5]
 
 
 def test_no_taxonomy_block_keeps_the_builtin_maps(parser_maps):

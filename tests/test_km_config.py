@@ -167,3 +167,25 @@ def test_schema_limits():
         _node(title="x" * 81)
     with pytest.raises(ValidationError):
         _node(summary="x" * 601)
+
+
+@pytest.mark.parametrize("name", ["openai/gpt-oss-120b", "gpt-oss-120b:free", "openai/gpt-oss-120b:free"])
+def test_reverify_under_another_spelling_of_the_verify_model_refused(tmp_path, name):
+    with pytest.raises(ValueError, match="re-verification must use a different model"):
+        load_km_config(_cfg(tmp_path, lambda d: d["knowledge_map"]["reverify"].update(model=name)))
+
+
+def test_two_sizes_of_one_model_are_two_models(tmp_path):
+    """Ollama names a size after the colon: qwen3:8b may check qwen3:32b's rewrite."""
+    def m(d):
+        d["knowledge_map"]["verify"]["model"] = "qwen3:32b"
+        d["knowledge_map"]["reverify"]["model"] = "qwen3:8b"
+    assert load_km_config(_cfg(tmp_path, m)).roles["reverify"].model == "qwen3:8b"
+
+
+def test_a_relative_staging_folder_is_under_the_project(tmp_path, monkeypatch):
+    """The console and the graph walk look there, whatever folder the command was started from."""
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    cfg = _cfg(tmp_path, lambda d: d["knowledge_map"].update(staging_dir="data/staging"))
+    assert load_km_config(cfg).staging_dir == cfg.path("knowledge_map.staging_dir") == tmp_path / "data" / "staging"

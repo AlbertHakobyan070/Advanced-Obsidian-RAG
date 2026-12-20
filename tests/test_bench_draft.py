@@ -453,7 +453,7 @@ def test_twins_from_other_files_become_alternatives_with_their_own_locators(tmp_
     assert search.lookups() == ["/chunks/same?include_text=0", "/chunks/t_note?include_text=0",
                                 "/chunks/t_pdf?include_text=0", "/chunks/t_pdf2?include_text=0"]
     assert search.searches() == [{
-        "q": BISECT[:300], "hyde": False, "rerank": "none", "top_k": 10, "include_text": 1500,
+        "q": BISECT[:300], "hyde": False, "rerank": "none", "top_k": 10, "include_text": 6000,
         "parent_context": False, "neighbor_context": False, "gate": False}]
 
 

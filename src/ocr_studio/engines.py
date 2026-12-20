@@ -156,6 +156,10 @@ def ocr_vlm(cfg, png: bytes) -> dict:
         text = client.ocr_image(png)
     except Exception as e:
         raise _http_error(f"the VLM-OCR endpoint ({client.model})", client.base_url, e) from e
+    if client.truncated:                       # half a region must not pass as read
+        raise EngineError(f"the VLM-OCR endpoint ({client.model}) cut its answer off at max_tokens "
+                          f"({client.max_tokens}): the region is too dense for it, or the model repeated "
+                          f"itself. Raise pdf.vlm_ocr.max_tokens, or draw a smaller region")
     return {"text": text, "format": "markdown", "confidence": None, "lines": []}
 
 

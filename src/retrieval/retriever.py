@@ -486,7 +486,11 @@ class HybridRetriever:
         `where` alone and drops stored-generated rows here, doubling the fetch until
         top_k survive or the collection runs out. Ranks can differ slightly from
         Chroma's filtered search (both are approximate). The startup invariant
-        (pipeline._stored_provenance) is what makes the stored key enough."""
+        (pipeline._stored_provenance) is what makes the stored key enough.
+
+        A row another process deleted since this one loaded the vectors still ranks, with
+        no text and no metadata, and no reranker can score that: it is dropped the same way."""
+        from chromadb.errors import InternalError           # chromadb loads lazily, as in persistent_client
         n = 2 * top_k if drop_generated else top_k
         while True:
             kwargs: dict[str, Any] = {
@@ -496,11 +500,17 @@ class HybridRetriever:
             }
             if where:
                 kwargs["where"] = where
-            res = self._get_collection().query(**kwargs)
+            try:
+                res = self._get_collection().query(**kwargs)
+            except InternalError as e:
+                # Chroma's words for a filter that matches a row added since the vectors were loaded.
+                if "Error finding id" not in str(e):
+                    raise
+                raise RuntimeError("the index changed after the query service loaded it, so this "
+                                   "search cannot run: restart :8051 to load the new rows") from e
             rows = list(zip(res["ids"][0], res["documents"][0], res["metadatas"][0]))
-            if not drop_generated:
-                return rows
-            kept = [r for r in rows if (r[2] or {}).get("provenance") != "generated"]
+            kept = [r for r in rows if r[1] is not None and not (
+                drop_generated and (r[2] or {}).get("provenance") == "generated")]
             if len(kept) >= top_k or len(rows) < n:
                 return kept[:top_k]
             n *= 2

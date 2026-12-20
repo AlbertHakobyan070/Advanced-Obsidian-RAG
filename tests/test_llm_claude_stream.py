@@ -24,7 +24,7 @@ import httpx
 import openai
 import pytest
 
-from src.llm.llm_client import FALLBACK_BETA, LLMClient, LLMResponse, RefusalError
+from src.llm.llm_client import FALLBACK_BETA, EmptyReplyError, LLMClient, LLMResponse, RefusalError
 from src.utils.config_loader import Config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -315,6 +315,18 @@ def test_a_reply_that_spent_max_tokens_thinking_is_an_error():
         llm.complete("sys", "usr", max_tokens=64)
 
 
+@pytest.mark.parametrize("content", [[], [{"type": "thinking", "thinking": "", "signature": "s"}],
+                                     [{"type": "text", "text": " \n"}]])
+def test_a_finished_claude_reply_without_text_is_an_error(content):
+    # stop_reason end_turn, but nothing was written: complete() and stream() both say so.
+    llm, _ = _anthropic("claude-opus-5-5", _message(content))
+    with pytest.raises(EmptyReplyError, match=r"claude-opus-5-5 returned an empty reply .*end_turn"):
+        llm.complete("sys", "usr")
+    llm, _ = _anthropic("claude-opus-5-5", _stream_events())
+    with pytest.raises(EmptyReplyError, match="empty reply"):
+        _drain(llm.stream("sys", "usr"))
+
+
 def test_a_model_that_is_not_claude_gets_no_claude_advice():
     # MiniMax on the same protocol: thinking and effort are not its knobs.
     llm, _ = _anthropic("MiniMax-M3", _message(
@@ -443,6 +455,17 @@ def test_an_endpoint_that_does_not_stream_is_an_error_not_an_empty_answer():
     deltas, resp = _drain(_openai(_chunks(
         [{"index": 0, "delta": {"content": "Alpha [1]."}, "finish_reason": None}])).stream("sys", "usr"))
     assert deltas == ["Alpha [1]."] and resp.text == "Alpha [1]."
+
+
+def test_a_streamed_refusal_is_a_refusal():
+    # As complete() reports it, also when some text came before it.
+    for first in ({"role": "assistant"}, {"content": "Sure, "}):
+        gen = _openai(_chunks([{"index": 0, "delta": first, "finish_reason": None}],
+                              [{"index": 0, "delta": {"refusal": "I can't help "}, "finish_reason": None}],
+                              [{"index": 0, "delta": {"refusal": "with that."}, "finish_reason": None}],
+                              [{"index": 0, "delta": {}, "finish_reason": "stop"}])).stream("sys", "usr")
+        with pytest.raises(RefusalError, match="declined to answer: I can't help with that"):
+            _drain(gen)
 
 
 def test_an_openai_chunk_without_a_delta_is_skipped():

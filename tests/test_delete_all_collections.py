@@ -9,7 +9,6 @@ JSONLs under tmp_path; manage_api is pointed at them with monkeypatched globals.
 """
 import json
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -348,6 +347,54 @@ def test_retag_keeps_a_bak_of_every_rewritten_jsonl(world):
     assert not list(world.data.glob("pdf_chunks.jsonl.*"))         # b.md only: not touched
 
 
+@pytest.mark.parametrize("route", ["delete", "retag"])
+def test_an_unreadable_fingerprint_is_a_refusal_that_says_nothing_was_changed(world, route):
+    """A damaged <collection>.embedding.json answered a delete with "the other collections may
+    already have lost the rows, repeat the request": nothing was deleted, and the repeat failed
+    the same way. A retag was a bare 500."""
+    (world.chroma / f"{EG2}.embedding.json").write_text("{not json", encoding="utf-8")
+
+    r = _delete(world) if route == "delete" else _retag(world)
+
+    err = r.json()["error"]
+    assert r.status_code == 409 and f"{EG2}.embedding.json" in err and "nothing was changed" in err
+    assert "may already have lost" not in err
+    assert (world.main.count(), world.eg2.count(), world.hype.count()) == (3, 3, 3)
+    for name, raw in world.files.items():
+        assert world.data.joinpath(name).read_bytes() == raw
+
+
+def test_a_retag_waits_for_an_index_writer_as_a_delete_does(world, monkeypatch):
+    """An append running or queued writes the old labels back: 409 naming the job, nothing changed."""
+    monkeypatch.setitem(world.m._JOBS, "busy1", world.m.Job(id="busy1", kind="index_append", argv=[],
+                                                            params={}, status="queued"))
+    r = _retag(world)
+    assert r.status_code == 409 and "job busy1 (index_append, queued)" in r.json()["error"]
+    assert "Nothing was changed" in r.json()["error"]
+    for name, raw in world.files.items():
+        assert world.data.joinpath(name).read_bytes() == raw
+    assert "domain" not in world.main.get(ids=["a1"], include=["metadatas"])["metadatas"][0]
+
+
+def test_a_retag_does_not_wait_for_a_keyword_rebuild(world, monkeypatch):
+    """A retag queues that rebuild itself, so the next one was refused for minutes. The rebuild only
+    reads: a retag during it queues another, which reads the new labels."""
+    monkeypatch.setitem(world.m._JOBS, "busy1", world.m.Job(id="busy1", kind="rebuild_bm25", argv=[],
+                                                            params={}, status="running"))
+    assert _retag(world).status_code == 200
+    assert world.main.get(ids=["a1"], include=["metadatas"])["metadatas"][0]["domain"] == "db"
+
+
+def test_a_retag_that_meets_an_open_chunk_file_says_what_to_do(world, monkeypatch):
+    """Windows refuses to replace a file the rebuild is reading: 409, the served index untouched."""
+    def held(path, fix, **kw):
+        raise PermissionError(13, "Access is denied", str(path))
+    monkeypatch.setattr(world.m, "rewrite_jsonl", held)
+    r = _retag(world)
+    assert r.status_code == 409 and "retag again" in r.json()["error"]
+    assert "domain" not in world.main.get(ids=["a1"], include=["metadatas"])["metadatas"][0]
+
+
 def test_retag_refuses_while_a_collection_is_building(world):
     write_sidecar(world.chroma, EG2, make_sidecar(
         EmbeddingSpec("local", "local", "fake/m"), collection=EG2, role="chunks",
@@ -410,18 +457,6 @@ def test_a_queued_sparse_rebuild_does_not_block_a_delete(world, monkeypatch, kin
     assert _ids(world.main, "a.md") == []
 
 
-def _next_second():
-    """Wait for the clock's next second. rewrite_jsonl names its backup
-    <name>.delete-<YYYYmmdd-HHMMSS>.bak and refuses a second rewrite of one file inside the same
-    second, so no backup is ever overwritten (tests/test_index_ops.py pins that). A person cannot
-    send two deletes that fast, and in the console the first one's rebuild holds the second off
-    for minutes anyway; a test on a fast machine can, and Linux CI did (0.36.0). So a test's
-    follow-up delete that rewrites the same file waits here first (under a second)."""
-    start = time.strftime("%Y%m%d-%H%M%S")
-    while time.strftime("%Y%m%d-%H%M%S") == start:
-        time.sleep(0.02)
-
-
 def test_a_rebuild_still_waiting_behind_another_job_does_not_block_a_second_delete(world, monkeypatch):
     """A rebuild still waiting behind another job does not block. The stand-in queue is a worker
     busy with a job that does not block a delete (a web fetch, an eval run): the first delete's
@@ -436,7 +471,6 @@ def test_a_rebuild_still_waiting_behind_another_job_does_not_block_a_second_dele
     client = TestClient(world.m.app, base_url="http://127.0.0.1")
 
     first = client.post("/api/documents/delete", json={"source_files": ["a.md"], "rebuild": True})
-    _next_second()
     second = client.post("/api/documents/delete", json={"source_files": ["b.md"], "rebuild": True})
 
     assert first.status_code == 200 and first.json()["rebuild_job"]
@@ -469,7 +503,6 @@ def test_a_delete_meets_the_first_ones_rebuild_running_and_is_refused_naming_it(
     assert world.data.joinpath("pdf_chunks.jsonl").read_bytes() == world.files["pdf_chunks.jsonl"]
     assert queued == [job.id]                    # the refused delete queued no rebuild of its own
     job.status = "done"                          # finished: the same delete now goes ahead
-    _next_second()
     third = client.post("/api/documents/delete", json={"source_files": ["b.md"], "rebuild": True})
     assert third.status_code == 200 and _ids(world.main, "b.md") == []
 

@@ -67,3 +67,26 @@ def test_queue_keeps_what_it_did_not_queue_and_shows_a_refusal():
     fn = _fn("fvQueue")
     assert "queued_paths" in fn and "state.fromVault=[]" not in fn
     assert "e.body" in fn and "#fv-msg" in fn
+
+
+# ---- the inbox plan: what the card names is what the request calls -----------------
+
+def test_pages_or_an_ocr_engine_send_a_default_pdf_to_the_route_that_takes_them():
+    """The inbox route takes no pages and the page never sent it an engine: the card said
+    "OCR paddle · pages 1-50" and the whole book was ingested with the configured engine."""
+    pick = _fn("pdfViaInbox")
+    for part in ('g.kind==="pdf"', 'g.lane==="default"', "!g.cfg.pages", "!g.cfg.ocr"):
+        assert part in pick, part
+    # one condition for the card and for both requests, so they cannot name different routes
+    assert 'pdfViaInbox(g)?"inbox lane (dup-guarded)":"ingest-pdfs"' in _fn("groupEndpoint")
+    assert "if(pdfViaInbox(g))continue;" in _fn("customGroupBodies")
+    assert "P.groups.filter(pdfViaInbox)" in _fn("defaultPdfBodies")
+    for name in ("groupEndpoint", "customGroupBodies", "defaultPdfBodies"):
+        assert 'g.lane==="default"' not in _fn(name), name
+    body = _fn("customGroupBodies")
+    assert "gg.ocr_engine=g.cfg.ocr" in body and "gg.pages=g.cfg.pages" in body
+
+
+def test_a_refused_plan_says_what_is_wrong_with_it():
+    """ingest_custom answers a bad plan with "bad plan" and the reasons under `problems`."""
+    assert "[r.error,...(r.problems||[])]" in _fn("postIngestCustom")

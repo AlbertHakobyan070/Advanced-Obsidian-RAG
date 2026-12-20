@@ -554,3 +554,56 @@ def test_chars_per_node_zero_turns_gap_fill_off(env):
     fake = Fake(gapfill=GAPFILL)
     rec = run(env, fake, k=k)
     assert rec["status"] == "ok" and fake.calls["gapfill"] == 0 and rec["coverage"]["short"] == []
+
+
+def _pdf_like(env, name, extra=""):
+    """Another vault PDF with env.pdf's title and page count."""
+    if not extra:
+        (env.vault / name).write_bytes(env.pdf.read_bytes())
+        return env.vault / name
+    doc = fitz.open(env.pdf)
+    doc[0].insert_text((72, 400), extra)
+    doc.save(env.vault / name)
+    doc.close()
+    return env.vault / name
+
+
+def test_a_map_never_replaces_another_documents_map(env):
+    """Two PDFs that share a metadata title and a page range share a staging folder."""
+    assert run(env, Fake())["status"] == "ok"
+    before = snapshot(env.folder)
+    env.pdf = _pdf_like(env, "second.pdf", "A second, different book.")
+    fake = Fake()
+    with pytest.raises(ValueError, match=r"Books/book\.pdf.*--title"):
+        run(env, fake, template=None)
+    assert sum(fake.calls.values()) == 0 and snapshot(env.folder) == before
+    rec = run(env, fake, title="Second Book")
+    assert rec["status"] == "ok", rec["reason"]
+    assert snapshot(env.folder) == before
+
+
+def test_a_copy_or_a_new_edition_of_the_mapped_pdf_still_replaces_its_map(env):
+    assert run(env, Fake())["status"] == "ok"
+    _pdf_like(env, "edited.pdf", "A second edition.").replace(env.pdf)
+    assert run(env, Fake())["status"] == "ok"                  # same path, other bytes
+    env.pdf = _pdf_like(env, "copy.pdf")                       # a vault twin: other path, same bytes
+    assert run(env, Fake())["status"] == "ok"
+    assert len(list(env.k.staging_dir.rglob("map.json"))) == 1
+
+
+def test_a_damaged_map_is_rebuilt_by_its_own_pdf_only(env):
+    assert run(env, Fake())["status"] == "ok"
+    first, bad = env.pdf, env.folder / "map.json"
+    bad.write_text('{"sou', encoding="utf-8")
+    env.pdf = _pdf_like(env, "second.pdf", "A second, different book.")
+    with pytest.raises(ValueError, match="another document"):
+        run(env, Fake())
+    env.pdf = first
+    assert run(env, Fake())["status"] == "ok"                  # run.json still says whose map it is
+    assert json.loads(bad.read_text(encoding="utf-8"))["source"]["file"] == "Books/book.pdf"
+    bad.write_text('{"source": {"file": null, "sha256": null}}', encoding="utf-8")
+    assert run(env, Fake())["status"] == "ok"                  # names nobody: run.json is asked again
+    for f in (bad, env.folder / "run.json"):
+        f.write_text('{"sou', encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be read"):
+        run(env, Fake())

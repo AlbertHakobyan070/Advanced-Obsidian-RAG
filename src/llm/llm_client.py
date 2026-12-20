@@ -161,7 +161,8 @@ class RefusalError(RuntimeError):
 
 class EmptyReplyError(RuntimeError):
     """The model replied with no answer text: an empty reply, no choice at all, a tool
-    call, or max_tokens spent before any text. An error, never an empty answer. Its own
+    call, max_tokens spent before any text, or (from the generator) nothing but reasoning
+    or a confidence line. An error, never an empty answer. Its own
     class because the request itself worked: a caller that re-asks (the knowledge-map
     steps) treats it as a rejected reply, not a failed request."""
 
@@ -826,8 +827,8 @@ class LLMClient:
     def _anthropic_response(self, resp, stop_details=None, *, max_tokens: int) -> LLMResponse:
         """The LLMResponse for a finished message. Only text blocks are the answer:
         thinking blocks are not, nor is the `fallback` block marking a refusal
-        fallback. A refusal raises, and so does a reply that spent max_tokens before
-        writing any text: neither is an empty answer. A reply cut off after some
+        fallback. A refusal raises, and so does a reply without any text, whether it
+        spent max_tokens first or just ended: neither is an empty answer. A reply cut off after some
         text returns it with stop_reason "max_tokens", for the caller to mark."""
         text = "".join(
             block.text for block in resp.content if getattr(block, "type", "") == "text"
@@ -848,6 +849,8 @@ class LLMClient:
         if stop == "max_tokens" and not text.strip():
             raise EmptyReplyError(f"{served} spent all {max_tokens} max_tokens before writing "
                                   f"any answer text: {self._room_advice()}")
+        if not text.strip():
+            raise EmptyReplyError(f"{served} returned an empty reply (stop_reason {stop!r})")
         usage, iterations = None, []
         if getattr(resp, "usage", None):
             # Top-level usage covers only the attempt that wrote this message; a
@@ -893,6 +896,7 @@ class LLMClient:
 
     def _stream_openai_compatible(self, system, user, temp, maxtok):
         parts: list[str] = []
+        refusal: list[str] = []
         usage, model, chunks, finish = None, None, 0, None
         with self._client.chat.completions.create(
                 **self._openai_request(system, user, temp, maxtok),
@@ -906,7 +910,9 @@ class LLMClient:
                 choice = chunk.choices[0] if chunk.choices else None
                 finish = getattr(choice, "finish_reason", None) or finish
                 # The SDK does not validate chunks: a choice may come without a delta.
-                text = getattr(getattr(choice, "delta", None), "content", None)
+                delta = getattr(choice, "delta", None)
+                refusal.append(getattr(delta, "refusal", None) or "")
+                text = getattr(delta, "content", None)
                 if text:
                     parts.append(text)
                     yield text
@@ -922,7 +928,7 @@ class LLMClient:
         # A missing finish_reason is NOT refused here, unlike the Anthropic stream's missing
         # stop_reason: OpenAI-compatible local servers leave it out of every chunk
         # (tests/test_llm_claude_stream.py pins that such a stream is still an answer).
-        self._check_openai_reply(text, finish, maxtok)
+        self._check_openai_reply(text, finish, maxtok, refusal="".join(refusal))
         return LLMResponse(text=text, model=model or self.model,
                            provider=self.provider, usage=usage,
                            stop_reason=_STOP_REASONS.get(finish, finish))

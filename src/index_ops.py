@@ -1,17 +1,19 @@
 """Metadata-only maintenance of the stores a chunk lives in: every chunk JSONL,
 parents, the HyPE sidecar, every Chroma collection.
 
-Stdlib only at import time. Chroma is reached only through the handle the caller
+Stdlib and the logger only at import time. Chroma is reached only through the handle the caller
 opened with src.utils.chroma_client.persistent_client (tests/test_chroma_telemetry.py
 fails any other way in), and src.embeddings.sidecar is imported where it is needed.
 
 THE .bak NAMING SCHEME for every JSONL rewrite (rewrite_jsonl): the original is
-copied to <name>.<tag>-<YYYYmmdd-HHMMSS>.bak beside it. That name never matches
+copied to <name>.<tag>-<YYYYmmdd-HHMMSS>.bak beside it (_2, _3 ... before .bak for a
+further rewrite in the same second: backup_jsonl). That name never matches
 *_chunks.jsonl, so the sparse union (build_sparse_union, rebuild_bm25) cannot
 pick a backup up. Nothing deletes them: only the author does.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -20,6 +22,10 @@ import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
+
+from src.utils.logger import get_logger
+
+log = get_logger(__name__)
 
 HYPE_SIDECAR = "hype_questions.jsonl"   # build_hype.py:160 writes it beside the chunk files
 PAGE = 5000
@@ -37,12 +43,43 @@ def parents_path(cfg) -> Path:
             else cfg.project_root / "data" / "parents_md.jsonl")
 
 
+def chunk_union_files(chunks_file: Path) -> list[Path]:
+    """The chunk files build_sparse_union reads, in its order (chunks_file first,
+    then every sibling *_chunks.jsonl sorted), de-duplicated, missing ones skipped."""
+    chunks_file = Path(chunks_file)
+    files, seen = [], set()
+    for f in [chunks_file] + sorted(chunks_file.parent.glob("*_chunks.jsonl")):
+        key = str(f.resolve())
+        if key not in seen and f.exists():
+            seen.add(key)
+            files.append(f)
+    return files
+
+
 def chunk_jsonls(cfg) -> list[Path]:
     """chunks.jsonl plus every *_chunks.jsonl beside it: the same union as
     embedder.build_sparse_union and manage_api.chunk_files."""
-    base = cfg.path("paths.chunks_file")
-    files = [base] if base.exists() else []
-    return files + sorted(p for p in base.parent.glob("*_chunks.jsonl") if p != base)
+    return chunk_union_files(cfg.path("paths.chunks_file"))
+
+
+def backup_jsonl(path: Path, tag: str) -> Path:
+    """Copy `path` to its next free .bak name and return that name. One request can rewrite a
+    file twice in a second (two documents on a small vault). The name is taken with an exclusive
+    create, so no backup is ever overwritten, and "_2" sorts after ".": the last in name order
+    is the newest (canvas_refresh.py reports that one)."""
+    stem = f"{path.name}.{tag}-{time.strftime('%Y%m%d-%H%M%S')}"
+    for n in itertools.count(1):
+        bak = path.with_name(f"{stem}{f'_{n}' if n > 1 else ''}.bak")
+        try:
+            open(bak, "xb").close()
+        except FileExistsError:
+            continue
+        try:
+            shutil.copy2(path, bak)
+        except BaseException:
+            bak.unlink()                     # half a copy is no backup
+            raise
+        return bak
 
 
 def rewrite_jsonl(path, fix, *, dry_run: bool = False, tag: str = "bak") -> int:
@@ -56,8 +93,7 @@ def rewrite_jsonl(path, fix, *, dry_run: bool = False, tag: str = "bak") -> int:
 
     Only when that count is > 0 and not dry_run: the new file is written beside the
     old as <name>.<pid>.<thread>.tmp, the original is copied to <name>.<tag>-<stamp>.bak
-    (FileExistsError if that name is taken: a second rewrite inside one second;
-    every caller is idempotent, so a retry heals), then the tmp replaces it."""
+    (backup_jsonl), then the tmp replaces it."""
     from src.utils.atomic_io import _replace, _swap_error, _tmp_path
     path = Path(path)
     tmp = _tmp_path(path)
@@ -101,11 +137,7 @@ def rewrite_jsonl(path, fix, *, dry_run: bool = False, tag: str = "bak") -> int:
                 os.fsync(out.fileno())
             out.close()
             if n:
-                bak = path.with_name(f"{path.name}.{tag}-{time.strftime('%Y%m%d-%H%M%S')}.bak")
-                if bak.exists():
-                    raise FileExistsError(f"{bak} exists: {path.name} was rewritten twice inside "
-                                          f"one second. Retry in a second; {path.name} is as it was.")
-                shutil.copy2(path, bak)
+                backup_jsonl(path, tag)
                 try:
                     # With atomic_io's retries (about 3 s) for a PermissionError: an antivirus scan or
                     # an indexer holding the file for a moment. A bare os.replace gave up at once, and
@@ -147,27 +179,38 @@ def answering_ports(cfg) -> list[int]:
 
 
 class StoreBusy(RuntimeError):
-    """A collection is mid re-embed, so a write now would race its upserts."""
+    """A collection is mid re-embed or mid full build, so a write now would race its upserts;
+    or its sidecar cannot be read, so nobody can tell."""
 
 
 def refuse_if_building(chroma_dir, client) -> None:
     """Raise StoreBusy when any collection's sidecar says status "building". A
     re-embed writes "building" before it creates the collection (reembed.py), and a
     --limit smoke test is left "building" on purpose (main.py), so it blocks too until
-    that collection is deleted. An unreadable sidecar raises read_sidecar's ValueError:
-    it is never read as "not building". The graph twin (<collection>__graph) is built by
-    the graph_embed job, which --rebuild-into refuses, so its remedy names that job."""
+    that collection is deleted. An unreadable sidecar raises it too, naming the file: it
+    is never read as "not building". Every caller asks before its first write. The graph twin (<collection>__graph) is built by
+    the graph_embed job, which --rebuild-into refuses, so its remedy names that job; a full
+    build (written_by "index") is run again, not resumed."""
     from src.embeddings.sidecar import GRAPH_SUFFIX, read_sidecar
-    building = [c.name for c in client.list_collections()
-                if (read_sidecar(chroma_dir, c.name) or {}).get("status") == "building"]
+    try:
+        sidecars = {c.name: read_sidecar(chroma_dir, c.name) or {} for c in client.list_collections()}
+    except ValueError as e:
+        raise StoreBusy(f"{e} Until then nobody can tell whether that collection is being built, "
+                        f"so nothing was changed.") from e
+    building = [n for n, s in sidecars.items() if s.get("status") == "building"]
     if building:
         how = "; ".join(
-            f"{n}: wait for the running graph_embed job, or run main.py graph-embed (it rebuilds "
+            f"{n}: wait for the running full build, or run main.py index again (it builds the "
+            f"collection from scratch)" if sidecars[n].get("written_by") == "index"
+            else f"{n}: wait for the running graph_embed job, or run main.py graph-embed (it rebuilds "
             f"the twin from scratch)" if n.endswith(GRAPH_SUFFIX)
             else f"{n}: finish it (main.py index --rebuild-into {n} resumes)" for n in building)
+        # A full build writes the served collection, so deleting that one is no way out.
+        full = all(sidecars[n].get("written_by") == "index" for n in building)
+        doing, or_delete = ("full build", "") if full else ("re-embed", "; or delete that collection")
         raise StoreBusy(
-            f"{', '.join(building)} mid re-embed (status building). {how}; or delete that "
-            f"collection, then retry. A write now would race its upserts.")
+            f"{', '.join(building)} mid {doing} (status building). {how}{or_delete}, "
+            f"then retry. A write now would race its upserts.")
 
 
 # ---- the duplicate-safe append --------------------------------------------------------
@@ -176,7 +219,13 @@ class ReplaceRequired(RuntimeError):
     """`index --append` would keep rows that a REPLACE removes."""
 
 
-def append_conflicts(col, chunks) -> list[str]:
+def source_key(sf) -> str:
+    """One document however its lane, machine or day spelled the path."""
+    from src.utils.lane_guard import _source_key         # lane_guard imports this module
+    return _source_key(sf)
+
+
+def append_conflicts(col, chunks, replaced=frozenset()) -> list[str]:
     """One line per source in `chunks` whose indexed rows would survive beside the
     new ones: rows that are in the collection but not in the incoming file. A re-ingest
     of an edited or relabelled file mints new doc_ids (they hash the text and the
@@ -193,7 +242,10 @@ def append_conflicts(col, chunks) -> list[str]:
     the indexed rows on pages the file does not bring, which a delete of the source drops.
 
     And an incoming id already stored under ANOTHER source_file (relocate keeps the ids
-    it moves, which hash the old path): the upsert would move that row back silently."""
+    it moves, which hash the old path): the upsert would move that row back silently.
+
+    `replaced` (source_keys): documents this append replaces (settle_other_rows), so their
+    old rows are no conflict, nor is another spelling of their own path."""
     incoming: dict[str, set[str]] = {}
     pages: dict[str, set] = {}
     source_of: dict[str, str] = {}
@@ -204,7 +256,7 @@ def append_conflicts(col, chunks) -> list[str]:
         source_of[c.id] = sf
         if meta.get("file_type") == "pdf":
             pages.setdefault(sf, set()).add(meta.get("page_start"))
-    sources = sorted(incoming)
+    sources = sorted(sf for sf in incoming if source_key(sf) not in replaced)
     lines = []
     for k in range(0, len(sources), 100):
         got = col.get(where={"source_file": {"$in": sources[k:k + 100]}}, include=["metadatas"])
@@ -229,12 +281,102 @@ def append_conflicts(col, chunks) -> list[str]:
         got = col.get(ids=every_id[k:k + 500], include=["metadatas"])
         for i, m in zip(got["ids"], got["metadatas"]):
             stored = str((m or {}).get("source_file", ""))
-            if stored != source_of[i]:
+            if stored != source_of[i] and not (
+                    source_key(stored) == source_key(source_of[i]) and source_key(stored) in replaced):
                 moved.setdefault((source_of[i], stored), []).append(i)
     lines += [f"{sf}: {len(ids)} incoming id(s) are indexed under {other} (e.g. {min(ids)}): the "
               f"same text at another path, e.g. a relocated copy, and appending would move those "
               f"rows to {sf}; delete one of the two first" for (sf, other), ids in sorted(moved.items())]
     return lines
+
+
+# ---- what an append or a delete does to the rows that were there ---------------------------
+
+def replacing_meta(new: dict, stored: dict | None) -> dict:
+    """`new` as an upsert or update must send it for it to REPLACE `stored`: Chroma merges
+    metadata, so a key the new row dropped (a tag, a generated mark) goes only when sent as None."""
+    return {**{k: None for k in stored or {} if k not in new}, **new}
+
+
+def delete_sources(client, active: str, source_files, keep_ids=frozenset()) -> dict[str, int]:
+    """Delete the rows of these source_files (exact spellings) from EVERY collection, the
+    `active` one last, so a failure leaves the served one untouched and a retry heals.
+    `keep_ids` stay in the active one. Returns the rows deleted per collection."""
+    served = client.get_collection(active)           # it must exist: raises before any delete
+    others = [c.name for c in client.list_collections() if c.name != active]
+    sources = sorted(source_files)
+    counts: dict[str, int] = {}
+    for name in others + [active]:
+        col = served if name == active else client.get_collection(name)
+        counts[name] = 0
+        for k in range(0, len(sources), 100):
+            ids = col.get(where={"source_file": {"$in": sources[k:k + 100]}}, include=[])["ids"]
+            if name == active:
+                ids = [i for i in ids if i not in keep_ids]
+            for j in range(0, len(ids), PAGE):
+                col.delete(ids=ids[j:j + PAGE])
+            counts[name] += len(ids)
+    return counts
+
+
+def settle_other_rows(chunks_file: Path, appended: Path, chunks, client, active: str,
+                      replaced=frozenset()) -> None:
+    """`index --append` calls this once `chunks` (read from `appended`) are in the dense index,
+    never earlier: it makes the other stores agree with them.
+
+    The sparse rebuild reads every chunk file and keeps the first row of an id, so another file
+    that holds one of these ids with an older text or label would put that back: its row gets the
+    new text and metadata, in place. No row leaves a file here, so overwriting either file later
+    loses nothing; and only a file that really holds such a row is written (rewrite_jsonl, .bak).
+
+    `replaced` (source_keys) are documents whose old rows go: all of them from the other
+    collections, the chunk files and the HyPE sidecar, and from the active collection those that
+    are not in `chunks`. Every step reads what is there, so running the append again after a
+    crash or a cancel finishes it. The parents sidecar is left alone: ingest-md has already
+    written the new sections of a note into it."""
+    # ponytail: a replaced path is matched in any letter case, as the console's _indexed_as does,
+    # so on a case-sensitive disk A.pdf and a.pdf count as one document
+    from src.embeddings.embedder import Chunk
+    from src.retrieval.graph_expand import _forms
+    by_id = {c.id: c for c in chunks}
+    spellings: set[str] = set()
+
+    def settle():
+        seen: set[str] = set()                        # the union reads only an id's first row
+
+        def fix(rec):
+            old = Chunk.from_jsonl_record(rec, -1)    # a row with no id of its own matches none
+            sf = str(old.metadata.get("source_file", ""))
+            if replaced and source_key(sf) in replaced:
+                spellings.add(sf)
+                return DROP
+            new = by_id.get(old.id)
+            if new is None or old.id in seen:
+                return None
+            seen.add(old.id)
+            if (old.text, old.metadata) == (new.text, new.metadata):
+                return None
+            return dict(rec, text=new.text, metadata=new.metadata)
+        return fix
+
+    def question(rec):
+        return DROP if source_key(rec.get("source_file", "")) in replaced else None
+
+    here = appended.resolve()
+    # A dry run first: rewrite_jsonl copies a file as it reads it, and most files hold no such row.
+    todo = [(f, settle) for f in chunk_union_files(chunks_file)
+            if f.resolve() != here and rewrite_jsonl(f, settle(), dry_run=True)]
+    if replaced:
+        sources = spellings | {form for sf in {str(c.metadata.get("source_file", "")) for c in chunks}
+                               if source_key(sf) in replaced for form in _forms(sf)}
+        log.info("replaced, rows deleted per collection: %s",
+                 delete_sources(client, active, sources, keep_ids=by_id.keys()))
+        hype = Path(chunks_file).parent / HYPE_SIDECAR
+        if hype.exists() and rewrite_jsonl(hype, question, dry_run=True):
+            todo.append((hype, lambda: question))
+    for f, fix in todo:
+        log.info("%s: %d row(s) %s", f.name, rewrite_jsonl(f, fix(), tag="append"),
+                 "removed or brought up to date" if replaced else "brought up to date")
 
 
 # ---- relocate: the path metadata of indexed files, and nothing else ------------------------

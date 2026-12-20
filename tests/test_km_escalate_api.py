@@ -236,3 +236,16 @@ def test_km_routes_are_tiered(management_module):
     assert eps["POST /api/km/escalate"]["permission"] == "mutating"
     assert eps["POST /api/km/maps/delete"]["permission"] == "destructive"
     assert eps["GET /api/km/maps"]["permission"] == "read"
+
+
+def test_one_unreadable_map_is_named_beside_the_others(km):
+    """The map list and the versioning scan read every staged map."""
+    from src.versioning.scan import maps_outdated
+    _staged_map(km, "ab" * 32)
+    torn = km.staging / "torn" / "pages-1-2"
+    torn.mkdir(parents=True)
+    (torn / "map.json").write_text('{"sou', encoding="utf-8")
+    r = km.m.km_maps()
+    assert [x["path"] for x in r["maps"]] == ["cba-law-on-custom/pages-1-2"]
+    assert [x["map"] for x in r["maps_skipped"]] == ["torn/pages-1-2"]
+    assert [x["path"] for x in maps_outdated(km.m.CFG, km.vault)] == ["cba-law-on-custom/pages-1-2"]

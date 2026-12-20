@@ -180,3 +180,76 @@ def test_an_upload_never_overwrites_and_runs_off_the_event_loop(inbox, monkeypat
     assert (inbox.folder / "x.md").read_bytes() == b"original"
     assert (inbox.folder / "x (3).md").read_bytes() == b"newer"
     assert not inspect.iscoroutinefunction(m.upload)
+
+
+def _built(w, monkeypatch):
+    """Queue for real as far as the command: a bad parameter raises here, as it does in the console."""
+    queue = w.m.enqueue
+    monkeypatch.setattr(w.m, "enqueue", lambda kind, prm, after="": w.m._build_argv(kind, prm)
+                        and queue(kind, prm, after))
+
+
+@pytest.mark.parametrize("pages", ["10-", "0", "9-3", "x"])
+def test_a_bad_page_range_is_refused_before_any_file_moves(inbox, monkeypatch, pages):
+    """`pages` was read only as its own job was queued: group 0 was already queued, and the bad
+    group's file had left the inbox for a folder where nothing indexed it."""
+    m = inbox.m
+    _built(inbox, monkeypatch)
+    groups = [m.CustomGroupIn(kind="pdf", files=["A.pdf"], dest_dir="Moved"),
+              m.CustomGroupIn(kind="pdf", files=["B.pdf"], dest_dir="Moved", pages=pages)]
+
+    r = m.ingest_custom(m.CustomIngestIn(groups=groups, force=True))
+
+    assert getattr(r, "status_code", 200) == 400
+    left = sorted(p.name for p in inbox.folder.iterdir())
+    assert (left, inbox.queued) == (["A.pdf", "B.pdf"], []), "refused, after files moved and jobs were queued"
+    assert any("group 1" in p and "page" in p for p in json.loads(r.body)["problems"])
+
+
+@pytest.mark.parametrize("kind, name", [("pdf", "Ng, notes.pdf"), ("code", "a,b.sql"), ("nb", "a,b.ipynb")])
+def test_a_comma_in_a_group_files_name_is_refused_before_any_file_moves(inbox, monkeypatch, kind, name):
+    m = inbox.m
+    _built(inbox, monkeypatch)
+    (inbox.folder / name).write_bytes(b"x")
+    groups = [m.CustomGroupIn(kind="pdf", files=["A.pdf"], dest_dir="Moved"),
+              m.CustomGroupIn(kind=kind, files=[name], dest_dir="Moved")]
+
+    r = m.ingest_custom(m.CustomIngestIn(groups=groups, force=True))
+
+    assert getattr(r, "status_code", 200) == 400
+    assert (inbox.folder / "A.pdf").exists() and (inbox.folder / name).exists() and inbox.queued == []
+    assert any("group 1" in p and name in p for p in json.loads(r.body)["problems"])
+
+
+def test_a_note_with_a_comma_in_its_name_is_still_queued(inbox, monkeypatch):
+    """A note is scoped by its path, not by a comma-separated list of names."""
+    m = inbox.m
+    _built(inbox, monkeypatch)
+    (inbox.folder / "Ng, notes.md").write_text("x", encoding="utf-8")
+
+    r = m.ingest_custom(m.CustomIngestIn(groups=[m.CustomGroupIn(kind="md", files=["Ng, notes.md"])]))
+
+    assert r["ok"] is True and [k for k, _ in inbox.queued] == ["ingest_md", "index_append"]
+
+
+def test_the_inbox_lane_refuses_a_comma_in_a_name_before_the_file_moves(inbox, monkeypatch):
+    """An upload loses its commas; a PDF copied into the inbox folder by hand keeps them."""
+    m = inbox.m
+    _built(inbox, monkeypatch)
+    (inbox.folder / "Ng, notes.pdf").write_bytes(b"%PDF-1.4")
+
+    r = m.ingest_inbox(m.InboxIngestIn(dest_dir="Moved"))
+
+    assert r.status_code == 400 and "Ng, notes.pdf" in json.loads(r.body)["error"]
+    assert inbox.queued == []
+    assert sorted(p.name for p in inbox.folder.iterdir()) == ["A.pdf", "B.pdf", "Ng, notes.pdf"]
+
+
+def test_an_empty_destination_archives_like_none_and_a_missing_file_is_named(inbox):
+    """dest_dir "" moved nothing and archived nothing, so the next inbox ingest stopped on the
+    same files; a requested name that is not in the inbox was dropped without a word."""
+    r = inbox.m.ingest_inbox(inbox.m.InboxIngestIn(dest_dir="", files=["A.pdf", "gone.pdf"]))
+
+    assert r["ok"] is True and r["moved_to"] is None and r["files"] == ["A.pdf"]
+    assert inbox.queued[0][1]["archive_processed"] is True
+    assert r["missing"] == ["gone.pdf"]

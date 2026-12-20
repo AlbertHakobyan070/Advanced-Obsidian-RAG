@@ -354,7 +354,8 @@ def _key(relation: str) -> str:
 
 def parse_reply(text: str, vocabulary: list[str], max_items: int) -> dict:
     """The model's suggestion: the LAST JSON object in the reply with a
-    non-empty string "label", after <think> blocks are dropped.
+    non-empty string "label", after <think> blocks are dropped. An object inside
+    that one (an alternative written as an object) is part of it, not a later answer.
 
     Raises ValueError when there is none. A relation outside the vocabulary
     becomes None with a warning: the label is the product, the relation only a
@@ -362,14 +363,16 @@ def parse_reply(text: str, vocabulary: list[str], max_items: int) -> dict:
     back spelled as the vocabulary spells them."""
     from src.generation.generator import _strip_reasoning
     body = _strip_reasoning(text or "")
-    decoder, got = json.JSONDecoder(), None
+    decoder, got, end = json.JSONDecoder(), None, 0
     for m in re.finditer(r"\{", body):
+        if m.start() < end:
+            continue
         try:
-            obj, _ = decoder.raw_decode(body, m.start())
+            obj, stop = decoder.raw_decode(body, m.start())
         except ValueError:
             continue
         if isinstance(obj, dict) and isinstance(obj.get("label"), str) and obj["label"].strip():
-            got = obj
+            got, end = obj, stop
     if got is None:
         raise ValueError('the model\'s reply has no JSON object with a non-empty "label"')
     warnings: list[str] = []

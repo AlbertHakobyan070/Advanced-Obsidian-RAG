@@ -844,7 +844,7 @@ pdf:
     preset: null                            # a name above, or null for the keys here
     base_url: "http://127.0.0.1:8100/v1"
     model: "Unlimited-OCR"                  # match what the server reports
-    api_key_env: "OPENAI_API_KEY"           # sent if set; local servers ignore it
+    api_key_env: ""                          # empty = no key sent (local server); name a variable for a hosted endpoint
     prompt: "<image>document parsing."      # Unlimited-OCR's parsing prompt
     dpi: 200                                # 300 for dense math scans (slower)
     max_edge_px: 1200                       # hard cap on rendered longest edge — large-format

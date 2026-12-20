@@ -42,8 +42,9 @@ from typing import Any, Iterator
 
 from src.embeddings.registry import EmbeddingSpec, resolve_embedding_spec
 from src.embeddings.sidecar import (
-    check_collection, delete_sidecar, ids_digest, iter_ids, make_sidecar, sidecar_path,
+    check_collection, ids_digest, iter_ids, make_sidecar, sidecar_path,
     stored_dimension, unstamped_warning, write_sidecar)
+from src import index_ops
 from src.index_ops import ReplaceRequired, append_conflicts
 from src.utils.atomic_io import atomic_open, atomic_write_text
 from src.utils.chroma_client import persistent_client
@@ -197,6 +198,10 @@ def iter_jsonl_records(path: Path, *, strict: bool = False) -> Iterator[dict]:
                     "re-ingested.", Path(path).name, skipped)
 
 
+class OutsideSparseUnion(ValueError):
+    """`index --append` of a file build_sparse_union does not read."""
+
+
 def build_sparse_union(chunks_file: Path, bm25_index: Path,
                        extra: Path | None = None, tantivy: bool = False) -> int:
     """
@@ -210,6 +215,11 @@ def build_sparse_union(chunks_file: Path, bm25_index: Path,
     Memory: streams each file record-by-record and keeps only the payload
     lists (ids/texts/metas) — no whole-file strings, no Chunk objects. The
     token corpus + bm25s matrices are the irreducible footprint.
+
+    Raises FileNotFoundError, before anything is written, when not one of those
+    files exists: the data folder is gone, and the old index must outlive it.
+    Files that exist but hold no rows still build an empty index (the last
+    document was deleted, and its text has to leave BM25).
     """
     chunks_file = Path(chunks_file)
     data_dir = chunks_file.parent
@@ -238,6 +248,10 @@ def build_sparse_union(chunks_file: Path, bm25_index: Path,
             metas.append(c.metadata)
         log.info("  %s: +%d chunks (total %d)", src.name, len(ids) - n_before, len(ids))
     del seen_ids
+    if not seen_paths:
+        raise FileNotFoundError(
+            f"no chunk file in {data_dir}: neither {chunks_file.name} nor any *_chunks.jsonl. The "
+            f"sparse index was left as it is. Is the folder of paths.chunks_file reachable?")
 
     log.info("Tokenizing and building the bm25s index over %d documents...", len(ids))
     bm25 = BM25Index.from_texts(texts)
@@ -456,19 +470,62 @@ class Embedder:
         rebuild_bm25.py to re-sync BM25 over everything without touching the
         dense side.
 
-        The collection's embedding fingerprint goes with its vectors: the old
-        sidecar is deleted before they are, and a fresh one is written for the
-        ones just built."""
-        chunks = self.load_chunks()
+        The collection's embedding fingerprint goes with its vectors: it says
+        "building" before they are deleted, so a build that dies half way is
+        refused instead of served as the whole corpus, and "complete" only once
+        the new ones are in. Running the build again is the way out."""
+        # A parse can write one id twice (append_indexes says why) and Chroma refuses that
+        # within a batch: keep the first, as the append and the sparse union do.
+        first: dict[str, Chunk] = {}
+        loaded = self.load_chunks()
+        for c in loaded:
+            first.setdefault(c.id, c)
+        chunks = list(first.values())
         if not chunks:
             raise ValueError("No chunks to index.")
-        delete_sidecar(self.chroma_dir, self.collection_name)
+        if len(chunks) < len(loaded):
+            log.info("index: %d duplicate-id row(s) in %s skipped (kept first)",
+                     len(loaded) - len(chunks), self.chunks_file.name)
+        self._start_build(len(chunks))
         self._build_dense(chunks)
         self._record_built_collection("index", ids=[c.id for c in chunks])
         self._build_sparse(chunks)
         return {"chunks": len(chunks)}
 
-    def append_indexes(self, extra_file: Path) -> dict[str, int]:
+    def _start_build(self, expected: int) -> None:
+        """Mark the collection "building", then delete it. When the delete is refused (a
+        locked database) the old index is still whole, so its record is put back as it was."""
+        if self.spec is None:
+            raise ValueError("this embedder carries no spec, so it cannot record which "
+                             "embedder builds the collection; build it with Embedder.from_config")
+        path = sidecar_path(self.chroma_dir, self.collection_name)
+        old = path.read_bytes() if path.exists() else None
+        dimension = self.dimension() or len(self.embed_documents(["dimension probe"])[0])
+        self.chroma_dir.mkdir(parents=True, exist_ok=True)
+        client = persistent_client(self.chroma_dir)
+        write_sidecar(self.chroma_dir, self.collection_name, make_sidecar(
+            self.spec, collection=self.collection_name, role="chunks", status="building",
+            dimension=dimension, count=0, written_by="index", expected=expected,
+            hype_collection=self.hype_collection_name))
+        try:
+            self._drop_collection(client)
+        except Exception:
+            if self.collection_name in {c.name for c in client.list_collections()}:
+                if old is None:
+                    path.unlink()
+                else:
+                    with atomic_open(path, "wb") as f:
+                        f.write(old)
+            raise
+
+    def _drop_collection(self, client) -> None:
+        from chromadb.errors import NotFoundError
+        try:
+            client.delete_collection(self.collection_name)
+        except NotFoundError:
+            pass                                     # the first build: nothing to delete
+
+    def append_indexes(self, extra_file: Path, replace: bool = False) -> dict[str, int]:
         """
         Add chunks from `extra_file` (e.g. data/pdf_chunks.jsonl) to the EXISTING
         indexes without wiping them.
@@ -478,15 +535,31 @@ class Embedder:
                 the original chunks_file + extra_file.
 
         A collection fingerprinted by another embedder (or left unfinished by
-        a re-embed) refuses the append: its vectors and these would be mixed.
+        a re-embed or a full build) refuses the append: its vectors and these would be mixed.
         So does a file whose source already has indexed rows that this file
         lacks (an edited or relabelled file mints new doc_ids): index_ops
         .ReplaceRequired, raised before anything is embedded or written. A file
         renamed or moved in the vault is a different source and passes: relocate it.
+        And a file the sparse rebuild does not read is refused: OutsideSparseUnion.
+
+        `replace` makes this file the whole of every document it holds: their other rows go
+        from every collection, the other chunk files and the HyPE sidecar, but only after the new
+        rows are in the dense index, so a document is never in neither. A document the file has
+        no row of, or only rows kept from an earlier run (its file failed this time), is not
+        replaced. Refused (StoreBusy) while any collection is being built.
         """
         extra_file = Path(extra_file)
         if not extra_file.exists():
             raise FileNotFoundError(f"Append source not found: {extra_file}")
+        # Compared resolve()d, as build_sparse_union does: the data folder can be a junction, and
+        # the console hands over the path behind it.
+        data_dir = self.chunks_file.parent
+        if extra_file.resolve() not in {p.resolve() for p in (self.chunks_file, *data_dir.glob("*_chunks.jsonl"))}:
+            raise OutsideSparseUnion(
+                f"index --append refused: {extra_file} is not a file the sparse rebuild reads, so its "
+                f"rows would drop out of keyword search at the next one and stay in the dense index. "
+                f"Name it *_chunks.jsonl and put it directly in {data_dir}, then append it again. "
+                f"Nothing was embedded or indexed.")
 
         # Stream, and dedupe in the SAME pass.
         #
@@ -508,6 +581,7 @@ class Embedder:
         # occurrence, matching what the sparse union rebuild does.
         seen_ids: set[str] = set()
         new_chunks: list[Chunk] = []
+        kept: set[str] = set()                 # ids of rows an earlier run wrote (keep_failed_rows)
         duplicates = 0
         for i, rec in enumerate(iter_jsonl_records(extra_file, strict=True)):
             c = Chunk.from_jsonl_record(rec, i)
@@ -516,6 +590,8 @@ class Embedder:
                 continue
             seen_ids.add(c.id)
             new_chunks.append(c)
+            if rec.get("kept"):
+                kept.add(c.id)
         del seen_ids
 
         if not new_chunks:
@@ -525,10 +601,18 @@ class Embedder:
             log.info("append: %d duplicate-id row(s) in %s skipped (kept first)",
                      duplicates, extra_file.name)
 
+        replaced: set[str] = set()
+        if replace:
+            def keys(chunks):
+                return {index_ops.source_key(c.metadata.get("source_file", "")) for c in chunks}
+            replaced = keys(new_chunks) - keys(c for c in new_chunks if c.id in kept) - {""}
+
         state = self._prepare_dense_write()
+        if replaced and self.chroma_dir.is_dir():
+            index_ops.refuse_if_building(self.chroma_dir, persistent_client(self.chroma_dir))
         if state != "new":                      # "new" means nothing is stored, so nothing can conflict
-            conflicts = append_conflicts(
-                persistent_client(self.chroma_dir).get_collection(self.collection_name), new_chunks)
+            conflicts = append_conflicts(persistent_client(self.chroma_dir).get_collection(
+                self.collection_name), new_chunks, replaced)
             if conflicts:
                 shown = conflicts[:10] + ([f"... and {len(conflicts) - 10} more"] if len(conflicts) > 10 else [])
                 raise ReplaceRequired(
@@ -549,6 +633,10 @@ class Embedder:
         self._append_dense(new_chunks)
         if state == "new":
             self._record_built_collection("append")
+        # A kept row's text is an earlier run's: it may not overwrite a newer one elsewhere.
+        index_ops.settle_other_rows(
+            self.chunks_file, extra_file, [c for c in new_chunks if c.id not in kept],
+            persistent_client(self.chroma_dir), self.collection_name, replaced)
         # Rebuild sparse from union (original vault chunks + everything appended)
         try:
             self._rebuild_sparse_from_union(extra_file)
@@ -567,8 +655,8 @@ class Embedder:
     def _prepare_dense_write(self) -> str:
         """Decide, before any vector is written, whether this embedder may add
         to the collection. "stamped": it carries a fingerprint and ours matches
-        (a mismatch or an unfinished re-embed raises: two embedders' vectors
-        in one collection is the state the fingerprint exists to forbid).
+        (a mismatch, an unfinished re-embed or an unfinished full build raises: two
+        embedders' vectors in one collection is the state the fingerprint exists to forbid).
         "new": no fingerprint and nothing stored, so this write creates the
         collection and the caller records who built it. "unstamped": a legacy
         collection that already holds vectors, appended to as it always was,
@@ -628,12 +716,15 @@ class Embedder:
         for start in range(0, total, self.batch_size):
             batch = chunks[start : start + self.batch_size]
             embeddings = self.embed_documents([c.text for c in batch])
+            got = collection.get(ids=[c.id for c in batch], include=["metadatas"])
+            stored = dict(zip(got["ids"], got["metadatas"]))
             # upsert => safe to re-run; deterministic ids overwrite, not duplicate
             collection.upsert(
                 ids=[c.id for c in batch],
                 embeddings=embeddings,
                 documents=[c.text for c in batch],
-                metadatas=[self._clean_meta(c.metadata) for c in batch],
+                metadatas=[index_ops.replacing_meta(self._clean_meta(c.metadata), stored.get(c.id))
+                           for c in batch],
             )
             log.info("  dense append: %d/%d", min(start + self.batch_size, total), total)
 
@@ -648,10 +739,7 @@ class Embedder:
         client = persistent_client(self.chroma_dir)
 
         # Fresh collection each build (idempotent re-index)
-        try:
-            client.delete_collection(self.collection_name)
-        except Exception:
-            pass
+        self._drop_collection(client)
         collection = client.create_collection(
             name=self.collection_name,
             metadata={"hnsw:space": "cosine"},

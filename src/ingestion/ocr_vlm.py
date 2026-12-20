@@ -49,6 +49,9 @@ _IMG_TOKEN_RE = re.compile(r"<image>\s*", re.IGNORECASE)
 
 
 class VLMOCR:
+    # One slow page is normal on a CPU server; this many unanswered in a row is a stuck one.
+    MAX_TIMEOUTS = 3
+
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:8100/v1",
@@ -79,6 +82,8 @@ class VLMOCR:
         self.max_edge_px = max_edge_px
         self._down = False   # endpoint declared dead for this run after a
                              # connection-level failure — skip remaining pages fast
+        self._timeouts = 0   # in a row, across PDFs: MAX_TIMEOUTS of them = down too
+        self.truncated = False   # the last ocr_image reply was cut off at max_tokens
 
     @classmethod
     def from_config(cls, cfg: Config) -> "VLMOCR":
@@ -147,6 +152,9 @@ class VLMOCR:
         """
         One page image -> parsed markdown. Raises on transport/HTTP errors so
         the caller can count the page as failed; returns "" on an empty parse.
+        A reply cut off at max_tokens is returned as far as it got, with
+        self.truncated set: a book ingest keeps it, the OCR tab refuses it, and
+        the console's warm-up (a blank page) does not care.
         """
         import requests
 
@@ -169,8 +177,9 @@ class VLMOCR:
                           timeout=self.timeout)
         r.raise_for_status()
         data = r.json()
-        text = (((data.get("choices") or [{}])[0].get("message") or {})
-                .get("content") or "")
+        choice = (data.get("choices") or [{}])[0]
+        self.truncated = choice.get("finish_reason") == "length"
+        text = (choice.get("message") or {}).get("content") or ""
         text = _IMG_TOKEN_RE.sub("", text)
         text = _FENCE_RE.sub("", text.strip()).strip()
         return text
@@ -182,8 +191,9 @@ class VLMOCR:
         Render each 0-based page in `scanned_pages` at self.dpi and OCR it.
         Returns {page_index: markdown} for the pages that succeeded; a missing
         key means that page failed (it stays sparse, exactly like the no-OCR
-        path). A connection-level failure marks the endpoint down for the rest
-        of this run so a 400-page book doesn't wait out 400 timeouts.
+        path). A connection-level failure, or MAX_TIMEOUTS pages in a row that
+        got no answer, marks the endpoint down for the rest of this run so a
+        400-page book doesn't wait out 400 timeouts.
         """
         import pymupdf
         import requests
@@ -224,6 +234,12 @@ class VLMOCR:
                     continue
                 try:
                     text = self.ocr_image(png)
+                    self._timeouts = 0
+                    if self.truncated:
+                        log.warning("VLM OCR: %s p.%d was cut off at max_tokens=%d: the part "
+                                    "read is kept, the rest of the page is missing "
+                                    "(pdf.vlm_ocr.max_tokens raises the limit).",
+                                    filepath.name, pno + 1, self.max_tokens)
                     if text:
                         out[pno] = text
                 except requests.exceptions.ConnectionError as e:
@@ -234,7 +250,20 @@ class VLMOCR:
                     )
                     self._down = True
                     break
+                except requests.exceptions.Timeout:
+                    self._timeouts += 1
+                    log.warning("VLM OCR: no answer for %s p.%d within %gs.",
+                                filepath.name, pno + 1, self.timeout)
+                    if self._timeouts >= self.MAX_TIMEOUTS:
+                        log.warning(
+                            "VLM OCR endpoint at %s accepts pages but answered none of "
+                            "the last %d — skipping the remaining scanned pages this run.",
+                            self.base_url, self._timeouts,
+                        )
+                        self._down = True
+                        break
                 except Exception as e:
+                    self._timeouts = 0           # an error is an answer
                     log.warning("VLM OCR failed on %s p.%d (%s: %s)",
                                 filepath.name, pno + 1, type(e).__name__, e)
         finally:

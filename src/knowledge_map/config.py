@@ -89,12 +89,18 @@ def _role(cfg, role: str) -> RoleSpec:
     return spec
 
 
+def _same_model(name: str) -> str:
+    """openai/gpt-oss-120b:free and gpt-oss-120b are one model. Any other ':' part stays: it can name
+    a size (qwen3:8b, qwen3:32b)."""
+    return name.rsplit("/", 1)[-1].removesuffix(":free")
+
+
 def _check_reverify(roles: dict[str, RoleSpec]) -> None:
     """A trimmed summary is written by a verify model, so it is re-checked by another one."""
-    writers = {roles["verify"].model, *(m for _, m in roles["verify"].fallbacks)}
+    writers = {_same_model(m) for m in (roles["verify"].model, *(m for _, m in roles["verify"].fallbacks))}
     re_ = roles["reverify"]
     for key, m in [("model", re_.model), *((f"fallbacks[{i}].model", m) for i, (_, m) in enumerate(re_.fallbacks))]:
-        if m in writers:
+        if _same_model(m) in writers:
             raise ValueError(f"config key 'knowledge_map.reverify.{key}' is {m!r}, which is also a "
                              f"knowledge_map.verify model: re-verification must use a different model")
 
@@ -102,7 +108,8 @@ def _check_reverify(roles: dict[str, RoleSpec]) -> None:
 def load_km_config(cfg) -> KMConfig:
     k = "knowledge_map"
     vault_root = Path(_req(cfg, "parser.vault_path"))
-    staging = Path(_req(cfg, f"{k}.staging_dir"))
+    _req(cfg, f"{k}.staging_dir")
+    staging = cfg.path(f"{k}.staging_dir")       # a relative one is under the project, as the console reads it
     if staging.resolve().is_relative_to(vault_root.resolve()):
         raise ValueError(f"config key 'knowledge_map.staging_dir' ({staging}) must be outside parser.vault_path ({vault_root})")
     roles = {r: _role(cfg, r) for r in ROLES}

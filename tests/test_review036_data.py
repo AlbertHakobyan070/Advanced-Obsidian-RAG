@@ -11,13 +11,11 @@ JSONL. dedup_jsonl.py wrote a chunk JSONL through atomic_write_text, whose fallb
 rewrites the target in place when the replace is refused. Everything runs on tmp_path.
 """
 import errno
-import itertools
 import json
 import os
 import sys
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -60,8 +58,6 @@ def test_a_second_writer_cannot_truncate_the_first_ones_temp(tmp_path, monkeypat
     swapped in held B's row, NUL bytes and A's tail. With a temp each: on Windows B's replace
     is refused while A reads the JSONL, elsewhere B's lands and A's replaces it. Either way the
     JSONL ends as one writer's whole output, never a mix."""
-    stamps = itertools.count()          # _swap_jsonl's .bak name has one-second resolution
-    monkeypatch.setattr(vup, "time", SimpleNamespace(strftime=lambda fmt: f"20261216-{next(stamps):06d}"))
     monkeypatch.setattr(atomic_io.time, "sleep", lambda s: None)    # B's refused swap retries: no waits
     path = tmp_path / "a_chunks.jsonl"
     path.write_bytes(ORIGINAL)

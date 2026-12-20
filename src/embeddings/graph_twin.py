@@ -11,9 +11,7 @@ chunks: ids and metadata from the main collection, text from the chunk JSONLs
 writes the main collection or a chunk file.
 
 The twin is derived data, rebuilt FROM SCRATCH by every graph_embed (main.py
-graph-embed): drop it, then rebuild_into(role="graph"). A top-up never re-embeds
-an id it already holds, and a canvas chunk keeps its id when its text is edited,
-so a top-up after a Graph-tab re-index would keep the old vectors.
+graph-embed): drop it, then rebuild_into(role="graph").
 
   graph_spec      the configured graph embedder, or None (null = seed from main)
   build_twin      drop + rebuild: the whole graph_embed job
@@ -27,7 +25,7 @@ from __future__ import annotations
 import os
 from typing import Callable
 
-from src.embeddings.reembed import ReembedError, rebuild_into
+from src.embeddings.reembed import ReembedError, rebuild_into, refuse_unfinished_source
 from src.embeddings.registry import (
     KNOWN_EMBEDDERS, RESERVED_EMBEDDING_PROVIDERS, EmbeddingSpec, resolve_embedding_spec)
 from src.embeddings.sidecar import (
@@ -140,6 +138,7 @@ def build_twin(cfg, embedder, *, limit: int | None = None, client=None,
         if not chroma_dir.is_dir():
             raise ReembedError(f"no Chroma store at {chroma_dir} (paths.chroma_dir)")
         client = persistent_client(chroma_dir)
+    refuse_unfinished_source(chroma_dir, cfg.get("paths.collection_name", "obsidian_vault"))  # before the drop
     if drop_twin(chroma_dir, name, client):
         progress(f"{name}: dropped the previous build (every graph_embed starts from scratch)")
     return rebuild_into(cfg, name, embedder, limit=limit, client=client, progress=progress,

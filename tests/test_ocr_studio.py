@@ -8,6 +8,7 @@ region, never a quiet switch to another engine.
 """
 import io
 import json
+import threading
 import zipfile
 from pathlib import Path
 
@@ -443,6 +444,110 @@ def test_saving_a_page_resolves_auto_deskew(studio):
     assert isinstance(r["page"]["ops"][0]["angle"], float)
 
 
+PAGE = {"path": "Books/doc.pdf", "page": 1}
+READ = {"text": "Some words", "format": "plain", "confidence": 0.9, "ms": 3, "lines": []}
+
+
+def _while_it_reads(m, monkeypatch, data):
+    """The engine, during whose run the page is saved as `data`."""
+    def slow(cfg, engine, png, lang):
+        assert m.ocrstudio_page_save(m.StudioPageIn(**PAGE, data=data))["ok"] is True
+        return dict(READ)
+    monkeypatch.setattr(engines, "run", slow)
+
+
+def test_an_edit_saved_while_a_region_is_read_is_kept(studio, monkeypatch):
+    """The run saved the copy of the page it had loaded before it started, so a correction saved
+    meanwhile went back to the old text although the save had answered ok."""
+    m, _, store = studio
+    typo = _region(id="r2", bbox=[10, 100, 200, 160], order=2, text="teh typed text")
+    m.ocrstudio_page_save(m.StudioPageIn(**PAGE, data={"regions": [_region(), typo]}))
+    _while_it_reads(m, monkeypatch, {"status": "done", "regions": [
+        _region(order=2), {**typo, "text": "the corrected text", "order": 1}]})
+
+    assert m.ocrstudio_ocr(m.StudioOcrIn(**PAGE, region=_region()))["ok"] is True
+
+    saved = store.load("Books/doc.pdf", 1)
+    assert {r["id"]: (r["text"], r["order"]) for r in saved["regions"]} == {
+        "r1": ("Some words", 2), "r2": ("the corrected text", 1)}
+    assert saved["status"] == "done"
+
+
+def test_a_region_deleted_while_it_is_read_stays_deleted(studio, monkeypatch):
+    m, _, store = studio
+    other = _region(id="r2", bbox=[10, 100, 200, 160], order=2, text="kept")
+    m.ocrstudio_page_save(m.StudioPageIn(**PAGE, data={"regions": [_region(), other]}))
+    _while_it_reads(m, monkeypatch, {"regions": [other]})
+
+    r = m.ocrstudio_ocr(m.StudioOcrIn(**PAGE, region=_region()))
+
+    assert [x["id"] for x in store.load("Books/doc.pdf", 1)["regions"]] == ["r2"]
+    assert r["ok"] is True and r["dropped"] is True and r["markdown"] == "kept"
+
+
+def test_a_region_never_saved_is_added_to_what_was_saved_meanwhile(studio, monkeypatch):
+    """Sent straight to the route: it is not on the page when the run ends, and was not deleted."""
+    m, _, store = studio
+    _while_it_reads(m, monkeypatch, {"regions": [_region(id="r2", bbox=[10, 100, 200, 160], text="kept")]})
+
+    r = m.ocrstudio_ocr(m.StudioOcrIn(**PAGE, region=_region()))
+
+    assert {x["id"]: x["text"] for x in store.load("Books/doc.pdf", 1)["regions"]} == {
+        "r1": "Some words", "r2": "kept"}
+    assert r["dropped"] is False
+
+
+def test_a_save_cannot_land_between_the_runs_load_and_its_save(studio, monkeypatch):
+    m, _, store = studio
+    m.ocrstudio_page_save(m.StudioPageIn(**PAGE, data={"regions": [_region()]}))
+    monkeypatch.setattr(engines, "run", lambda *a: dict(READ))
+    load, loads, saves = store.load, [], []
+
+    def load_then_save(rel, page):
+        data = load(rel, page)
+        loads.append(page)
+        if len(loads) == 2:                      # the run's second look at the page, before it saves
+            t = threading.Thread(target=m.ocrstudio_page_save, args=(m.StudioPageIn(**PAGE, data={
+                "regions": [_region(text="typed by hand")], "status": "done"}),))
+            t.start()
+            t.join(0.5)                          # lands now unless the run holds the page
+            saves.append(t)
+        return data
+    monkeypatch.setattr(store, "load", load_then_save)
+
+    m.ocrstudio_ocr(m.StudioOcrIn(**PAGE, region=_region()))
+    (t,) = saves
+    t.join(10)
+
+    saved = load("Books/doc.pdf", 1)
+    assert (saved["regions"][0]["text"], saved["status"]) == ("typed by hand", "done")
+
+
+@pytest.mark.parametrize("asked, sent_lang", [("", "en"), ("ru", "ru")])
+def test_paddle_proposals_ask_for_a_paddle_language(studio, monkeypatch, tmp_path, asked, sent_lang):
+    """pdf.ocr_language is a Tesseract code ("eng"); PaddleOCR has its own, pdf.paddle_ocr.lang."""
+    m, _, _ = studio
+    monkeypatch.setattr(m, "load_config", lambda *a, **k: Config(
+        {"pdf": {"paddle_ocr": {"base_url": "http://sidecar:8103", "lang": "en"}}}, tmp_path))
+    sent = []
+
+    def post(url, json=None, timeout=None):
+        sent.append(json["lang"])
+        return _Resp(200, {"text": "a", "boxes": [{"text": "a", "score": 0.9, "box": [0, 0, 50, 10]}]})
+    monkeypatch.setattr("requests.post", post)
+    out = m.ocrstudio_propose(m.StudioProposeIn(**PAGE, source="paddle", lang=asked))
+    assert out["ok"] and len(out["regions"]) == 1 and sent == [sent_lang]
+
+
+def test_layout_proposals_still_get_the_tesseract_language(studio, monkeypatch):
+    m, _, _ = studio
+    monkeypatch.setitem(m.CFG._data, "pdf", {**m.CFG._data["pdf"], "ocr_language": "hye"})
+    got = []
+    monkeypatch.setattr(engines, "propose", lambda cfg, p, page, source, scanned, lang: got.append(lang) or [])
+    assert m.ocrstudio_propose(m.StudioProposeIn(**PAGE))["ok"] is True
+    assert got == ["hye"]
+
+
 def test_append_over_an_indexed_document_is_refused(studio, monkeypatch):
     m, _, store = studio
     store.save("Books/doc.pdf", 1, {"status": "done", "regions": [
@@ -459,14 +564,15 @@ def test_append_over_an_indexed_document_is_refused(studio, monkeypatch):
     assert queued == []
 
 
-def test_replace_removes_the_old_chunks_from_both_indexes_first(studio, monkeypatch):
+def test_replace_queues_an_append_that_removes_the_old_chunks(studio, monkeypatch, tmp_path):
     m, _, store = studio
     store.save("Books/doc.pdf", 1, {"status": "done", "regions": [
         _region(text="Corrected text that is long enough to become a chunk here.")]})
     monkeypatch.setattr(m, "_indexed_as", lambda rel: {
         "Books\\doc.pdf": {"chunks": 4, "jsonls": ["pdf_chunks.jsonl"]}})
     monkeypatch.setattr(m, "CFG", Config({"pdf": {"min_chunk_size": 20},
-                                          "paths": {"chunks_file": "data/chunks.jsonl"}},
+                                          "paths": {"chunks_file": "data/chunks.jsonl",
+                                                    "chroma_dir": str(tmp_path / "chroma")}},
                                          Path(".")))
     calls = []
     monkeypatch.setattr(m, "_chroma_delete_by_source", lambda s: calls.append(("chroma", s)) or 4)
@@ -483,10 +589,10 @@ def test_replace_removes_the_old_chunks_from_both_indexes_first(studio, monkeypa
             return {"kind": self.kind}
     monkeypatch.setattr(m, "enqueue", J)
     r = m.ocrstudio_ingest(m.StudioIngestIn(path="Books/doc.pdf", mode="replace"))
-    assert r["ok"] and [c[0] for c in calls] == ["chroma", "jsonl", "job", "job"]
-    assert calls[1][2] == {"pdf_chunks.jsonl"}
-    assert calls[2][1] == "ocrstudio_ingest" and calls[3][1] == "index_append"
-    assert calls[2][2]["output"] == calls[3][2]["file"] == r["output"]
+    assert r["ok"] and [c[0] for c in calls] == ["job", "job"]         # the route itself removes nothing
+    assert r["will_replace"] == [{"source_file": "Books\\doc.pdf", "chunks": 4, "jsonls": ["pdf_chunks.jsonl"]}]
+    assert calls[0][1] == "ocrstudio_ingest" and calls[1][1] == "index_append"
+    assert calls[0][2]["output"] == calls[1][2]["file"] == r["output"] and calls[1][2]["replace"] is True
     assert Path(r["output"]).name.startswith("ocrstudio_")
 
 
@@ -540,42 +646,6 @@ def test_replace_refuses_while_a_collection_is_building(studio, monkeypatch, tmp
         for key in set(SharedSystemClient._identifier_to_system) - before:
             SharedSystemClient._identifier_to_refcount.pop(key, None)
             SharedSystemClient._identifier_to_system.pop(key).stop()
-
-
-def test_replace_says_so_when_a_chunk_file_cannot_be_rewritten(studio, monkeypatch):
-    """Chroma has already lost the rows by then: a 500 or a "nothing changed" would lie."""
-    m, _, store = studio
-    queued = _indexed_doc(m, store, monkeypatch)
-    monkeypatch.setattr(m, "_chroma_delete_by_source", lambda s: 4)
-
-    def locked(sources, names):
-        raise PermissionError(13, "Access is denied")
-    monkeypatch.setattr(m, "_jsonl_remove_sources", locked)
-
-    r = m.ocrstudio_ingest(m.StudioIngestIn(path="Books/doc.pdf", mode="replace"))
-
-    body = json.loads(r.body)
-    assert r.status_code == 409 and body["ok"] is False and body["chroma_deleted"] == 4
-    assert "ALREADY deleted" in body["error"] and "repeat" in body["error"]
-    assert queued == []
-
-
-def test_replace_says_a_failed_chroma_delete_may_have_reached_other_collections(studio, monkeypatch):
-    """REGRESSION (review T10): the delete takes the other collections before the active one,
-    so a failure there leaves rows already gone: "nothing changed" was false."""
-    m, _, store = studio
-    queued = _indexed_doc(m, store, monkeypatch)
-
-    def failed(sources):
-        raise RuntimeError("database is locked")
-    monkeypatch.setattr(m, "_chroma_delete_by_source", failed)
-
-    r = m.ocrstudio_ingest(m.StudioIngestIn(path="Books/doc.pdf", mode="replace"))
-
-    body = json.loads(r.body)
-    assert r.status_code == 500 and body["ok"] is False and "database is locked" in body["error"]
-    assert "nothing changed" not in body["error"] and "Repeat the same request" in body["error"]
-    assert queued == []
 
 
 def test_write_chunks_refuses_a_file_that_holds_another_documents_rows(tmp_path):
@@ -938,3 +1008,24 @@ def test_remove_refuses_an_indexed_import_and_leaves_it_in_place(client, tmp_pat
     assert j["error"] == (f"{path} is indexed; remove it from the index first "
                           f"(Documents tab, or POST /api/documents/delete)")
     assert (vault / path).is_file() and not (vault / ".trash").exists()
+
+
+def test_a_region_cut_off_by_the_token_limit_is_an_error_and_the_warm_up_is_not(studio, monkeypatch, tmp_path):
+    """The tab marked such a region done, with the rest of it missing. The warm-up sends a blank page,
+    on which a model may ramble: it only asks whether the model answers."""
+    from src.utils import config_loader
+    m, _, _ = studio
+    cfg = Config({"pdf": {"vlm_ocr": {"base_url": "http://vlm:8100/v1", "api_key_env": None, "max_tokens": 77}}},
+                 tmp_path)
+
+    def reply(finish):
+        monkeypatch.setattr("requests.post", lambda *a, **k: _Resp(200, {"choices": [
+            {"finish_reason": finish, "message": {"content": "| Table 4 | first half of the"}}]}))
+
+    reply("stop")
+    assert engines.run(cfg, "vlm", _png())["text"] == "| Table 4 | first half of the"
+    reply("length")
+    with pytest.raises(engines.EngineError, match="max_tokens.*77"):
+        engines.run(cfg, "vlm", _png())
+    monkeypatch.setattr(config_loader, "load_config", lambda *a, **k: cfg)
+    assert m.ocr_warm()["ok"] is True

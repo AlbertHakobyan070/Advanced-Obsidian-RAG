@@ -56,6 +56,25 @@ def chunk_files_digest(data_dir: Path) -> str:
     return hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest()[:16]
 
 
+def knowledge_maps_digest(rag) -> str | None:
+    """Short digest of the staged map.json files a walk can follow (None: none staged or
+    maps off), so two runs over different maps do not look comparable."""
+    graph = getattr(rag, "graph", None)
+    staging = getattr(graph, "km_staging", None)
+    if graph is None or not getattr(graph, "knowledge_maps", False) or staging is None:
+        return None
+    h, n = hashlib.sha256(), 0
+    for f in sorted(Path(staging).glob("*/*/map.json")):      # the files walk.load_maps reads
+        try:
+            body = f.read_bytes()
+        except OSError:
+            continue                                          # the walk goes on without it too
+        h.update(f.relative_to(staging).as_posix().encode("utf-8"))
+        h.update(hashlib.sha256(body).digest())
+        n += 1
+    return h.hexdigest()[:16] if n else None
+
+
 def index_fingerprint(cfg, rag) -> dict:
     """The index and models a run measured, from the live pipeline `rag`."""
     # The BM25 count and build time come from the sidecar written at build time,

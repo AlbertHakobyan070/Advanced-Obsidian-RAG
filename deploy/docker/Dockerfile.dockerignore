@@ -41,6 +41,7 @@
 eval/sets
 eval/graph_sets
 eval/route_sets
+eval/smoke
 eval/runs
 eval/seeds
 eval/*.json

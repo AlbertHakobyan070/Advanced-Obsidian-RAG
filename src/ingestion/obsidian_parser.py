@@ -303,6 +303,9 @@ COURSE_KEYWORDS = [
 # ─────────────────────────────────────────────────────────────────────
 
 _DETECT_FROM_PATH = True
+# The built-in course names and skip words in detect_course_from_heading belong to
+# the built-in taxonomy: off with detect_from_path:false or any supplied map.
+_BUILTIN_HEADINGS = True
 
 
 def configure_taxonomy(cfg) -> None:
@@ -328,10 +331,11 @@ def configure_taxonomy(cfg) -> None:
     in the PDF/notebook/code loaders. That is folder-name evidence, not this
     vault's data leaking into another one.
     """
-    global _DETECT_FROM_PATH
+    global _DETECT_FROM_PATH, _BUILTIN_HEADINGS
     if cfg is None:
         return
     _DETECT_FROM_PATH = bool(cfg.get("taxonomy.detect_from_path", True))
+    _BUILTIN_HEADINGS = _DETECT_FROM_PATH
     if not _DETECT_FROM_PATH:
         for m in (FOLDER_COURSE_MAP, DOMAIN_MAP, COURSE_MAP):
             m.clear()
@@ -345,6 +349,7 @@ def configure_taxonomy(cfg) -> None:
                              f"{type(supplied).__name__}")
     if all(v is None for v in maps.values()):
         return                                   # nothing supplied -> built-ins
+    _BUILTIN_HEADINGS = False
     for key, target in (("folder_map", FOLDER_COURSE_MAP),
                         ("domain_map", DOMAIN_MAP),
                         ("code_map", COURSE_MAP)):
@@ -492,7 +497,10 @@ def build_heading_tree(body: str) -> list[HeadingNode]:
 def detect_course_from_heading(heading: str) -> Optional[str]:
     """Try to extract a course code or name from a heading string.
     Returns course code/name, or '__SKIP__' for non-course headings,
-    or None if unrecognized."""
+    or None if unrecognized. Always None with detect_from_path off; with a taxonomy of the
+    user's own only a course code counts, not the built-in names and skip words."""
+    if not _DETECT_FROM_PATH:
+        return None
     h_stripped = heading.strip()
     h_lower = h_stripped.lower()
 
@@ -547,7 +555,7 @@ def detect_course_from_heading(heading: str) -> Optional[str]:
         r"^problem\s+\d+:\s+inclusionary", # One-off homework
         r"^licensing\s+&\s+legal",  # One-off business doc
     ]
-    for pat in skip_patterns:
+    for pat in skip_patterns if _BUILTIN_HEADINGS else ():
         if re.match(pat, h_lower):
             return "__SKIP__"
 
@@ -661,7 +669,7 @@ def detect_course_from_heading(heading: str) -> Optional[str]:
         (r"^fastapi\b", "Programming & Engineering"),
     ]
 
-    for pattern, course_name in abbreviations:
+    for pattern, course_name in abbreviations if _BUILTIN_HEADINGS else ():
         if re.match(pattern, h_lower):
             return course_name
 
@@ -796,7 +804,7 @@ def extract_tags(text: str) -> list[str]:
 # Vault walking (shared by every loader)
 # ─────────────────────────────────────────────────────────────────────
 
-def iter_vault_files(root: Path, suffixes, skip_dirs=None):
+def iter_vault_files(root: Path, suffixes, skip_dirs=None, onerror=None):
     """Every file under `root` whose suffix is in `suffixes`, pruning skipped
     directories as the walk goes. Yields absolute paths, unsorted.
 
@@ -822,10 +830,15 @@ def iter_vault_files(root: Path, suffixes, skip_dirs=None):
     `suffixes` is matched against `Path(name).suffix.lower()`, which is what
     the loaders' own filters use, so a caller can pass its configured
     extension set unchanged.
+
+    `onerror` is os.walk's: called with the OSError of each folder that cannot
+    be listed (no permission, a junction whose drive is gone). Without it such a
+    folder reads as empty, which a loader about to replace its chunk file must
+    not believe (lane_guard.refuse_unlisted).
     """
     skip = set(skip_dirs or ())
     wanted = {s.lower() for s in suffixes}
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = [d for d in dirnames if d not in skip]
         for name in filenames:
             if Path(name).suffix.lower() in wanted:
@@ -1217,6 +1230,8 @@ class ObsidianParser:
     E2 parent section when parent context is on.
     """
 
+    unlisted: list = []     # the OSErrors of the folders discover_files could not list
+
     def __init__(self, vault_path: str, config: Optional[dict] = None):
         self.vault_path = Path(vault_path)
         if not self.vault_path.exists():
@@ -1261,6 +1276,7 @@ class ObsidianParser:
         inc = self.config.get("include_path") or None
         self.include_path = str(inc).lower() if inc else None
 
+        self.failed: list[str] = []     # vault-relative paths parse_all could not parse
         # Stats
         self.stats = {
             "files_processed": 0,
@@ -1289,10 +1305,11 @@ class ObsidianParser:
     def discover_files(self) -> list[Path]:
         """Find all markdown files in the vault, respecting skip rules."""
         files = []
+        self.unlisted = []
         # iter_vault_files prunes self.skip_dirs as it walks, so the old
         # post-filter over path components is gone entirely — along with the
         # bug where it compared the directories ABOVE the vault root.
-        for f in iter_vault_files(self.vault_path, {".md"}, self.skip_dirs):
+        for f in iter_vault_files(self.vault_path, {".md"}, self.skip_dirs, self.unlisted.append):
             rel_parts = f.relative_to(self.vault_path).parts
             # Skip excluded top-level trees (agent projects etc.)
             if rel_parts and rel_parts[0].lower() in self.skip_roots:
@@ -1343,7 +1360,7 @@ class ObsidianParser:
         # Merge frontmatter (user's YAML takes priority)
         if "tags" in frontmatter:
             base_meta["tags"] = sorted(set(base_meta["tags"]) | set(_frontmatter_tags(frontmatter["tags"])))
-        if "course" in frontmatter:
+        if frontmatter.get("course"):             # `course:` with no value is None, not a course
             base_meta["frontmatter_course"] = frontmatter["course"]
         if "date" in frontmatter:
             base_meta["date"] = str(frontmatter["date"])
@@ -1381,7 +1398,7 @@ class ObsidianParser:
         Learning & AI".
         """
         # 1. Frontmatter wins
-        if "course" in frontmatter:
+        if frontmatter.get("course"):
             return str(frontmatter["course"])
 
         return detect_md_course_from_path(filepath.relative_to(self.vault_path).parts)
@@ -1624,6 +1641,7 @@ class ObsidianParser:
             except Exception as e:
                 print(f"[parser] ERROR processing {filepath}: {e}", file=sys.stderr)
                 self.stats["files_skipped"] += 1
+                self.failed.append(str(filepath.relative_to(self.vault_path)))
         if bad_provenance:
             raise ProvenanceError(
                 f"{len(bad_provenance)} note(s) have an invalid frontmatter provenance. Fix them "
@@ -1660,21 +1678,32 @@ class ObsidianParser:
 
     def export_jsonl(self, documents: list[Document], output_path: str):
         """Export documents as JSONL for downstream processing."""
+        from src.utils import lane_guard        # this module imports nothing from src/ at import time
         path = Path(output_path)
+        lane_guard.refuse_unlisted(path, self.vault_path, self.unlisted)
         path.parent.mkdir(parents=True, exist_ok=True)
         with atomic_open(path, "w", encoding="utf-8") as f:     # whole or not at all
             for doc in documents:
                 f.write(json.dumps(doc.to_dict(), ensure_ascii=False) + "\n")
+            # Last, while the old file is still whole (lane_guard).
+            kept = lane_guard.keep_failed_rows(f, path, self.failed, {d.doc_id for d in documents})
+            lane_guard.refuse_empty_output(path, len(documents) + kept)
         print(f"[parser] Exported {len(documents)} documents to {path}")
+        if self.failed:
+            print(f"[parser] {len(self.failed)} file(s) FAILED, {kept} row(s) of earlier runs kept "
+                  f"for them: {'; '.join(self.failed)}", file=sys.stderr)
 
     def export_parents_jsonl(self, output_path: str):
         """Export the E2 parent-section sidecar (NOT embedded, NOT indexed —
-        consumed only by retrieval.parent_context at generation time)."""
+        consumed only by retrieval.parent_context at generation time). A note that failed
+        keeps its old sections, as export_jsonl keeps the rows that name them."""
+        from src.utils import lane_guard
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with atomic_open(path, "w", encoding="utf-8") as f:
             for rec in self.parents.values():
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            lane_guard.keep_failed_rows(f, path, self.failed, self.parents)
         print(f"[parser] Exported {len(self.parents)} parent sections to {path}")
 
 
@@ -1759,7 +1788,8 @@ def main():
             print(f"  text: {doc.text[:200]}...")
             print()
 
-    parser.export_jsonl(docs, args.output)
+    with lane_guard.exit_if_empty():
+        parser.export_jsonl(docs, args.output)
     if args.parents_out:
         parser.export_parents_jsonl(args.parents_out)
 

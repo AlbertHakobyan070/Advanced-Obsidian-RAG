@@ -2419,7 +2419,7 @@ def stats() -> dict:
     recomputed per call from the recent-call history and never cached.
     """
     if "stats" in _STATE:
-        return {**_STATE["stats"], "latency": _latency()}
+        return {**_STATE["stats"], "config": _current_config(), "latency": _latency()}
     rag = _rag()
     try:
         payload = rag.retriever._get_bm25()
@@ -2443,10 +2443,9 @@ def stats() -> dict:
         "by_domain": dict(by_domain.most_common()),
         "by_file_type": dict(by_type.most_common()),
         "top_courses": dict(by_course.most_common(20)),
-        "config": _current_config(),
     }
     _STATE["stats"] = out
-    return {**out, "latency": _latency()}
+    return {**out, "config": _current_config(), "latency": _latency()}
 
 
 # GET /outline's page size and its clamp, as GET /api/documents pages. Declared once so

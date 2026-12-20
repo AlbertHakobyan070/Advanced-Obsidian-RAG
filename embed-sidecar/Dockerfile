@@ -11,7 +11,8 @@
 # NVIDIA driver, which the NVIDIA container runtime injects at start.
 #
 #   docker build -t noetrix-embed:local embed-sidecar/
-#   docker run --rm --gpus all -p 127.0.0.1:8104:8104 -e HF_TOKEN=... noetrix-embed:local
+#   docker run --rm --gpus all -p 127.0.0.1:8104:8104 -e EMBED_MAX_SEQ_LENGTH=1024 \
+#       -e HF_TOKEN=... noetrix-embed:local
 #
 # See README.md in this folder for the variables and the contract.
 

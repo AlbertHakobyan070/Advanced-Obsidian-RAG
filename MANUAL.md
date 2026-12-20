@@ -97,7 +97,7 @@ you prefer a visual interface over curl.
    -> click **Ingest inbox now**.
 3. Watch the job log on the **Jobs tab**. When it's done: **restart :8051**.
 
-What the button does (server-side, `POST /api/ingest_inbox`): refuses an
+What the button does (server-side, `POST /api/ingest_inbox`; a PDF with pages or an OCR engine set goes through `POST /api/ingest_custom`): refuses an
 empty inbox; warns if a filename already looks indexed (force to
 override); queues ingest -> append with a per-batch
 `data/inbox_<timestamp>_chunks.jsonl`; archives each processed PDF to

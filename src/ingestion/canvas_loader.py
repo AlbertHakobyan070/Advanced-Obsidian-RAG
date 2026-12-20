@@ -71,6 +71,7 @@ from src.ingestion.obsidian_parser import (
     extract_tags,
     split_section,
 )
+from src.utils import lane_guard
 from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
@@ -94,7 +95,7 @@ _DEFAULT_SKIP_DIRS = {
 _STAGING_DIRS = frozenset({"_canvas"})
 
 
-def iter_canvas_files(root: Path, skip_dirs: set[str] | None = None):
+def iter_canvas_files(root: Path, skip_dirs: set[str] | None = None, onerror=None):
     """Every .canvas file under `root`, pruning skipped directories as it goes.
 
     os.walk, NOT Path.rglob("*.canvas"). The pattern form does per-entry
@@ -111,9 +112,12 @@ def iter_canvas_files(root: Path, skip_dirs: set[str] | None = None):
     EVERY path component, including the ones above the vault root, so a vault
     living under a directory that happened to be named `.git` or
     `node_modules` would have matched nothing at all.
+
+    `onerror` is os.walk's, as in obsidian_parser.iter_vault_files: the loader
+    passes it, the console's listings leave an unlistable folder out.
     """
     skip = (set(skip_dirs) if skip_dirs is not None else set(_DEFAULT_SKIP_DIRS)) | _STAGING_DIRS
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = [d for d in dirnames if d not in skip]
         for name in filenames:
             if name.lower().endswith(".canvas"):
@@ -239,7 +243,7 @@ def edge_direction(edge: dict, node_id: str) -> str:
 
 # Contract §5 node format, "Source: <vault path> pp. a-b" (decision 13). Whole line.
 SOURCE_LINE_RE = re.compile(
-    r"^Source: (?P<path>[^\n]+?\.(?:pdf|md)) ?(?:pp?\. (?P<pages>\d+(?:-\d+)?(?:, ?\d+(?:-\d+)?)*))?$")
+    r"^Source: (?P<path>[^\n]+?\.(?i:pdf|md)) ?(?:pp?\. (?P<pages>\d+(?:-\d+)?(?:, ?\d+(?:-\d+)?)*))?$")
 SOURCE_MAX_GROUPS_PER_LINE = 2   # each cited file keeps its first groups, so a node citing several sources bridges to each
 SOURCE_MAX_GROUPS_PER_NODE = 6   # ponytail: constants; a node citing more groups is a gallery, not a concept
 
@@ -263,7 +267,7 @@ def _source_entries(body: str, seen: set[tuple[str, str]]) -> tuple[list[str], i
             unparsed += 1
             continue
         path, pages = m.group("path"), m.group("pages")
-        if path.endswith(".pdf") and pages:
+        if path.lower().endswith(".pdf") and pages:
             line_pairs = []
             for g in pages.split(","):
                 first, _, last = g.strip().partition("-")
@@ -391,6 +395,7 @@ class CanvasLoader:
     # parser.skip_roots (lowercased), set by from_config: skipped unless include_path scopes
     # the run, the md/nb/code rule. canvas.skip_roots (skip_roots below) keeps its own.
     extra_skip_roots: frozenset = frozenset()
+    unlisted: list = []     # the OSErrors of the folders discover_files could not list
 
     def __init__(
         self,
@@ -517,7 +522,8 @@ class CanvasLoader:
 
     def discover_files(self) -> list[Path]:
         files = []
-        for f in iter_canvas_files(self.vault_path, self.skip_dirs):
+        self.unlisted = []
+        for f in iter_canvas_files(self.vault_path, self.skip_dirs, self.unlisted.append):
             rel_parts = f.relative_to(self.vault_path).parts
             if rel_parts and (rel_parts[0] in self.skip_roots or (
                     not self.include_path and rel_parts[0].lower() in self.extra_skip_roots)):
@@ -579,7 +585,7 @@ class CanvasLoader:
         top-level `nodes` key is missing — never skipped silently.
         """
         rel_path = filepath.relative_to(self.vault_path).as_posix()
-        raw = filepath.read_text(encoding="utf-8", errors="replace")
+        raw = filepath.read_text(encoding="utf-8-sig", errors="replace")   # some Windows tools add a BOM
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as e:
@@ -743,6 +749,7 @@ class CanvasLoader:
         files = self.discover_files()
         if verbose:
             log.info("Found %d canvas file(s).", len(files))
+        lane_guard.refuse_unlisted(self.output_file, self.vault_path, self.unlisted)
         self.output_file.parent.mkdir(parents=True, exist_ok=True)
         written = 0
         seen_ids: set[str] = set()
@@ -761,6 +768,7 @@ class CanvasLoader:
                     out_f.write(json.dumps(ch.to_dict(), ensure_ascii=False) + "\n")
                     written += 1
                 self.stats["files_processed"] += 1
+            lane_guard.refuse_empty_output(self.output_file, written)
         if dupes:
             log.info("Skipped %d duplicate-id chunk(s) at write time.", dupes)
         if verbose:

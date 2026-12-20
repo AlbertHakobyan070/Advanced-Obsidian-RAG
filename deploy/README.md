@@ -174,8 +174,10 @@ Windows machine, and each is ONE command:
 
 Every build prints the version and commit it is packaging, writes `BUILD_INFO.txt` into the
 archive (version, commit, whether the tree was clean, the hashes of both skills) and a
-`.sha256` file beside it. `-RequireClean` refuses to package uncommitted changes (use it
-for a release); without it the build warns and `BUILD_INFO.txt` says `DIRTY`. The version is
+`.sha256` file beside it. `-RequireClean` refuses to package uncommitted changes, or a tree
+git cannot check (use it for a release); without it the build warns and `BUILD_INFO.txt` says
+`DIRTY` or `unknown`. `-Public` holds the sanitized checkout its `app/` comes from to the same
+rule, and records that checkout's version, commit and state as well. The version is
 `VERSION` at the repo root when that file exists, otherwise `git describe`. From a git
 worktree the personal build needs `-DataDir` and `-LiveConfig` (a worktree has neither);
 `-PersonalRagSkill` names the curated skill (below).
@@ -216,14 +218,27 @@ manual publish job in the workflow, which has never been run.)
 
 **Verifying an archive.** `python deploy/package/smoke.py Noetrix-cold.tar.gz` unpacks it,
 runs the platform's launcher exactly as a new user would, on CPU, under its own compose
-project (`noetrix-smoke`), host ports and image tag, so it can run beside a stack in use;
+project (`noetrix-smoke`), host ports and image tag, so it can run beside a stack in use
+(given an unpacked folder instead, it runs a copy of it, without its corpus and indexes);
 probes the query API, the console and the proxy; installs the skills; prints each
 container's memory; and tears down only its own project. It needs the Docker engine running
 and about as much memory as the stack itself.
 
-**Upgrading an existing install.** Unpack the newer archive and run `start` (or
-`docker compose up --build -d`) again. Two things carry over and must not be disturbed:
+**Upgrading an existing install.** Unpack the newer archive over the old folder without
+its `.env` and `config.docker.yaml`, and run `start` (or `docker compose up --build -d`)
+again:
 
+```
+tar -xzf Noetrix-cold.tar.gz --exclude=rag-docker-bundle/.env --exclude=rag-docker-bundle/config.docker.yaml
+mkdir new-release
+tar -xzf Noetrix-cold.tar.gz -C new-release rag-docker-bundle/config.docker.yaml
+```
+
+Three things carry over and must not be disturbed:
+
+- Keep `config.docker.yaml`: the console saves Settings into it, and the archive's copy is
+  a fresh one. A kept config does not gain a new release's keys, so compare the two;
+  `CHANGELOG.md` names the keys that need copying.
 - Do not change `ENCRYPTION_KEY`, and do not rename the Compose project (the folder
   is `rag-docker-bundle`): both would orphan the provider keys stored in the proxy's
   volume. `FREELLMAPI.md` has the recovery.
@@ -325,7 +340,7 @@ separate job publishes to GHCR; it is **manual only** (a hand-started run with
   (as opposed to Docker Desktop) bind-mount ownership on Linux beyond the documented
   `chown`, have not been exercised.
 - The public archive's application comes from a periodic snapshot of the sanitized public
-  checkout; `BUILD_INFO.txt` records its commit, and it is only as current as the last
+  checkout; `BUILD_INFO.txt` records its version and commit, and it is only as current as the last
   release sync.
 - Images are not signed and have no SBOM; GitHub Actions are referenced by tag, not by
   commit.

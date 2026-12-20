@@ -171,7 +171,7 @@ def test_graph_ablation_shapes_and_baselines(tmp_path):
                           "graph": None}
     # direction pinned: the arms are defined as both-ways walks, whatever graph.direction says
     assert c["G-legacy"]["graph"] == {"bridges": False, "cross_canvas": False, "wikilinks": False,
-                                      "direction": "both"}
+                                      "direction": "both", "maps": False}
     assert c["G-e1e4"]["graph"] == {"bridges": True, "cross_canvas": True, "wikilinks": True,
                                     "direction": "both"}
     assert all({**o, "graph": None} == c["G-off"] for o in c.values())   # only the walk differs

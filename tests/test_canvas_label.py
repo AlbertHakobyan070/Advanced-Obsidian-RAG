@@ -377,3 +377,12 @@ def test_tags_are_normalised_to_what_the_loader_extracts():
     assert normalise_tag("#p") == "p" and normalise_tag("  ") is None
     assert parse_reply(json.dumps({"label": "x", "tags": ["a", "b", "c"]}), VOCAB, 2)["tags"] == \
         ["a", "b"]
+
+
+def test_an_alternative_written_as_an_object_does_not_replace_the_label():
+    reply = ANSWER.replace('["belongs to"]', '[{"label": "opposite of"}, "belongs to"]')
+    got = parse_reply("{draft} " + reply, VOCAB, 12)
+    assert (got["label"], got["relation"], got["alternatives"]) == ("part of", "part-of", ["belongs to"])
+    assert len(got["warnings"]) == 1 and "opposite of" in got["warnings"][0]
+    # an object without a label of its own is still looked into
+    assert parse_reply('{"suggestion": ' + ANSWER + "}", VOCAB, 12)["label"] == "part of"

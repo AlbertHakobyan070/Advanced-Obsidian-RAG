@@ -95,7 +95,8 @@ variables as the table above. `HF_TOKEN` is passed through for a gated model.
 
 ```bash
 docker build -t noetrix-embed:local embed-sidecar/
-docker run --rm --gpus all -p 127.0.0.1:8104:8104 -v embed-hf:/hf_cache noetrix-embed:local
+docker run --rm --gpus all -p 127.0.0.1:8104:8104 -e EMBED_MAX_SEQ_LENGTH=1024 \
+    -v embed-hf:/hf_cache noetrix-embed:local
 ```
 
 Inside the compose stack and the Kubernetes manifests it answers to the service

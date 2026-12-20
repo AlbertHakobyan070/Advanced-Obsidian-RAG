@@ -256,6 +256,77 @@ def test_a_failure_mid_answer_ends_with_error_and_no_done(served):
         "claude-opus-5-5 declined")
 
 
+class _Says:
+    """A backend whose every reply is `text`, streamed in two pieces."""
+    provider, model, backend = "openai", "m", "proxy"
+
+    def __init__(self, text, stop_reason="end_turn"):
+        self.reply = LLMResponse(text=text, model="served-m", provider="openai", usage=USAGE,
+                                 stop_reason=stop_reason)
+        self.calls = 0
+
+    def complete(self, system, user, temperature=None, max_tokens=None, **kw):
+        self.calls += 1
+        return self.reply
+
+    def stream(self, system, user, temperature=None, max_tokens=None):
+        self.calls += 1
+        yield self.reply.text[:9]
+        yield self.reply.text[9:]
+        return self.reply
+
+
+@pytest.mark.parametrize("raw", ["<think>which source?</think>", "<think>cut off while thinking",
+                                 "which source?</think>", "CONFIDENCE: HIGH",
+                                 "<think>which source?</think>\n\n**CONFIDENCE:** HIGH"])
+def test_a_reply_without_answer_text_is_an_error_that_keeps_the_sources(served, raw):
+    llm = _Says(raw)
+    gen = served(llm)
+    store = SimpleNamespace(get=lambda ids, include: {
+        "ids": [d.id for d in DOCS], "documents": [d.text for d in DOCS],
+        "metadatas": [d.metadata for d in DOCS]})
+    S._STATE["rag"].retriever = SimpleNamespace(_get_collection=lambda: store)
+    S._STATE["rag"].provenance_map, S._STATE["rag"].generated_mode = {}, "off"
+    S._STATE["rag"].presets = {}
+    ids = [d.id for d in DOCS]
+    full = {"q": "What is alpha?", "audit_mode": "full"}            # nothing to audit: no second call
+    for out in (S.query(S.QueryIn(**full)), S.answer(S.AnswerIn(docs=ids, **full))):
+        assert out.confidence == "ERROR" and "no answer text" in out.answer
+        assert "served-m" in out.generation["error"]
+        assert [s.id for s in out.sources] == ids
+    assert llm.calls == 2
+
+    events = _run(S.QueryIn(q="What is alpha?"))
+    assert (events[0][0], events[-1][0]) == ("retrieval", "error")
+    assert "done" not in [name for name, _ in events]
+    assert [s["id"] for s in events[0][1]["sources"]] == ids
+    assert "EmptyReplyError" in events[-1][1]["error"]
+
+    tree = S.CompareIn(q="What is alpha?", mode="query", branches=[
+        S.CompareBranchIn(id=name, provider="proxy", model=name) for name in ("x", "y")])
+    streamed = [json.loads(e.data) if isinstance(e.data, str) else e.data
+                for e in S._compare_events(S._rag(), tree) if e is not S._IDLE and e.event == "done"]
+    for rows in (S.compare(tree)["branches"], streamed[0]["branches"]):
+        for row in rows:
+            assert row["confidence"] == "ERROR" and "no answer text" in row["error"]
+            assert [s["id"] for s in row["sources"]] == ids
+    assert gen.llm is llm
+
+
+def test_a_reply_cut_off_before_any_answer_text_names_the_token_limit(served):
+    served(_Says("<think>still weighing the sources", stop_reason="max_tokens"))
+    assert "raise max_tokens" in S.query(S.QueryIn(q="What is alpha?")).answer
+
+
+@pytest.mark.parametrize("raw, confidence", [
+    ("Your notes don't cover this directly.\n\nCONFIDENCE: LOW", "LOW"),
+    ("Alpha is the first letter [1].", "UNKNOWN")])
+def test_an_abstention_and_an_answer_without_a_confidence_line_stay_answers(served, raw, confidence):
+    served(_Says(raw))
+    for out in (S.query(S.QueryIn(q="q")).model_dump(mode="json"), _run(S.QueryIn(q="q"))[-1][1]):
+        assert out["answer"] == raw.split("\n")[0] and out["confidence"] == confidence
+
+
 def test_the_providers_own_status_reaches_the_error_event(served):
     class Unauthorized(Exception):
         status_code = 401

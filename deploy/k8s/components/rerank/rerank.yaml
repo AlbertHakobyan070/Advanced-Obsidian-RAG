@@ -44,6 +44,14 @@ spec:
             - "8102"
             - -c
             - "8192"
+            # A pair is scored in one physical batch: the default (512 tokens) answers
+            # HTTP 500 to a longer one. One slot, so memory follows the longest pair.
+            - -b
+            - "8192"
+            - -ub
+            - "8192"
+            - -np
+            - "1"
           ports:
             - name: http
               containerPort: 8102
@@ -52,9 +60,10 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /models
-          # ESTIMATE until measured (no reranker was running when this was written):
-          # a Q4 bge-reranker-v2-m3 is ~0.4 GB on disk, plus the context buffers
-          # for -c 8192. Re-measure with `kubectl top pod`.
+          # ESTIMATE for this image. Measured 2026-12-20 with the same flags on a Windows
+          # CPU build (b11429) and the larger Q8 file: 1.5 GB private memory for pairs of
+          # about 800 tokens, 2.6 GB at 1,900. With the default four slots it was 3.9 GB at
+          # 800 tokens, over this limit. Re-measure with `kubectl top pod`.
           resources:
             requests:
               cpu: "1"

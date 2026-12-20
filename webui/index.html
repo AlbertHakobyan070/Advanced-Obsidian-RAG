@@ -1613,6 +1613,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
 
 <!-- ============================= LEDGER ============================= -->
 <section id="tab-ledger" class="on">
+  <div class="idx-fresh" id="idx-fresh-ledger" role="status" hidden></div>
   <div class="grid g4" id="stats">
     <div class="stat"><div class="k">Chunks (JSONL)</div><div class="v"><div class="skel" style="width:60%"></div></div></div>
     <div class="stat"><div class="k">Documents</div><div class="v"><div class="skel" style="width:50%"></div></div></div>
@@ -1897,7 +1898,7 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
   </div>
   <div class="panel">
     <div class="panel-head"><div><span class="kicker">Walkable?</span><h2>In the vault</h2></div></div>
-    <p class="hint">Every canvas in the scope below, with what the index holds for it. <b>Make walkable</b> removes its old rows, re-ingests it and appends it; restart :8051 after the jobs finish.</p>
+    <p class="hint">Every canvas in the scope below, with what the index holds for it. <b>Make walkable</b> ingests it again, and once its new chunks are indexed they replace the old ones; restart :8051 after the jobs finish.</p>
     <div class="hint" id="cv-status-strip" style="margin:0 0 8px"></div>
     <div class="scrollbox" id="cv-canvases" data-viewall="Canvases in the vault" style="--sb-h:30vh"></div>
     <div class="row" style="margin-top:10px"><button type="button" class="btn" id="cv-make-all" disabled title="Re-index every canvas in scope that is not indexed or changed since, except those under parser.skip_roots or canvas.skip_roots">Make all unindexed or changed walkable</button></div>
@@ -2582,8 +2583,8 @@ input.liq-range:focus-visible{outline:2px solid var(--amber);outline-offset:3px;
   </div>
   <div class="panel" data-sgroup="paths">
     <div class="panel-head"><div><span class="kicker">Server-side</span><h2>Paths &amp; console</h2></div><p class="hint">persisted to <span class="mono" id="set-cfgpath">config.yaml</span></p></div>
-    <p class="hint">Saved values are written into config.yaml in place (comments preserved). <b>Nothing hot-applies</b> — the save response tells you which services to restart. Point these at a different vault / index pair to run this console against another RAG.</p>
-    <div class="desc">Typical setups: <b>another vault</b> = change the vault root AND give it its own Chroma dir + BM25 pickle + chunks JSONL (each corpus needs its own index trio — mixing them corrupts nothing but retrieves nonsense). <b>Embedding model</b>: changing it makes every existing vector incompatible — you must re-embed the whole corpus (<code>main.py index</code>) before search works again; the cross-encoder and generation settings are safe to swap freely. Enum defaults (rerank / chunking) only set the <i>config default</i>; per-call overrides in Query/Ingest always win.</div>
+    <p class="hint">Saved values are written into config.yaml in place (comments preserved). <b>Nothing hot-applies</b> — the save response tells you which services to restart. To open another vault, use <b>Settings → Vaults</b>, not these fields: it gives the vault files of its own, including the ones this page does not show.</p>
+    <div class="desc">Change the <b>vault root</b> here only when the vault's folder moved or was renamed: its chunk files and indexes stay. <b>Another vault</b> must not share them: its ingest would replace the first one's chunk files. So a save that changes the vault root and the chunks JSONL together also puts its other files (the PDF, notebook, code and canvas chunk files, the sidecars, the eval sets) in the new one's folder; the Chroma dir and the BM25 pickle are yours to change, and it needs its own of those too. <b>Embedding model</b>: changing it makes every existing vector incompatible — you must re-embed the whole corpus (<code>main.py index</code>) before search works again; the cross-encoder and generation settings are safe to swap freely. Enum defaults (rerank / chunking) only set the <i>config default</i>; per-call overrides in Query/Ingest always win.</div>
     <div id="set-fields" class="grid g2" style="margin-top:10px"><div class="skel"></div></div>
   </div>
   <!-- one Save for every server-side group: it writes the edits made in any of them -->
@@ -3573,6 +3574,7 @@ async function loadOverview(){
         <div class="n">${fmt(n)}<span class="pct">${pct>=9.5?pct.toFixed(0):pct.toFixed(1)}%</span></div></div>`;
     }).join("")||`<div class="empty">No chunks found.</div>`;
     state.overview=o;renderJsonlRows();renderCorpusIndicators(o);
+    renderFreshness($("#idx-fresh-ledger"));          // "in sync" compares the files, not what :8051 has loaded
     if(!$("#led-vaults").dataset.loaded)loadLedgerVaults();
     $("#recent-jobs").innerHTML=o.recent_jobs.length?o.recent_jobs.map(j=>
       `<tr><td class="mono">${esc(j.kind)}</td><td><span class="pill ${j.status==="running"?"run":j.status}">${j.status}</span></td>
@@ -3767,8 +3769,9 @@ function routedFiles(kind,route){
 /* The full plan of record. EVERY routable kind (pdf / md / code / nb) rides
    both lanes: default = batch settings, custom = per-file ⚙ tuning. Groups are
    {kind, lane, cfg, files}, one per distinct effective-settings set. PDFs on
-   the default lane run through the guarded inbox endpoint; everything else
-   (incl. all custom, and md/code/nb on default) compiles into ingest_custom. */
+   the default lane run through the guarded inbox endpoint, unless they set pages
+   or an OCR engine (pdfViaInbox); everything else (incl. all custom, and
+   md/code/nb on default) compiles into ingest_custom. */
 const ROUTABLE_KINDS=["pdf","md","code","nb"];
 function computePlan(){
   const groups=[];
@@ -3785,8 +3788,14 @@ const cfgLabel=c=>[c.chunking&&`chunking ${c.chunking}`,c.ocr&&`OCR ${c.ocr}`,
   c.pages&&`pages ${c.pages}`,c.domain&&`domain ${c.domain}`,c.tags&&`#${c.tags}`,
   c.dest&&`→ ${c.dest}`]
   .filter(Boolean).join(" · ")||"batch defaults · stays in inbox";
+/* Which route a PDF group takes: the card and both requests ask here. The inbox
+   endpoint takes no pages, so a group that sets pages or an OCR engine goes
+   through ingest_custom, which takes both and has the same duplicate guard. */
+function pdfViaInbox(g){
+  return g.kind==="pdf"&&g.lane==="default"&&!g.cfg.pages&&!g.cfg.ocr;
+}
 function groupEndpoint(g){
-  if(g.kind==="pdf")return g.lane==="default"?"inbox lane (dup-guarded)":"ingest-pdfs";
+  if(g.kind==="pdf")return pdfViaInbox(g)?"inbox lane (dup-guarded)":"ingest-pdfs";
   if(g.kind==="md")return "ingest-md (per file)";
   if(g.kind==="nb")return "ingest-notebooks";
   return "ingest-code";
@@ -3820,13 +3829,13 @@ function renderPlanText(){
   if(P.ignored.length)L.push(`<span class="hint" style="margin:0">skipped (convert first, or unsupported): ${esc(P.ignored.join(", "))}</span>`);
   $("#cg-preview").innerHTML=state.inboxFiles.length?L.map(x=>`<div style="margin-bottom:4px">${x}</div>`).join(""):"Inbox is empty.";
 }
-/* Non-pdf groups (any lane) + custom pdf compile into /api/ingest_custom.
-   Default-lane PDFs go through /api/ingest_inbox (the dup-guarded endpoint). */
+/* Every group but the pdfViaInbox ones compiles into /api/ingest_custom;
+   those go through /api/ingest_inbox (the dup-guarded endpoint). */
 function customGroupBodies(P,lanes){
   const groups=[];
   for(const g of P.groups){
     if(!lanes.includes(g.lane))continue;
-    if(g.kind==="pdf"&&g.lane==="default")continue;   // → inbox endpoint
+    if(pdfViaInbox(g))continue;   // → inbox endpoint
     const gg={kind:g.kind,files:g.files,dest_dir:g.cfg.dest||undefined,
       domain:g.cfg.domain||undefined,
       tags:g.cfg.tags?g.cfg.tags.split(",").map(t=>t.trim()).filter(Boolean):[]};
@@ -3839,7 +3848,7 @@ function customGroupBodies(P,lanes){
   return groups;
 }
 function defaultPdfBodies(P){
-  return P.groups.filter(g=>g.kind==="pdf"&&g.lane==="default");
+  return P.groups.filter(pdfViaInbox);
 }
 async function postIngestCustom(groups){
   if(!groups.length)return true;
@@ -3856,7 +3865,7 @@ async function postIngestCustom(groups){
       if(await uiConfirm(`Possible duplicates:\n\n${list}\n\nIngest anyway, or Cancel to skip.`,
         {title:"Possible duplicates",okLabel:"Ingest anyway"}))return go(true);
       toast("Skipped.",1);return false}
-    toast(r.error||(r.problems||[]).join("; ")||("HTTP "+res.status),1);return false};
+    toast([r.error,...(r.problems||[])].filter(Boolean).join("; ")||("HTTP "+res.status),1);return false};
   try{return await go(false)}catch(e){toast(e.message,1);return false}
 }
 async function postInboxGroups(groups){
@@ -4207,7 +4216,8 @@ document.addEventListener("click",async e=>{
   const map={rebuild_bm25:{kind:"rebuild_bm25",params:{}},
              recalibrate_dry:{kind:"recalibrate",params:{dry_run:true}}};
   try{await api("/api/jobs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(map[q])});
-    toast("Job queued — see Jobs tab")}catch(e){toast(e.message,1)}
+    toast(q==="rebuild_bm25"?"Job queued — see Jobs tab; restart :8051 after it finishes":"Job queued — see Jobs tab")}
+  catch(e){toast(e.message,1)}
 });
 /* ---------- resizable table columns ---------- */
 // table[data-resizable="<key>"]: drag a header's right edge to resize THAT column only; the
@@ -4551,7 +4561,7 @@ async function makeAllWalkable(){
   if(!todo.length)return;
   const out=scoped.filter(f=>state.cvStatus[f]?.excluded&&["off","changed"].includes(cvState(state.cvStatus[f]))).length;
   const list=todo.slice(0,30).join("\n")+(todo.length>30?`\n… and ${todo.length-30} more`:"");
-  if(!(await uiConfirm(`Re-index these ${todo.length} canvas(es)? Each removes its old rows, re-ingests and appends.`
+  if(!(await uiConfirm(`Re-index these ${todo.length} canvas(es)? Each is ingested again, then its new chunks replace the old ones.`
     +(out?` ${out} under parser.skip_roots or canvas.skip_roots are left out (Make walkable on a row indexes one under parser.skip_roots; canvas.skip_roots refuses it).`:"")+`\n\n${list}`,
     {title:"Make all unindexed or changed walkable",okLabel:"Queue them"})))return;
   let done=0;
@@ -4781,7 +4791,7 @@ async function fvPlan(){
   }catch(e){if(seq===_fvSeq)box.innerHTML=`<div class="empty">${esc(e.message)}</div>`}
 }
 function fvGroupHtml(g){
-  const what=g.action==="canvas_reindex"?"remove old rows → ingest → append (→ graph embed when set)"
+  const what=g.action==="canvas_reindex"?"ingest → append, which replaces the old rows (→ graph embed when set)"
     :g.action==="versions_update"?`versions_update${g.estimate?` · about ${fmt(g.estimate.embeds)} chunk(s) to embed${g.estimate.over_cap?" · over the cap":""}`:""}`
     :g.jobs.map(j=>j.kind).join(" → ")+` · ${g.jobs[0].params.output}`;
   return `<div class="fv-card"><div class="fv-card-h"><b>${esc(g.lane)}</b> · ${g.paths.length} file(s)<span class="hint">${esc(what)}</span>`
@@ -5328,6 +5338,25 @@ function cmpModelProblems(options){
   const d=((options&&options.dimensions)||{}).model;
   return d&&Array.isArray(d.problems)?d.problems.filter(x=>typeof x==="string"&&x):[];
 }
+/* What a reader must know before trusting an answer, as one plain line ("" = nothing to say): it
+   is cut off, and what the citation audit found. Ask, Compare, the graph answer and the .md
+   exports all show it. The verdict is audit.overall, which the server computes; verification.overall
+   is the model's own claim and can contradict it. */
+function answerNote(a){
+  const au=a.audit||{},cites=a.citations||[],bits=[],list=ns=>ns.map(n=>`[${n}]`).join(", ");
+  if((a.generation||{}).truncated)bits.push("Cut off: the answer stopped at max_tokens, so its end is missing");
+  const bad=cites.filter(c=>c.supported===false).map(c=>c.n);
+  if(bad.length)bits.push(`Citation audit: no support in the source for ${list(bad)}`);
+  // word overlap is only a first filter: a citation the model has judged is left out
+  const weak=(au.checks||[]).filter(k=>k.flag&&!cites.some(c=>c.n===k.n&&c.supported!=null)).map(k=>k.n);
+  if(weak.length)bits.push(`Little word overlap with the cited source: ${list(weak)}`);
+  if((au.dropped_markers||[]).length)bits.push(`Cites sources that do not exist: ${list(au.dropped_markers)}`);
+  if(au.uncited)bits.push("Cites no source");
+  if(au.error)bits.push(`Citation audit failed: ${String(au.error).replace(/\s+/g," ")}`);
+  else if(au.overall==="UNKNOWN")bits.push("Citation audit: no verdict for some citations");
+  else if(au.overall==="PASS")bits.push("Citation audit: every citation is supported");
+  return bits.join(" · ");
+}
 /* the tree at a glance as data: the .csv, the copied table and the .md export read these rows */
 const CMP_CSV_COLS=["branch","model","served_model","confidence","generation_s","first_token_s",
   "input_tokens","output_tokens","est_usd"];
@@ -5363,7 +5392,8 @@ function cmpTreeMarkdown(data,stats){
     md+=`## ${b.label||b.id}\n\n- confidence: ${b.confidence||"?"}\n`;
     if(g.model)md+=`- model: ${g.model}${g.served_model&&g.served_model!==g.model?` (served: ${g.served_model})`:""}\n`;
     if(b.error)md+=`- error: ${b.error}\n`;
-    md+="\n"+(b.answer?b.answer.trim()+"\n\n":"");
+    const note=answerNote(b);
+    md+="\n"+(b.answer?b.answer.trim()+"\n\n":"")+(note?`**Note:** ${note}\n\n`:"");
     if(!shared)md+="### Evidence\n\n"+((b.sources||[]).map((s,i)=>ev(s,i,s.cited?" *(cited)*":"")).join("")||"No evidence returned.\n")+"\n";
   });
   if(shared){
@@ -5649,10 +5679,16 @@ function renderAnswerBody(el,text,live){
       throwOnError:false});}catch(e){}}
   }else{el.textContent=text||"";}
 }
+/* answerNote's line, for under an answer */
+function answerNoteHtml(a){
+  const note=answerNote(a);
+  return note?`<div class="hint" style="color:var(--ink);margin:10px 0 0">${esc(note)}</div>`:"";
+}
 /* answer + sources as portable markdown (pastes into any markdown editor) */
 function resultToMarkdown(r){
   let md=`# ${r.q||"RAG answer"}\n\n`;
   if(r.answer)md+=r.answer.trim()+"\n\n";
+  const note=answerNote(r);if(note)md+=`**Note:** ${note}\n\n`;
   md+=`_confidence: ${r.confidence||"?"}${r.echo?"  ·  "+r.echo:""}_\n\n## Sources\n`;
   (r.sources||[]).forEach(s=>{
     md+=`${s.n??s.rank??""}. ${s.label||s.source_label||""}${s.cited?" *(cited)*":""}`+
@@ -5714,7 +5750,7 @@ function renderResult(){
       failed.status!=null?` · status ${esc(failed.status)}`:""}</b> · ${esc(failed.error)}${
       r.answer?`<span class="hint" style="display:block;margin:4px 0 0">The text below is what arrived before the failure.</span>`:""}</div>`:"";
   $("#q-out").innerHTML=failBox+(r.answer||live?`<div class="panel" style="margin-bottom:12px">${bar}<div class="answer${live?" live":""}" id="q-answer"${live?' aria-busy="true"':""}></div>
-      ${live?`<div class="q-meter" id="q-live-meter"></div>`:""}
+      ${live?`<div class="q-meter" id="q-live-meter"></div>`:""}${answerNoteHtml(r)}
       <div class="hint" style="margin-top:10px">confidence: ${conf}${r.echo?` · ${esc(r.echo)}`:""}${streamLine(r.stream)}</div></div>`:bar)+
     (srcs?`<h3 style="margin:6px 0">Sources</h3>${srcs}`:`<div class="empty">No sources returned.</div>`);
   if(r.answer&&!live)renderAnswerBody($("#q-answer"),r.answer);
@@ -5872,7 +5908,7 @@ function renderComparison(data){
       ${generated?cmpGenChips(b,stats&&stats[b.id]):""}
       ${comparisonProvenance(b)}
       ${b.error?`<div class="hint" style="color:var(--red);margin:8px 0 0">${esc(b.error)}</div>`:""}
-      ${b.answer?`<details class="qcmp-answer" open><summary>Generated answer</summary><div class="answer" id="qcmp-answer-${bi}"></div></details>`:""}
+      ${b.answer?`<details class="qcmp-answer" open><summary>Generated answer</summary><div class="answer" id="qcmp-answer-${bi}"></div></details>`:""}${answerNoteHtml(b)}
       ${shared&&!b.retrieval_error?`<div class="qcmp-prov" style="margin-top:8px">evidence · the shared list below the branches</div>`
         :`<div class="qcmp-prov" style="margin-top:8px">${(b.sources||[]).length} evidence chunk(s)</div>
       <div>${sources||`<div class="empty">No evidence returned.</div>`}</div>`}
@@ -6054,6 +6090,7 @@ function cmpLivePaint(live){
       if(c.row.answer)renderAnswerBody(ans,c.row.answer);
       else ans.innerHTML=c.row.error?`<div class="hint" style="color:var(--red);margin:0">${esc(c.row.error)}</div>`:"";
       if(follow)ans.scrollTop=ans.scrollHeight;
+      ans.insertAdjacentHTML("afterend",answerNoteHtml(c.row));
       if(meter)meter.outerHTML=cmpGenChips(c.row,{ttft:c.ttft});
       return;
     }
@@ -6116,7 +6153,7 @@ function queryEcho(rt,gen){
 function showQueryResult(q,j,stream){
   const gen=j.generation||{};
   state.lastQ={q,answer:j.answer,confidence:j.confidence,echo:queryEcho(j.retrieval,gen),generation:gen,
-    sources:j.sources||j.results||[],stream:stream||null};
+    audit:j.audit,citations:j.citations,sources:j.sources||j.results||[],stream:stream||null};
   renderResult();
   // A new main-engine result is exactly what graph mode's MERGE action
   // merges into, so refresh that button's availability and its reason.
@@ -6524,7 +6561,7 @@ async function runGraphAnswer(merge){
     const confCls={HIGH:"done",MEDIUM:"run",LOW:"failed",UNKNOWN:"failed",ERROR:"failed"}[j.confidence]||"";
     $("#qg-answer").innerHTML=`<div class="panel" style="margin-top:12px">
       <div class="qcmp-prov">${esc(merge?`merged · ${prevIds.length} from the last result + ${picked.length} graph node(s)`:`graph only · ${picked.length} node(s)`)} · retrieval did not run</div>
-      <div class="answer" id="qg-answer-body" style="margin-top:8px"></div>
+      <div class="answer" id="qg-answer-body" style="margin-top:8px"></div>${answerNoteHtml(j)}
       <div class="hint" style="margin-top:10px">confidence: <span class="pill ${confCls}">${esc(j.confidence||"?")}</span>${gen.backend?` · ${esc(gen.backend)}${gen.model?" / "+esc(gen.model):""}`:""}${(j.citations||[]).length?` · ${j.citations.length} citation(s)`:""}</div>
       </div>`;
     renderAnswerBody($("#qg-answer-body"),j.answer||"");
@@ -8630,7 +8667,7 @@ $("#set-save").onclick=async()=>{
       :"No fingerprint says which model built this collection. If it is not the model set here, search returns nonsense; a new collection must be built (main.py index) before search finds anything.\n\nSave anyway?",
     {title:"Change the embedding model",okLabel:"Save anyway",danger:true})))return;
   if(changes["parser.vault_path"]&&!(await uiConfirm(
-    `Point this RAG at a different vault?\n\n${changes["parser.vault_path"]}\n\nRemember: each vault needs its OWN Chroma dir + BM25 pickle + chunks JSONL — reusing another corpus's indexes returns nonsense.`,
+    `Change the vault root to this folder?\n\n${changes["parser.vault_path"]}\n\n${changes["paths.chunks_file"]?"With a new chunks JSONL this opens another vault. It needs its OWN Chroma dir and BM25 pickle as well, or both vaults end up in one index. Settings → Vaults does all of it for you.":"This is for a vault folder that moved or was renamed: its chunk files and indexes stay in use. To open ANOTHER vault, cancel and use Settings → Vaults, which gives it files of its own."}`,
     {title:"Change the vault path",okLabel:"Save"})))return;
   try{
     const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -9835,7 +9872,8 @@ async function osRun(id,inBatch){
   if(!inBatch)osBusy(true,`OCR region ${r.order}…`);
   try{
     const res=await osPost("/api/ocrstudio/ocr",{path:state.os.doc.path,page:state.os.page,region:r});
-    const i=state.os.data.regions.findIndex(x=>x.id===id);if(i>=0)state.os.data.regions[i]=res.region;
+    const i=state.os.data.regions.findIndex(x=>x.id===id);
+    if(i>=0)state.os.data.regions.splice(i,1,...(res.dropped?[]:[res.region]));   // dropped: deleted meanwhile, or a later save brings it back
     osMd($("#os-md"),res.markdown);osUpdateStripEntry();
     if(res.region.status==="error"&&!inBatch)toast(res.region.error,1);
     return res.region.status!=="error";
@@ -9893,13 +9931,13 @@ async function osIngest(mode,dry){
     const summary=`<b>${chk.info.chunks}</b> chunk(s) from ${chk.info.pages_with_text} page(s) with text (${chk.info.pages_selected} selected of ${chk.info.pages_saved} saved) → <code>${esc(chk.output)}</code>. ${
       n?`Indexed now: <b>${n}</b> chunk(s) in ${esc(files.join(", "))} — only <i>replace</i> can update it.`:"Not indexed yet."}`;
     if(dry){msg.className="os-msg";msg.innerHTML=summary;return}
-    if(mode==="replace"&&n&&!(await uiConfirm(`Replace removes the ${n} chunk(s) of\n${d.path}\nfrom the index AND from ${files.join(", ")},\nthen ingests ${chk.info.chunks} studio chunk(s). Continue?`,
+    if(mode==="replace"&&n&&!(await uiConfirm(`Replace ingests ${chk.info.chunks} studio chunk(s) of\n${d.path}\nthen removes the ${n} chunk(s) it has now from the index AND from ${files.join(", ")}.\nIf the ingest fails, nothing is removed. Continue?`,
       {title:"Replace in the index",okLabel:"Replace",danger:true})))return;
     const r=await osPost("/api/ocrstudio/ingest",{path:d.path,mode,pages});
-    const rows=r.replaced?Object.values(r.replaced.jsonl_removed).reduce((a,b)=>a+b,0):0;
+    const old=r.will_replace.reduce((a,x)=>a+x.chunks,0);
     msg.className="os-msg";
     msg.innerHTML=`Queued <b>${r.jobs.map(j=>esc(j.kind)).join(" → ")}</b>: ${r.info.chunks} chunk(s) → <code>${esc(r.output)}</code>.${
-      r.replaced?` Removed ${r.replaced.chroma_deleted} vector(s) and ${rows} JSONL row(s) first.`:""} Follow it in the Jobs tab. ${esc(r.note)}`;
+      old?` The append replaces the ${old} chunk(s) indexed now; until then they stay.`:""} Follow it in the Jobs tab. ${esc(r.note)}`;
   }catch(e){msg.className="os-msg bad";msg.innerHTML=`<b>Not ingested.</b> ${esc(e.message)}`}
 }
 async function osQuality(){
@@ -10374,15 +10412,15 @@ async function gxSave(){
 async function gxReindex(){
   if(state.gx.dirty){toast("Save first: re-indexing reads the file on disk",1);return}
   const n=state.gx.indexed.reduce((a,x)=>a+x.chunks,0);
-  if(!(await uiConfirm(`Re-index ${state.gx.path}?\n\n${n?`Its ${n} chunk(s) are removed from the index and from the chunk files first (the same ids would otherwise keep the old text), then it is`:"It is"} ingested into its own data/canvas_edit_…_chunks.jsonl and appended.`,
+  if(!(await uiConfirm(`Re-index ${state.gx.path}?\n\nIt is ingested into its own data/canvas_edit_…_chunks.jsonl and appended.${n?` The append replaces its ${n} chunk(s) in the index and in the chunk files; if the ingest fails, they stay.`:""}`,
     {title:"Re-index this canvas",okLabel:"Re-index"})))return;
   const msg=$("#gx-msg");
   try{
     const r=await osPost("/api/canvas/reindex",{path:state.gx.path});
-    const rows=r.removed?Object.values(r.removed.jsonl_removed).reduce((a,b)=>a+b,0):0;
+    const old=r.will_replace.reduce((a,x)=>a+x.chunks,0);
     msg.className="gx-msg";
     msg.innerHTML=`Queued <b>${r.jobs.map(j=>esc(j.kind)).join(" → ")}</b>: ${r.chunks} chunk(s) → <code>${esc(r.output)}</code>.${
-      r.removed?` Removed ${r.removed.chroma_deleted} vector(s) and ${rows} JSONL row(s) first.`:""} Follow it in the Jobs tab; ${esc(r.note)}`;
+      old?` The append replaces the ${old} chunk(s) indexed now; until then they stay.`:""} Follow it in the Jobs tab; ${esc(r.note)}`;
   }catch(e){msg.className="gx-msg bad";msg.innerHTML=`<b>Not re-indexed.</b> ${esc(e.message)}`}
 }
 const gxSelEdge=()=>{const s=state.gx.sel;return (s&&s.kind==="edge"&&state.gx.data&&state.gx.data.edges.find(x=>x.id===s.id))||null};
@@ -10594,17 +10632,18 @@ async function gxEmbBuild(){
    (save, node, connect, delete, drag) returns early and its buttons stay disabled; gxLoad clears it. */
 function gxKmLoad(){
   return state.gx.kmP=api("/api/km/maps")
-    .then(r=>{state.gx.maps=r.maps;state.gx.mapsErr=""},e=>{state.gx.maps=state.gx.maps||[];state.gx.mapsErr=e.message})
+    .then(r=>{state.gx.maps=r.maps;state.gx.mapsSkipped=r.maps_skipped;state.gx.mapsErr=""},e=>{state.gx.maps=state.gx.maps||[];state.gx.mapsErr=e.message})
     .then(gxKmRender);
 }
 function gxKmRender(){
   const el=$("#gx-km"),q=$("#gx-filter").value.trim().toLowerCase(),all=state.gx.maps||[],cur=state.gx.km&&state.gx.km.path;
   if(state.gx.mapsErr){el.innerHTML=`<label class="f">Knowledge maps</label><div class="gx-out bad" role="alert"><b>Not loaded.</b> ${esc(state.gx.mapsErr)}</div>`;return}
-  if(!all.length){el.innerHTML="";return}
+  const bad=(state.gx.mapsSkipped||[]).map(s=>s.map).join(", "),note=bad?`<div class="hint">Left out, cannot be read: ${esc(bad)}</div>`:"";
+  if(!all.length){el.innerHTML=note&&`<label class="f">Knowledge maps</label>${note}`;return}
   const maps=all.filter(m=>!q||[m.label,m.source_file,m.path].join(" ").toLowerCase().includes(q));
   el.innerHTML=`<label class="f">Knowledge maps</label><div class="gx-list">${maps.map(m=>`<button type="button" class="gx-file" data-km="${esc(m.path)}"${
     m.path===cur?' aria-current="true"':""}>${esc(m.label)}<small>${fmt(m.nodes)} nodes · ${fmt(m.edges)} links · pages ${esc((m.pages||[]).join("–"))}</small></button>`).join("")
-    ||`<div class="empty">No knowledge map matches.</div>`}</div><label class="f">Vault canvases</label>`;
+    ||`<div class="empty">No knowledge map matches.</div>`}</div>${note}<label class="f">Vault canvases</label>`;
 }
 const GX_HELP=$("#tab-graph .gx-help").innerHTML;
 function gxHelp(km){$("#tab-graph .gx-help").innerHTML=km?"drag the background to pan · wheel to zoom · click a node to read it · <kbd>F</kbd> fit · read-only":GX_HELP}

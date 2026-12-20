@@ -73,8 +73,10 @@ def main():
             except ValueError as e:
                 st.error(str(e))
         st.divider()
-        st.caption("Answers are grounded in your own lecture notes. "
-                   "Citations are audited by a second model pass.")
+        audited = {"full": " Citations are audited by a second model pass.",
+                   "gated": " Citations are audited by a second model pass when a free check flags them."}
+        st.caption("Answers are grounded in your own lecture notes."
+                   + audited.get(rag.generator.audit_mode, ""))
 
     st.title("📚 Noetrix")
     st.caption("Ask anything about your documents — grounded, cited answers from your own material.")
@@ -105,9 +107,11 @@ def main():
                 except Exception as e:
                     answer = None
                     st.error(
-                        "Generation backend unreachable — is the LLM proxy "
-                        f"running? ({type(e).__name__}: {e})"
+                        f"No answer — {type(e).__name__}: {e}\n\n"
+                        "If that is a connection error: is the LLM proxy running?"
                     )
+                    for note in getattr(e, "__notes__", []):      # the sources retrieved for it
+                        st.text(note)
                 elapsed = time.time() - t0
             if answer is not None:
                 _render_answer(answer, elapsed)
@@ -120,6 +124,8 @@ def main():
 def _render_answer(answer, elapsed: float):
     badge = _CONF_COLOR.get(answer.confidence, "⚪")
     st.markdown(answer.text)
+    if getattr(answer, "stop_reason", None) == "max_tokens":
+        st.warning("✂️ This answer is cut off: it stopped at max_tokens.")
     meta_line = f"{badge} **Confidence:** {answer.confidence}  ·  ⏱ {elapsed:.1f}s"
     if answer.retrieval:
         r = answer.retrieval
@@ -130,8 +136,8 @@ def _render_answer(answer, elapsed: float):
             meta_line += f"  ·  🧭 {', '.join(r['scope'])}"
     st.markdown(meta_line)
 
-    if answer.verification:
-        overall = answer.verification.get("overall", "N/A")
+    if answer.audit:
+        overall = answer.audit["overall"]        # computed from the verdicts; verification's is the model's claim
         if overall == "FLAG":
             st.warning("⚠️ Citation audit flagged at least one unsupported citation.")
         elif overall == "PASS":

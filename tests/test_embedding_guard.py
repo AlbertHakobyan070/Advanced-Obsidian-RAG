@@ -17,6 +17,7 @@ Chroma directory under tmp_path with explicit vectors.
 import hashlib
 import json
 import logging
+import pickle
 import sys
 import types
 from pathlib import Path
@@ -29,11 +30,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 import serve_api as S
+from src import index_ops
 from src.embeddings.embedder import Chunk, Embedder
 from src.embeddings.registry import EmbeddingSpec
 from src.embeddings.sidecar import (
-    EmbeddingMismatchError, check_collection, ids_digest, make_sidecar, read_sidecar,
-    sidecar_path, write_sidecar)
+    EmbeddingMismatchError, StampError, check_collection, ids_digest, make_sidecar, read_sidecar,
+    sidecar_path, stamp_collection, write_sidecar)
 from src.retrieval.retriever import HybridRetriever
 from src.utils.config_loader import Config, load_config
 
@@ -336,7 +338,7 @@ def test_append_refuses_to_mix_two_embedders_in_one_collection(tmp_path):
     original, other = _embedder(cfg), _embedder(cfg, _spec(MODEL_B))
     original._build_dense(_chunks())
     _write(original, "obsidian_vault")
-    extra = tmp_path / "extra.jsonl"
+    extra = tmp_path / "extra_chunks.jsonl"
     _write_jsonl(extra, [("d9", "delta")], source="b.md")  # a NEW file: the embedder is the subject here
 
     with pytest.raises(EmbeddingMismatchError, match=MODEL_A):
@@ -352,7 +354,7 @@ def test_append_into_a_new_collection_writes_its_sidecar(tmp_path, fake_st):
     cfg = _cfg(tmp_path, embedding={"provider": "local", "local_model": MODEL_A},
                retrieval={"hype": {"collection": "my_hype"}})
     emb = Embedder.from_config(cfg)
-    extra = tmp_path / "extra.jsonl"
+    extra = tmp_path / "extra_chunks.jsonl"
     _write_jsonl(extra, ROWS)
 
     emb.append_indexes(extra)                              # the store does not exist yet
@@ -371,7 +373,9 @@ def test_append_into_a_new_collection_writes_its_sidecar(tmp_path, fake_st):
     chromadb.PersistentClient(path=str(empty_cfg.path("paths.chroma_dir"))).create_collection(
         "obsidian_vault", metadata={"hnsw:space": "cosine"})
     second = Embedder.from_config(empty_cfg)
-    second.append_indexes(extra)
+    own = tmp_path / "second" / "extra_chunks.jsonl"       # an append takes files beside its own chunks_file only
+    _write_jsonl(own, ROWS)
+    second.append_indexes(own)
     assert read_sidecar(second.chroma_dir, "obsidian_vault")["written_by"] == "append"
 
 
@@ -379,7 +383,7 @@ def test_append_into_an_unstamped_legacy_collection_proceeds_with_a_warning(tmp_
     cfg = _cfg(tmp_path)
     emb = _embedder(cfg)
     emb._build_dense(_chunks())                            # the live store: vectors, no sidecar
-    extra = tmp_path / "extra.jsonl"
+    extra = tmp_path / "extra_chunks.jsonl"
     _write_jsonl(extra, [("d9", "delta")], source="b.md")
 
     with caplog.at_level(logging.INFO):
@@ -399,7 +403,7 @@ def test_append_refuses_rows_a_replace_would_remove(tmp_path):
     emb = _embedder(cfg)
     emb._build_dense(_chunks())                            # d1-d3 under a.md
     built = list(emb.backend.calls)
-    edited = tmp_path / "edited.jsonl"
+    edited = tmp_path / "edited_chunks.jsonl"
     _write_jsonl(edited, [("d9", "delta")])                # a.md again, with a row d1-d3 do not have
 
     with pytest.raises(RuntimeError, match=r"(?s)a\.md.*REPLACE") as refused:
@@ -409,12 +413,12 @@ def test_append_refuses_rows_a_replace_would_remove(tmp_path):
     msg = str(refused.value)
     # The refusal comes AFTER an inbox ingest has archived its PDFs, so it must not tell the
     # operator to re-ingest: the chunks are still in this file, and the append is retried.
-    assert "Nothing was written" not in msg and "edited.jsonl" in msg and "again" in msg
-    assert '"keep_jsonls": ["edited.jsonl"]' in msg        # the delete must spare this file
+    assert "Nothing was written" not in msg and "edited_chunks.jsonl" in msg and "again" in msg
+    assert '"keep_jsonls": ["edited_chunks.jsonl"]' in msg        # the delete must spare this file
     assert "DIFFERENT document" in msg and "rename" in msg  # a same-path namesake is not deleted
     assert "relocate" in msg                               # a rename is invisible here: it has another source
 
-    new_file = tmp_path / "new.jsonl"
+    new_file = tmp_path / "new_chunks.jsonl"
     _write_jsonl(new_file, [("d9", "delta")], source="b.md")
     emb.append_indexes(new_file)                           # a file with nothing indexed yet still appends
     assert _count(emb) == 4
@@ -465,7 +469,7 @@ def test_index_append_turns_the_refusal_into_error_and_exit_2(tmp_path, monkeypa
     cfg = _cfg(tmp_path)
     emb = _embedder(cfg)
     emb._build_dense(_chunks())
-    edited = tmp_path / "edited.jsonl"
+    edited = tmp_path / "edited_chunks.jsonl"
     _write_jsonl(edited, [("d9", "delta")])
     (tmp_path / "config.yaml").write_text("paths:\n  chunks_file: chunks.jsonl\n", encoding="utf-8")
     monkeypatch.setattr(Embedder, "from_config", classmethod(lambda cls, c, **kw: emb))
@@ -498,7 +502,7 @@ def test_a_full_rebuild_replaces_a_stale_sidecar(tmp_path):
     assert check_collection(emb, emb.chroma_dir, "obsidian_vault") == sidecar
 
     # The old record goes BEFORE its vectors do: a rebuild that dies half way
-    # leaves an unfingerprinted store, never a fingerprint for vectors that are gone.
+    # leaves an unfinished record, never a complete one for vectors that are gone.
     class Exploding(FakeBackend):
         def embed(self, texts):
             raise RuntimeError("embedder died")
@@ -507,7 +511,76 @@ def test_a_full_rebuild_replaces_a_stale_sidecar(tmp_path):
     dying.backend = Exploding(MODEL_A)
     with pytest.raises(RuntimeError, match="embedder died"):
         dying.build_indexes()
-    assert read_sidecar(emb.chroma_dir, "obsidian_vault") is None
+    sidecar = read_sidecar(emb.chroma_dir, "obsidian_vault")
+    assert (sidecar["status"], sidecar["expected"], sidecar["written_by"]) == ("building", 3, "index")
+
+
+def test_a_full_build_accepts_the_repeated_ids_a_markdown_parse_writes(tmp_path):
+    """Two sections that start with the same 500 characters share one id; the first one
+    is kept, in both indexes, as an append keeps it."""
+    cfg = _cfg(tmp_path)
+    _write_jsonl(cfg.path("paths.chunks_file"), [("d1", "alpha"), ("d1", "alpha again"), ("d2", "beta")])
+    emb = _embedder(cfg)
+    assert emb.build_indexes() == {"chunks": 2}
+    got = chromadb.PersistentClient(path=str(emb.chroma_dir)).get_collection("obsidian_vault").get()
+    with open(emb.bm25_index, "rb") as f:
+        sparse = pickle.load(f)
+    assert dict(zip(got["ids"], got["documents"])) == {"d1": "alpha", "d2": "beta"} \
+        == dict(zip(sparse["ids"], sparse["documents"]))
+
+
+class _DiesOnCall2(FakeBackend):
+    def embed(self, texts):
+        if len(self.calls) == 1:
+            raise ConnectionError("the machine went down")
+        return super().embed(texts)
+
+
+def test_a_half_built_collection_is_not_served_until_the_build_is_run_again(tmp_path):
+    cfg = _cfg(tmp_path)
+    _write_jsonl(cfg.path("paths.chunks_file"), [(f"d{n}", f"text {n}") for n in range(6)])
+    emb = _embedder(cfg)
+    emb.backend = _DiesOnCall2(MODEL_A)
+    with pytest.raises(ConnectionError):
+        emb.build_indexes()
+    assert _count(emb) == 2                                 # 2 of 6 chunks made it
+
+    with pytest.raises(EmbeddingMismatchError, match="unfinished full build of 6 chunks.*main.py index"):
+        HybridRetriever.from_config(cfg, _embedder(cfg))
+    with pytest.raises(StampError, match="unfinished full build"):     # stamp would call it complete
+        stamp_collection(cfg, _embedder(cfg))
+    client = chromadb.PersistentClient(path=str(emb.chroma_dir))
+    with pytest.raises(index_ops.StoreBusy, match="building") as busy:
+        index_ops.refuse_if_building(emb.chroma_dir, client)
+    assert "run main.py index again" in str(busy.value) and "--rebuild-into" not in str(busy.value)
+
+    _embedder(cfg).build_indexes()                          # the way out is the same command
+    assert _count(emb) == 6
+    assert HybridRetriever.from_config(cfg, _embedder(cfg)).collection_name == "obsidian_vault"
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_rebuild_that_cannot_delete_the_old_collection_leaves_it_served(tmp_path, monkeypatch, stamped):
+    """A locked database refuses the delete: the old index is whole, so its record (or, for
+    an older install, having none) stays as it was and the real error is shown."""
+    cfg = _cfg(tmp_path)
+    emb = _embedder(cfg)
+    _write_jsonl(cfg.path("paths.chunks_file"), ROWS)
+    emb.build_indexes()
+    path = sidecar_path(emb.chroma_dir, "obsidian_vault")
+    if not stamped:
+        path.unlink()
+    before = path.read_bytes() if stamped else None
+
+    def locked(self, name):
+        raise chromadb.errors.InternalError("database is locked")
+
+    monkeypatch.setattr(type(chromadb.PersistentClient(path=str(emb.chroma_dir))), "delete_collection", locked)
+    with pytest.raises(chromadb.errors.InternalError, match="database is locked"):
+        _embedder(cfg).build_indexes()
+    assert (path.read_bytes() if path.exists() else None) == before
+    HybridRetriever.from_config(cfg, _embedder(cfg))
+    assert _count(emb) == 3
 
 
 # ------------------------------------------------------------- build_hype.py ----

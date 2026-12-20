@@ -24,7 +24,7 @@ from src.embeddings.embedder import Chunk, Embedder
 from src.embeddings.reembed import ReembedError, config_for_collection, rebuild_into
 from src.embeddings.registry import EmbeddingSpec, resolve_embedding_spec
 from src.embeddings.sidecar import (
-    EmbeddingMismatchError, check_collection, ids_digest, iter_ids, read_sidecar)
+    EmbeddingMismatchError, check_collection, ids_digest, iter_ids, make_sidecar, read_sidecar, write_sidecar)
 from src.utils.chroma_client import persistent_client
 from src.utils.config_loader import Config
 
@@ -177,6 +177,80 @@ def test_a_top_up_prunes_ids_the_active_collection_lost_and_resyncs_changed_meta
     assert sidecar["build"]["metadata_synced"] == 1 and sidecar["build"]["embedded"] == 0
     assert target.get(ids=["d00"], include=["metadatas"])["metadatas"][0]["course"] == "retagged"
     assert sidecar["source_digest"] == ids_digest(i for i, _ in world.rows[:-1])
+
+
+def test_a_top_up_removes_a_metadata_key_the_active_collection_lost(world):
+    """Chroma merges metadata, so the copy kept the key and every later top-up "synced" it again."""
+    _run(world)
+    world.active.update(ids=["d00"], metadatas=[{"course": None}])
+    assert _run(world)["build"]["metadata_synced"] == 1
+    got = world.client.get_collection("eg2_new").get(ids=["d00"], include=["metadatas"])
+    assert got["metadatas"] == [{"source_file": "a.md"}]
+    assert _run(world)["build"]["metadata_synced"] == 0
+
+
+def test_a_top_up_re_embeds_a_text_that_changed_under_the_same_id(world, monkeypatch):
+    _run(world)
+    rows = [("d00", "chunk text 0, edited")] + world.rows[1:]                     # an edited canvas node keeps its id
+    _jsonl(world.data / "chunks.jsonl", rows[:20])
+    monkeypatch.setattr(reembed, "PAGE", 7)                                       # found across pages
+    backend = FakeBackend()
+    sidecar = _run(world, embedder=_embedder(world.cfg, backend))
+    got = world.client.get_collection("eg2_new").get(ids=["d00"], include=["documents", "embeddings"])
+    assert got["documents"] == ["chunk text 0, edited"]
+    assert np.allclose(got["embeddings"][0], _vec("eg2" + "d: chunk text 0, edited"), atol=1e-6)
+    assert backend.calls[0] == ["d: chunk text 0, edited"]                        # that one and no other
+    assert (sidecar["status"], sidecar["count"]) == ("complete", N)
+    assert (sidecar["build"]["embedded"], sidecar["build"]["skipped_present"]) == (1, N - 1)
+
+
+class _WhileEmbedding(FakeBackend):
+    """Runs `change` during the second batch, as a console job would."""
+    def __init__(self, change):
+        super().__init__()
+        self.change = change
+
+    def embed(self, texts):
+        if len(self.calls) == 1:
+            self.change()
+        return super().embed(texts)
+
+
+def test_rows_appended_during_a_re_embed_leave_the_copy_unfinished(world):
+    def append():
+        world.active.add(ids=["n1"], embeddings=[_vec("oldnew").tolist()], documents=["added meanwhile"],
+                         metadatas=[{"source_file": "b.md"}])
+        _jsonl(world.data / "new_chunks.jsonl", [("n1", "added meanwhile")])
+
+    with pytest.raises(ReembedError, match="1 added.*same command again"):
+        _run(world, embedder=_embedder(world.cfg, _WhileEmbedding(append)))
+    chroma_dir = world.cfg.path("paths.chroma_dir")
+    assert read_sidecar(chroma_dir, "eg2_new")["status"] == "building"
+    with pytest.raises(EmbeddingMismatchError, match="unfinished re-embed"):
+        check_collection(_embedder(world.cfg), chroma_dir, "eg2_new")
+
+    done = _run(world)                                                            # embeds only the new row
+    assert (done["status"], done["count"], done["build"]["embedded"]) == ("complete", N + 1, 1)
+
+
+@pytest.mark.parametrize("written_by, way_out", [("index", "run main.py index again"),
+                                                 ("rebuild-into", "--rebuild-into active --embedding eg2")])
+def test_an_unfinished_active_collection_is_not_copied(world, written_by, way_out):
+    """The copy took its ids from the half-built collection, held exactly those, and was marked complete."""
+    chroma_dir = world.cfg.path("paths.chroma_dir")
+    emb = _embedder(world.cfg)
+    status = {"spec": emb.spec, "collection": "active", "role": "chunks", "dimension": DIM, "count": N,
+              "written_by": written_by, "expected": 2 * N, "source_collection": "before"}
+    write_sidecar(chroma_dir, "active", make_sidecar(status="building", **status))
+
+    with pytest.raises(ReembedError, match=f"unfinished build of 60 chunks.*{way_out}.*Nothing was written"):
+        _run(world, embedder=emb)
+
+    assert emb.backend.calls == []
+    assert "eg2_new" not in {c.name for c in world.client.list_collections()}
+    assert read_sidecar(chroma_dir, "eg2_new") is None
+    write_sidecar(chroma_dir, "active", make_sidecar(status="complete", **status))    # finished: it goes ahead
+    assert _run(world)["status"] == "complete"
 
 
 def test_limit_embeds_a_subset_verifies_it_and_leaves_it_unservable(world):

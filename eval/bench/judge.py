@@ -194,6 +194,10 @@ def judge_run(run_dir: Path, questions: dict, llm, data_dir: Path, progress=prin
     rows = [r for r in rows if "answer" in r]
     if not rows:
         raise ValueError(f"{run_dir}: no answered rows (run it with --answers)")
+    absent = sorted({r["qid"] for r in rows if r["qid"] not in questions})
+    if absent:
+        raise ValueError(f"{run_dir}: question(s) {', '.join(absent)} are not in the loaded sets (rejected "
+                         f"since the run, or another --sets directory than the run used)")
     texts = load_chunk_texts(data_dir, {i for r in rows for i in r["ids"][:r["answer"]["k"]]})
     prompt = load_prompt("judge_nuggets")
     judged = []

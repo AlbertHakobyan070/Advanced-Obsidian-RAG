@@ -223,6 +223,44 @@ def test_scan_indexed_only_and_scope(w):
     assert [e["state"] for e in snap["files"].values()] == ["unchanged"]
 
 
+def test_a_folder_no_ingest_reads_adds_no_new_files(w):
+    """Every ingest lane skips parser.skip_roots, so its files are not waiting to be ingested. What is
+    indexed there still shows, and so does everything once a scan names the folder."""
+    w.cfg.as_dict()["parser"]["skip_roots"] = ["agents"]
+    for rel in ("Agents/x.md", "Agents/deep/y.py", "Agents/old.md", "Notes/n.md"):
+        put(w, rel, note(one=rel + ONE))
+    ingest(w, "Agents/old.md")
+
+    def states(**kw):
+        time.sleep(1.05)                                     # one snapshot per second
+        return {e["path"]: e["state"] for e in vscan.scan(w.cfg, **kw)[1]["files"].values()}
+
+    assert states() == {"Agents/old.md": "unchanged", "Notes/n.md": "new"}
+    assert states(scope="Agents/deep") == {"Agents/deep/y.py": "new"}
+    assert states(scope="Agents") == {"Agents/x.md": "new", "Agents/deep/y.py": "new", "Agents/old.md": "unchanged"}
+    os.replace(w.vault / "Agents/old.md", w.vault / "Agents/deep/old.md")    # a move inside it is still found
+    assert states() == {"Agents/old.md": "moved", "Notes/n.md": "new"}
+
+
+def test_the_code_lanes_own_folder_list_wins(w):
+    """code.skip_roots set: CodeLoader reads a folder parser.skip_roots names, so its files are new."""
+    w.cfg.as_dict()["parser"]["skip_roots"] = ["agents"]
+    w.cfg.as_dict()["code"] = {"skip_roots": []}
+    for rel in ("Agents/x.md", "Agents/y.js"):
+        put(w, rel, note())
+    assert [e["path"] for e in vscan.scan(w.cfg)[1]["files"].values()] == ["Agents/y.js"]
+
+
+def test_two_files_with_one_key_in_a_skipped_folder_do_not_stop_the_scan(w):
+    w.cfg.as_dict()["parser"]["skip_roots"] = ["agents"]
+    for form in ("NFC", "NFD"):
+        put(w, unicodedata.normalize(form, "Agents/Café.md"), note())
+    if len(os.listdir(w.vault / "Agents")) < 2:
+        pytest.skip("this filesystem stores the NFC and NFD spellings as one name")
+    put(w, "n.md", note())
+    assert [e["path"] for e in vscan.scan(w.cfg)[1]["files"].values()] == ["n.md"]
+
+
 def test_legacy_is_unknown_not_unchanged(w):
     put(w, "Notes/old.md", note())
     ingest(w, "Notes/old.md", record=False)               # indexed before versioning existed
@@ -719,6 +757,21 @@ def test_carry_labels(w):
     w.cfg.as_dict()["versioning"]["carry_labels"] = False
     (f,) = vup.plan(w.cfg, files=["n.md"], client=w.client)["files"]
     assert f["label_changes"] == [] and f["meta_only"] == 2
+
+
+@pytest.mark.parametrize("tags", [[], None])
+def test_the_first_tag_of_a_note_survives_an_update(w, tags):
+    """A note indexed without tags has none to carry over, so the ones now written in it stand."""
+    put(w, "Notes/n.md", note())
+    rows, _ = vup.reparse(w.cfg, "md", w.vault / "Notes/n.md")
+    for r in rows:
+        r["metadata"]["tags"] = tags
+    ingest(w, "Notes/n.md", rows=rows)
+    put(w, "Notes/n.md", "---\ntags: [svm]\n---\n" + note(), age=50)
+    (f,) = vup.plan(w.cfg, files=["Notes/n.md"], client=w.client)["files"]
+    assert f["label_changes"] == []
+    _update(w, files=["Notes/n.md"])
+    assert [r["metadata"]["tags"] for r in jsonl_rows(w, "Notes/n.md")] == [["svm"], ["svm"]]
 
 
 def test_other_collections_lose_reembed_and_vanished(w):

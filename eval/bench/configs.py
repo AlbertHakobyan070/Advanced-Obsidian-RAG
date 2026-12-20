@@ -112,8 +112,8 @@ def decompose_ablation() -> list[tuple[str, dict]]:
 
 
 def graph_ablation() -> list[tuple[str, dict]]:
-    """G-off: the search alone. G-legacy: plus today's walk (canvas edges only).
-    G-e1e4: plus bridges, cross-canvas hops and wikilinks (E4 at its defaults: both
+    """G-off: the search alone. G-legacy: plus today's walk (canvas edges only, no knowledge maps).
+    G-e1e4: plus bridges, cross-canvas hops, wikilinks and the staged knowledge maps (E4 at its defaults: both
     directions, no type filter - typed walks are per question, chosen by the agent).
     Over D-off (HyDE off: no LLM in the loop), with the same final top_k. The relevance
     gate and decompose are pinned off (graph_search does not re-apply them after its
@@ -123,7 +123,7 @@ def graph_ablation() -> list[tuple[str, dict]]:
     base = {**dict(diversity_ablation())["D-off"], "gate": False, "decompose": False}
     walk = {"bridges": False, "cross_canvas": False, "wikilinks": False, "direction": "both"}
     return [("G-off", {**base, "graph": None}),
-            ("G-legacy", {**base, "graph": dict(walk)}),
+            ("G-legacy", {**base, "graph": {**walk, "maps": False}}),
             ("G-e1e4", {**base, "graph": {**walk, "bridges": True, "cross_canvas": True, "wikilinks": True}})]
 
 

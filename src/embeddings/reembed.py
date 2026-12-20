@@ -18,9 +18,10 @@ What it copies and from where:
 A re-embed can take hours or days, so progress is on disk. The fingerprint
 sidecar is written with status "building" BEFORE the collection exists and the
 startup guard refuses a building collection, so a half-built one can never be
-served. A rerun of the same command reads the ids already stored, embeds only the
-rest, and tops up (prunes ids the active collection lost, re-syncs metadata).
-Only a finished, verified run rewrites the sidecar as "complete".
+served. A rerun of the same command reads the rows already stored, embeds only the
+rest, and tops up (re-embeds a text that changed under its id, prunes ids the active
+collection lost, re-syncs metadata). Only a finished, verified run rewrites the sidecar
+as "complete", and only when the active collection still holds the ids it started from.
 
 Deferred: the HyPE question collection is NOT re-embedded. Its twin name
 (<target>__hype) is recorded in the sidecar and the sidecar says so.
@@ -28,6 +29,7 @@ Deferred: the HyPE question collection is NOT re-embedded. Its twin name
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 import time
 from pathlib import Path
@@ -37,6 +39,7 @@ from src.embeddings.registry import EmbeddingSpec, resolve_embedding_spec
 from src.embeddings.sidecar import (
     GRAPH_SUFFIX, HYPE_SUFFIX, fingerprint_diff, ids_digest, iter_ids, make_sidecar,
     read_sidecar, stored_dimension, verify_sample, write_sidecar)
+from src.index_ops import chunk_union_files, replacing_meta
 from src.utils.chroma_client import persistent_client
 from src.utils.config_loader import Config
 
@@ -50,19 +53,6 @@ class ReembedError(RuntimeError):
     supply, ...). The CLI prints it as `ERROR:` and exits 2."""
 
 
-def chunk_union_files(chunks_file: Path) -> list[Path]:
-    """The chunk files build_sparse_union reads, in its order (chunks_file first,
-    then every sibling *_chunks.jsonl sorted), de-duplicated, missing ones skipped."""
-    chunks_file = Path(chunks_file)
-    files, seen = [], set()
-    for f in [chunks_file] + sorted(chunks_file.parent.glob("*_chunks.jsonl")):
-        key = str(f.resolve())
-        if key not in seen and f.exists():
-            seen.add(key)
-            files.append(f)
-    return files
-
-
 def _iter_union(files: list[Path]) -> Iterator[tuple[str, str]]:
     """(doc_id, text) over the union, malformed lines skipped (as the sparse
     rebuild does). Duplicates are NOT filtered here."""
@@ -71,6 +61,10 @@ def _iter_union(files: list[Path]) -> Iterator[tuple[str, str]]:
         for i, rec in enumerate(iter_jsonl_records(path)):
             c = Chunk.from_jsonl_record(rec, i)
             yield c.id, c.text
+
+
+def _text_digest(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
 
 
 def _pages(items: list[str]) -> Iterator[list[str]]:
@@ -99,6 +93,22 @@ def _check_target(cfg: Config, target: str, role: str = "chunks") -> None:
                                f"Pick a new name.")
 
 
+def refuse_unfinished_source(chroma_dir: Path, source_name: str) -> None:
+    """Raise ReembedError while the collection to copy from is itself an unfinished build: the
+    copy would hold a part of the corpus and be marked complete. A source with no fingerprint
+    (an older install) passes; an unreadable one raises read_sidecar's ValueError."""
+    s = read_sidecar(chroma_dir, source_name)
+    if s is None or s["status"] != "building":
+        return
+    way_out = ("wait for that build, or run main.py index again (it builds the collection from scratch)"
+               if s.get("written_by") == "index" else
+               f"point paths.collection_name back at {s.get('source_collection') or 'the collection it copies'!r} "
+               f"and finish it: main.py index --rebuild-into {source_name} --embedding {s['provider']}")
+    raise ReembedError(f"the active collection {source_name!r} is an unfinished build "
+                       f"of {s.get('expected') or '?'} chunks, so a copy of it would miss "
+                       f"the rest: {way_out}. Nothing was written.")
+
+
 def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None,
                  client=None, progress: Callable[[str], None] = print,
                  role: str = "chunks") -> dict:
@@ -120,6 +130,7 @@ def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None
         if not chroma_dir.is_dir():
             raise ReembedError(f"no Chroma store at {chroma_dir} (paths.chroma_dir)")
         client = persistent_client(chroma_dir)
+    refuse_unfinished_source(chroma_dir, source_name)
     from chromadb.errors import NotFoundError
     try:
         source = client.get_collection(source_name)
@@ -155,18 +166,29 @@ def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None
                            f"{where['file_type']!r} (graph.file_type)")
     members = set(sorted(all_ids)[:limit]) if limit else all_ids
     files = chunk_union_files(cfg.path("paths.chunks_file"))
-    supplied = {cid for cid, _ in _iter_union(files) if cid in members}
-    if members - supplied:
-        lost = sorted(members - supplied)
+    supplied: dict[str, bytes] = {}             # id -> digest of its text: the texts would not fit in RAM
+    for cid, text in _iter_union(files):
+        if cid in members and cid not in supplied:
+            supplied[cid] = _text_digest(text)
+    if members - supplied.keys():
+        lost = sorted(members - supplied.keys())
         raise ReembedError(
             f"{len(lost)} of {len(members)} ids in {source_name!r} are in none of the chunk files "
             f"({', '.join(f.name for f in files)}), so their text cannot be re-embedded. First "
             f"{min(50, len(lost))}: {lost[:50]}. Nothing was written.")
-    del supplied
 
     present = set(iter_ids(client.get_collection(target), PAGE)) if exists else set()
     stale = sorted(present - members)
-    todo = members - present
+    # A chunk can keep its id when its text is edited (a canvas node, a note beyond its first
+    # 500 characters): such a row is embedded again.
+    edited: set[str] = set()
+    for page in _pages(sorted(present & members)):
+        got = client.get_collection(target).get(ids=page, include=["documents"])
+        edited |= {i for i, text in zip(got["ids"], got["documents"])
+                   if text is None or _text_digest(text) != supplied[i]}
+    del supplied
+    todo = (members - present) | edited
+    kept = len(present) - len(stale) - len(edited)
     dimension = (sidecar["dimension"] if sidecar else
                  embedder.dimension() or len(embedder.embed_documents(["dimension probe"])[0]))
     twin = target + HYPE_SUFFIX if role == "chunks" else None
@@ -182,14 +204,15 @@ def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None
         write_sidecar(chroma_dir, target, data)
         return data
 
-    write("building", len(present) - len(stale))          # BEFORE the collection exists
+    write("building", kept)                               # BEFORE the collection exists
     col = client.get_or_create_collection(target, metadata={"hnsw:space": "cosine"})
     for page in _pages(stale):
         col.delete(ids=page)
-    progress(f"{target}: {len(present) - len(stale)} already embedded, {len(todo)} to go"
+    progress(f"{target}: {kept} already embedded, {len(todo)} to go"
+             + (f" ({len(edited)} because the text changed)" if edited else "")
              + (f", {len(stale)} pruned (no longer in {source_name})" if stale else ""))
 
-    # ---- pass 2: embed what is missing, a batch at a time ----
+    # ---- pass 2: embed what is missing or edited, a batch at a time ----
     done = text_drift = batches = 0
     batch_size = embedder.batch_size
     emitted: set[str] = set()
@@ -212,7 +235,7 @@ def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None
         batches += 1
         batch.clear()
         if batches % CHECKPOINT_BATCHES == 0:
-            write("building", len(present) - len(stale) + done)
+            write("building", kept + done)
             rate = done / (time.perf_counter() - started)
             progress(f"embedded {done}/{len(todo)} ({100 * done // len(todo)}%) · "
                      f"{rate:.1f} chunks/s · ETA {(len(todo) - done) / rate / 60:.0f} min")
@@ -233,9 +256,10 @@ def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None
         have = col.get(ids=page, include=["metadatas"])
         have_by_id = dict(zip(have["ids"], have["metadatas"]))
         changed = [(i, m) for i, m in zip(want["ids"], want["metadatas"])
-                   if m and have_by_id.get(i) != m]
+                   if (have_by_id.get(i) or {}) != (m or {})]
         if changed:
-            col.update(ids=[i for i, _ in changed], metadatas=[m for _, m in changed])
+            col.update(ids=[i for i, _ in changed],
+                       metadatas=[replacing_meta(m or {}, have_by_id.get(i)) for i, m in changed])
             synced += len(changed)
 
     # ---- never "complete" on faith ----
@@ -249,13 +273,21 @@ def rebuild_into(cfg: Config, target: str, embedder, *, limit: int | None = None
                              min_cosine=float(cfg.get("embedding.verify.min_cosine", 0.99)))
     seconds = time.perf_counter() - started
     build = {"seconds": round(seconds, 1), "chunks_per_s": round(done / seconds, 2) if done else 0,
-             "embedded": done, "skipped_present": len(present) - len(stale), "pruned": len(stale),
+             "embedded": done, "skipped_present": kept, "pruned": len(stale),
              "metadata_synced": synced, "text_drift": text_drift, "limited_to": limit}
     hype = {"mode": "none", "collection": twin, "count": 0} if twin else None   # deferred: not re-embedded
     dimension = stored_dimension(col)
     if limit:                                  # a smoke subset must stay unservable
         return write("building", col.count(), hype=hype, verified=verified, build=build,
                      source_digest=ids_digest(members))
+    # The console can append or delete while this runs, which takes hours.
+    now = set(iter_ids(source, PAGE, where=where))
+    if now != all_ids:
+        write("building", col.count())
+        again = ("Run main.py graph-embed again (it rebuilds from scratch)." if role == "graph" else
+                 "Run the same command again: it embeds only the rest.")
+        raise ReembedError(f"{source_name!r} changed while this ran ({len(now - all_ids)} added, "
+                           f"{len(all_ids - now)} removed), so {target!r} is left as 'building'. {again}")
     return write("complete", col.count(), hype=hype, verified=verified, build=build,
                  source_digest=ids_digest(members))
 

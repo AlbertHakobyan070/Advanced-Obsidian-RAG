@@ -127,7 +127,7 @@ def test_route_503_when_graph_off_and_400_for_max_sources(monkeypatch):
     rag.graph = SimpleNamespace(enabled=False, file_type="canvas")
     api = _route(monkeypatch, rag, {"evidence_pack": {"top_k": 7, "include_text": 3,
                                                       "max_sub_questions": 2}})
-    assert set(api._WALK_FIELDS) == WALK_KEYS
+    assert set(api._WALK_FIELDS) | {"maps"} == WALK_KEYS         # maps: the bench's switch, not a request field
 
     with pytest.raises(HTTPException) as exc_info:
         api.evidence_pack(api.EvidencePackIn(q="x", graph=True))
@@ -152,7 +152,7 @@ def test_route_503_when_graph_off_and_400_for_max_sources(monkeypatch):
     rag.calls.clear()
     api.evidence_pack(api.EvidencePackIn(q="x", graph=True, bridges=True, top_k=2, include_text=0))
     (_, graph, kw), = rag.calls
-    assert graph == {**{k: None for k in WALK_KEYS}, "bridges": True} and kw["top_k"] == 2
+    assert graph == {**{k: None for k in api._WALK_FIELDS}, "bridges": True} and kw["top_k"] == 2
 
 
 def test_blank_edge_labels_are_refused_by_the_request_model():

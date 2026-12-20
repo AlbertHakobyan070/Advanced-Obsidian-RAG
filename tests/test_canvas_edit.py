@@ -218,7 +218,8 @@ def vault(management_module, monkeypatch, tmp_path):
     (v / "Maps" / "note.md").write_text("x", encoding="utf-8")
     monkeypatch.setattr(m, "_vault_root", lambda: v)
     monkeypatch.setattr(m, "CFG", Config({"canvas": {"backup_dir": str(tmp_path / "bk")},
-                                          "parser": {"vault_path": str(v)}}, tmp_path))
+                                          "parser": {"vault_path": str(v)},
+                                          "paths": {"chroma_dir": str(tmp_path / "chroma")}}, tmp_path))
     monkeypatch.setattr(m, "_indexed_as", lambda rel: {})
     return m, v, tmp_path / "bk"
 
@@ -289,7 +290,7 @@ def test_a_backup_dir_inside_the_vault_is_refused(vault, monkeypatch, tmp_path):
 
 # ---- re-index -------------------------------------------------------------------
 
-def test_reindex_removes_old_rows_then_queues_a_scoped_run(vault, monkeypatch):
+def test_reindex_queues_a_scoped_run_and_removes_nothing_itself(vault, monkeypatch):
     m, v, _ = vault
     monkeypatch.setattr(m, "_indexed_as", lambda rel: {
         "Maps/m.canvas": {"chunks": 2, "jsonls": ["canvas_chunks.jsonl"]}})
@@ -308,8 +309,10 @@ def test_reindex_removes_old_rows_then_queues_a_scoped_run(vault, monkeypatch):
             return {}
     monkeypatch.setattr(m, "enqueue", J)
     r = m.canvas_reindex(m.CanvasPathIn(path="Maps/m.canvas"))
-    assert r["ok"] and [c[0] for c in calls] == ["chroma", "jsonl", "job", "job"]
-    kind, prm = calls[2][1], calls[2][2]
+    assert r["ok"] and [c[0] for c in calls] == ["job", "job"]
+    assert r["will_replace"] == [{"source_file": "Maps/m.canvas", "chunks": 2, "jsonls": ["canvas_chunks.jsonl"]}]
+    assert calls[1][1:] == ("index_append", {"file": r["output"], "replace": True})
+    kind, prm = calls[0][1], calls[0][2]
     assert kind == "ingest_canvas" and prm["include_path"] == "Maps/m.canvas"
     assert Path(prm["output"]).name.startswith("canvas_edit_m_")
     # and the lane's own guard accepts it (not the canonical canvas_chunks.jsonl)
@@ -370,49 +373,6 @@ def test_reindex_refuses_while_a_collection_is_building(building_store):
     assert "building" in err and "obsidian_vault_eg2_l1024" in err
     assert queued == []                                  # nothing was deleted, nothing queued
     assert [col.count() for col in cols] == [1, 1]
-
-
-def test_reindex_says_so_when_a_chunk_file_cannot_be_rewritten(vault, monkeypatch):
-    """Chroma has already lost the rows by then: a 500 or a "nothing changed" would lie."""
-    m, v, _ = vault
-    monkeypatch.setattr(m, "_indexed_as", lambda rel: {
-        "Maps/m.canvas": {"chunks": 2, "jsonls": ["canvas_chunks.jsonl"]}})
-    monkeypatch.setattr(m, "_chroma_delete_by_source", lambda s: 2)
-
-    def locked(sources, names):
-        raise PermissionError(13, "Access is denied")
-    monkeypatch.setattr(m, "_jsonl_remove_sources", locked)
-    queued = []
-    monkeypatch.setattr(m, "enqueue", lambda *a, **k: queued.append(a))
-
-    r = m.canvas_reindex(m.CanvasPathIn(path="Maps/m.canvas"))
-
-    body = json.loads(r.body)
-    assert r.status_code == 409 and body["ok"] is False and body["chroma_deleted"] == 2
-    assert "ALREADY deleted" in body["error"] and "repeat" in body["error"]
-    assert "nothing changed" not in body["error"]
-    assert queued == []                                  # the REPLACE did not complete
-
-
-def test_reindex_says_a_failed_chroma_delete_may_have_reached_other_collections(vault, monkeypatch):
-    """REGRESSION (review T10): the delete takes the other collections before the active one,
-    so a failure there leaves rows already gone: "nothing changed" was false."""
-    m, v, _ = vault
-    monkeypatch.setattr(m, "_indexed_as", lambda rel: {
-        "Maps/m.canvas": {"chunks": 2, "jsonls": ["canvas_chunks.jsonl"]}})
-
-    def failed(sources):
-        raise RuntimeError("database is locked")
-    monkeypatch.setattr(m, "_chroma_delete_by_source", failed)
-    queued = []
-    monkeypatch.setattr(m, "enqueue", lambda *a, **k: queued.append(a))
-
-    r = m.canvas_reindex(m.CanvasPathIn(path="Maps/m.canvas"))
-
-    body = json.loads(r.body)
-    assert r.status_code == 500 and body["ok"] is False and "database is locked" in body["error"]
-    assert "nothing changed" not in body["error"] and "Repeat the same request" in body["error"]
-    assert queued == []
 
 
 def test_the_graph_tab_offers_no_canvas_the_lane_prunes(vault, monkeypatch, tmp_path):

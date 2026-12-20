@@ -46,7 +46,7 @@ log = get_logger(__name__)
 
 RERANK_MODES = ("cross_encoder", "http", "lexical", "none", "laya")
 
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_TOKEN_RE = re.compile(r"\w+")
 
 # How a rerank instruction is joined to the question before scoring.
 #

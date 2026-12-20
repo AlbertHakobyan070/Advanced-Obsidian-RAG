@@ -7,7 +7,8 @@ and the records (state.json):
   modified   a record, and the sha256 differs
   unknown    indexed with no record; touched_since_ingest when its mtime is later than every
              JSONL holding its rows (can under-report, never over-report)
-  new        on disk, not indexed
+  new        on disk, not indexed; not listed under parser.skip_roots, which no ingest lane
+             reads, unless the scope names a folder
   missing    indexed (or recorded), not on disk
   moved      missing, and a new file holds the bytes of its record (moved_to; the fix is
              main.py relocate)
@@ -302,8 +303,15 @@ def scan(cfg, scope: str = "all", indexed_only: bool = False, label: str | None 
             else:
                 e["state"] = "modified"
         files[k] = e
+    def roots(key):
+        return set() if folders else {str(r).lower() for r in (cfg.get(key) or [])}
+    skip_roots = roots("parser.skip_roots")                 # code.skip_roots, when set, replaces it there
+    code_roots = skip_roots if cfg.get("code.skip_roots") is None else roots("code.skip_roots")
     for dk, (rel, size, mt) in new.items():
-        files[dk] = {"source_file": rel, "lane": lane_of(None, rel, exts), "chunks": 0, "indexed": None,
+        lane = lane_of(None, rel, exts)
+        if "/" in rel and rel.split("/", 1)[0].lower() in (code_roots if lane == "code" else skip_roots):
+            continue                    # only the row: a moved file is still looked for there (below)
+        files[dk] = {"source_file": rel, "lane": lane, "chunks": 0, "indexed": None,
                      "path": rel, "state": "new", "size": size, "mtime_ns": mt}
     by_size: dict[int, list[str]] = {}
     for rel, size, _mt in new.values():
@@ -318,7 +326,8 @@ def scan(cfg, scope: str = "all", indexed_only: bool = False, label: str | None 
                 files[k].update(state="moved", moved_to=rel)
                 break
     for k, paths in twins.items():
-        files[k]["twins"] = sorted(paths)
+        if k in files:                  # not one of a skipped folder: it has no row
+            files[k]["twins"] = sorted(paths)
     if indexed_only:
         files = {k: e for k, e in files.items() if e["state"] != "new"}
 

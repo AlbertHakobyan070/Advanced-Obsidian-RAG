@@ -15,16 +15,18 @@ report compares.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 
-from eval.bench.questions import _retry_locked
 from src.ocr_studio.engines import ENGINES
 from src.ocr_studio.render import validate_ops
+from src.utils.atomic_io import _replace, _swap_error
 
 REGION_TYPES = ("text", "table", "formula", "figure", "ignore")
 REGION_STATUS = ("todo", "done", "error")
@@ -76,14 +78,26 @@ def check_figures(page: dict, root: Path) -> None:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    """Temp file + replace, retried while Windows holds the target open."""
+    """Temp file, fsync, replace (retried while Windows holds the target open). Without the sync the
+    rename can reach the disk before the data, and a power cut then leaves an empty file. Not
+    atomic_io.atomic_open: that keeps its temp file when the swap fails, under a name the next save
+    on the same thread needs, and is refused. The console's threads are reused, and its caller still
+    has the bytes: so a name of its own for every call, deleted whatever happens."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:12]}.tmp")
+    f = open(tmp, "xb")
     try:
-        tmp.write_bytes(data)
-        _retry_locked(os.replace, tmp, path)
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            _replace(tmp, path)
+        except OSError as e:
+            raise _swap_error(e, tmp, path, kept=False) from e
     finally:
-        tmp.unlink(missing_ok=True)
+        with contextlib.suppress(PermissionError):      # the temp file itself is held: the swap error says more
+            tmp.unlink(missing_ok=True)
 
 
 def empty_page() -> dict:

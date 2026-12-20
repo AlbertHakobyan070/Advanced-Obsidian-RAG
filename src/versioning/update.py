@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import time
 from collections import Counter
 from pathlib import Path
 
@@ -120,11 +118,12 @@ def _label(key, v):
 
 def _carry(rows: list[dict], stored: dict) -> list[str]:
     """carry_labels: each label the indexed rows hold by majority goes onto every new row.
-    One line per difference from what the parse said."""
+    One line per difference from what the parse said. An empty label is none: an untagged
+    document is stored with tags "", and carrying that dropped the first tag written into it."""
     changes = []
     for key in LABEL_KEYS:
         value = Counter(_label(key, m.get(key)) for _t, m in stored.values()).most_common(1)[0][0]
-        if value is None:
+        if not value:
             continue
         diff = Counter(_label(key, r["metadata"].get(key)) for r in rows)
         diff.pop(value, None)
@@ -336,11 +335,7 @@ def _swap_jsonl(path: Path, drop, rows: list[dict]) -> int:
                 out.flush()
                 os.fsync(out.fileno())
         if n or rows:
-            bak = path.with_name(f"{path.name}.versions-{time.strftime('%Y%m%d-%H%M%S')}.bak")
-            if bak.exists():
-                raise FileExistsError(f"{bak} exists: {path.name} was rewritten twice inside one second. "
-                                      f"Retry in a second; {path.name} is as it was.")
-            shutil.copy2(path, bak)
+            index_ops.backup_jsonl(path, "versions")
             try:
                 _replace(tmp, path)             # atomic_io's retries: index_ops.rewrite_jsonl says why
             except OSError as e:                # the finally below deletes tmp: say so
@@ -483,9 +478,8 @@ def update(cfg, files=None, all_modified: bool = False, allow_unknown: bool = Fa
     # -- 3. the active collection
     stored_meta = {i: m for d in docs for i, (_t, m) in d["stored"].items()}
 
-    def payload(r):                     # Chroma merges metadata: a key the parse dropped is deleted by None
-        new = E.Embedder._clean_meta(r["metadata"])
-        return {**{k: None for k in stored_meta.get(r["doc_id"], {}) if k not in new}, **new}
+    def payload(r):
+        return index_ops.replacing_meta(E.Embedder._clean_meta(r["metadata"]), stored_meta.get(r["doc_id"]))
 
     bs = int(getattr(embedder, "batch_size", 100) or 100)
     for k in range(0, len(embeds), bs):
@@ -713,7 +707,11 @@ def record_append(cfg, jsonl: Path, started_ns: int) -> str | None:
     ingest that wrote the JSONL (it read the files after that) keeps an edit made while that
     ingest ran from being recorded. Given a later time, such as the index process's own start,
     the cutoff is the JSONL's mtime, when the ingest finished writing, and a file edited after
-    the ingest read it but before then is recorded with bytes its rows did not come from."""
+    the ingest read it but before then is recorded with bytes its rows did not come from.
+
+    A row marked `kept` is from an earlier run: its ingest could not read the file this time, or
+    not those pages of it (lane_guard.keep_failed_rows, keep_unread_pages). A source with any such
+    row gets no record: the index does not hold the file's present bytes, or not all of them."""
     if not cfg.get("versioning.enabled", False):
         return None
     require_enabled(cfg)                # on: the whole block must be valid
@@ -721,10 +719,15 @@ def record_append(cfg, jsonl: Path, started_ns: int) -> str | None:
     jsonl = Path(jsonl)
     cutoff = min(started_ns, jsonl.stat().st_mtime_ns)
     sources: dict[str, tuple] = {}
+    kept = {}
     for rec in iter_jsonl_records(jsonl):
         m = (rec.get("metadata") or {}) if isinstance(rec, dict) else {}
         if m.get("source_file"):
             sources.setdefault(norm_key(m["source_file"]), (str(m["source_file"]), m.get("file_type")))
+            if rec.get("kept"):
+                kept[norm_key(m["source_file"])] = str(m["source_file"])
+    for key in kept:
+        del sources[key]
     vault, exts = vault_root(cfg), lane_exts(cfg)
     fps, late, absent = {}, [], []
     for key, (sf, ftype) in sources.items():
@@ -746,6 +749,9 @@ def record_append(cfg, jsonl: Path, started_ns: int) -> str | None:
     msg = f"versioning: recorded {len(fps)} of {len(sources)} source(s)"
     if late:
         msg += f"; {len(late)} edited since their ingest got no record (e.g. {late[0]})"
+    if kept:
+        msg += (f"; {len(kept)} with chunks kept from an earlier ingest got no record "
+                f"(e.g. {next(iter(kept.values()))})")
     if absent:
         msg += f"; {len(absent)} not found in the vault (e.g. {absent[0]})"
     return msg

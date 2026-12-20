@@ -332,7 +332,7 @@ def sets_lock(sets_dir):
             try:
                 age = time.time() - path.stat().st_mtime
             except FileNotFoundError:
-                continue                                 # released between the two calls
+                age = 0.0          # released between the two calls, or never creatable: wait, then time out
             if age > _LOCK_STALE:
                 # ponytail: two writers finding the same dead lock can both take it;
                 # fine for a few local writers, an OS file lock if that ever matters
@@ -341,8 +341,8 @@ def sets_lock(sets_dir):
             if time.monotonic() > deadline:
                 raise TimeoutError(
                     f"could not take {path} within {_LOCK_TIMEOUT:.0f} s: another writer of "
-                    f"the question sets holds it. Delete the file if no bench command or "
-                    f"console save is running.")
+                    f"the question sets holds it, or the folder cannot be written. Delete the "
+                    f"file if no bench command or console save is running.")
             time.sleep(0.05)
             continue
         try:

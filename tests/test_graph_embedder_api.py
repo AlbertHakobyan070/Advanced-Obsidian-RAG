@@ -85,7 +85,8 @@ def vault(management_module, monkeypatch, tmp_path):
     (v / "Maps" / "m.canvas").write_text(json.dumps(CANVAS), encoding="utf-8")
     monkeypatch.setattr(m, "_vault_root", lambda: v)
     monkeypatch.setattr(m, "CFG", Config({"canvas": {"backup_dir": str(tmp_path / "bk")},
-                                          "parser": {"vault_path": str(v)}}, tmp_path))
+                                          "parser": {"vault_path": str(v)},
+                                          "paths": {"chroma_dir": str(tmp_path / "chroma")}}, tmp_path))
     monkeypatch.setattr(m, "_indexed_as", lambda rel: {
         "Maps/m.canvas": {"chunks": 1, "jsonls": ["canvas_chunks.jsonl"]}})
     calls = []
@@ -140,7 +141,7 @@ def test_reindex_queues_graph_embed_third_only_when_configured(vault, tmp_path):
     _on_disk(m, tmp_path, {"graph.embedding_provider": "eg2"})
     r = m.canvas_reindex(m.CanvasPathIn(path="Maps/m.canvas"))
     assert [j["kind"] for j in r["jobs"]] == ["ingest_canvas", "index_append", "graph_embed"]
-    assert [c[0] for c in calls] == ["chroma", "jsonl", "job", "job", "job"]
+    assert [c[0] for c in calls] == ["job", "job", "job"]
     assert calls[-1][2][-1] == "graph-embed"
     assert r["note"] == "restart serve_api (:8051) once the graph_embed job finishes."
 

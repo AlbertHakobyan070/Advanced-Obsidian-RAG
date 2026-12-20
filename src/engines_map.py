@@ -133,7 +133,7 @@ def _embeddings(p: dict) -> list[Option]:
         if c["status"] == "complete":
             built_with.add(c["provider"])
         else:
-            unavailable = f"an unfinished re-embed by {built}: finish it first"
+            unavailable = f"an unfinished re-embed or full build by {built}: finish it first"
         mismatch = None
         if c["diff"]:
             mismatch = (f"built by {built}, but the configured embedder is {p['model']} "

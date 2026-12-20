@@ -168,6 +168,7 @@ def test_stats_reports_latency_per_endpoint_and_stage(monkeypatch):
                  "timings": {"retrieval": {"rerank": 90.0}, "generation": None}})
     monkeypatch.setattr(serve_api, "_HISTORY", hist)
     monkeypatch.setitem(serve_api._STATE, "stats", {"chunks": 1})
+    monkeypatch.setattr(serve_api, "_current_config", dict)
 
     lat = serve_api.stats()["latency"]["by_endpoint"]
     assert lat["/search"]["calls"] == 3
@@ -182,4 +183,5 @@ def test_stats_latency_is_empty_before_any_call(monkeypatch):
     import serve_api
     monkeypatch.setattr(serve_api, "_HISTORY", deque(maxlen=50))
     monkeypatch.setitem(serve_api._STATE, "stats", {"chunks": 1})
+    monkeypatch.setattr(serve_api, "_current_config", dict)
     assert serve_api.stats()["latency"]["by_endpoint"] == {}

@@ -412,6 +412,10 @@ def _lane_output(lane: str, prm: dict, scope: tuple[str, ...]) -> list[str]:
     return ["--output", out] if out else []
 
 
+_COMMA_REFUSAL = ("a source file with a comma cannot pass `main.py versions --files a,b`; select it with "
+                  "all_modified / all_unknown, or rename it")
+
+
 def _build_argv(kind: str, prm: dict) -> list[str]:
     py = sys.executable
     if kind == "ingest_pdfs":
@@ -597,8 +601,13 @@ def _build_argv(kind: str, prm: dict) -> list[str]:
             argv += ["--ocr-pages", str(prm["ocr_pages"])]
         return argv
     if kind == "index_append":
+        # replace: the file is the whole of each document it holds (canvas re-index, OCR Studio's
+        # replace). A real boolean only: the string "false" must not remove rows.
+        replace = prm.get("replace", False)
+        if not isinstance(replace, bool):
+            raise ValueError(f"index_append replace must be true or false, got {replace!r}")
         return [py, "main.py", "index", "--append",
-                _vault_data_path(str(prm.get("file", "")))]
+                _vault_data_path(str(prm.get("file", "")))] + (["--replace"] if replace else [])
     if kind == "index_rebuild":
         # DESTRUCTIVE in effect: `main.py index` deletes the dense collection
         # and rebuilds both indexes from chunks.jsonl ALONE, so every appended
@@ -710,8 +719,7 @@ def _build_argv(kind: str, prm: dict) -> list[str]:
         files = [files] if isinstance(files, str) else [str(f).strip() for f in files if str(f).strip()]
         comma = [f for f in files if "," in f]
         if comma:
-            raise ValueError(f"{comma[0]!r}: a source file with a comma cannot pass `main.py versions --files "
-                             f"a,b`; select it with all_modified / all_unknown, or rename it")
+            raise ValueError(f"{comma[0]!r}: {_COMMA_REFUSAL}")
         every = "all_unknown" if kind == "versions_adopt" else "all_modified"
         if bool(files) == bool(prm.get(every)):
             raise ValueError(f"{kind} takes source_files or {every}: true, exactly one of the two")
@@ -998,6 +1006,18 @@ def _skip_if_blocked(job: Job) -> bool:
     return True
 
 
+def _other_vault(job: Job) -> str | None:
+    """The vault config.yaml names now, when it is not the one `job` was queued for; None when the
+    job may run. Its command holds paths of the vault this console started on, and its process reads
+    config.yaml as it starts: after a switch (or a vault path saved in Settings) with no restart, it
+    would put one vault's chunks into the other's index. Both sides are expanded, so a container's
+    ${RAG_HOST_HOME} is the same vault. A job with no vault on record has nothing to compare."""
+    if not job.vault:
+        return None
+    now = str(load_config(ROOT / "config.yaml").get("parser.vault_path") or "")
+    return None if _norm_vault(now) == _norm_vault(job.vault) else now
+
+
 def _killed_note(rc: int) -> str | None:
     """A job killed with SIGKILL leaves no traceback: its log just stops. Say why."""
     if rc != -9:
@@ -1028,6 +1048,14 @@ def _worker() -> None:
             with open(job.log_file, "ab") as lf:
                 lf.write((" ".join(job.argv) + "\n\n").encode())
                 lf.flush()
+                if (now := _other_vault(job)) is not None:
+                    lf.write(f"[manage_api] skipped, nothing ran: this job was queued for the vault "
+                             f"{job.vault}, and config.yaml now names {now or 'no vault'}. Restart the "
+                             f"console to work on that one, or switch back and retry this job.\n".encode())
+                    with _jobs_lock:
+                        if job.status != "cancelled":
+                            job.status = "skipped"
+                    continue                # the finally below records it
                 # Child stdout is this log FILE, so Python would pick the
                 # locale codepage (cp1251 here) and crash on emoji/box-drawing
                 # output from main.py. Force UTF-8 for every job subprocess.
@@ -1082,8 +1110,13 @@ def _worker() -> None:
                     and job.kind in _INDEX_CHANGING_KINDS):
                 try:
                     auto = load_config().get("webui.auto_restart_rag", False)
-                except Exception:
+                except Exception as e:
                     auto = False
+                    try:
+                        with open(job.log_file, "ab") as lf:
+                            lf.write(f"\n[manage_api] auto-restart skipped: config.yaml could not be read ({e})\n".encode())
+                    except OSError:
+                        pass
                 if _wants_rag_restart(job, auto):
                     try:
                         info = _restart_rag_api()
@@ -1161,6 +1194,21 @@ def _collection():
     return client.get_collection(COLLECTION)
 
 
+def _store_building() -> JSONResponse | None:
+    """The 409 for a store with a collection being built (or a fingerprint that cannot be read)."""
+    chroma_dir = CFG.path("paths.chroma_dir")
+    try:
+        index_ops.refuse_if_building(chroma_dir, persistent_client(chroma_dir))
+    except index_ops.StoreBusy as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
+    return None
+
+
+def _will_replace(indexed: dict[str, dict]) -> list[dict]:
+    """What a queued replace will take out once its new rows are in: the document as indexed now."""
+    return [{"source_file": sf, "chunks": d["chunks"], "jsonls": d["jsonls"]} for sf, d in indexed.items()]
+
+
 def _chroma_delete_by_source(source_files: set[str]) -> int:
     """Exact-match delete on metadata.source_file from EVERY collection in the store:
     the active one, the eg2 re-embeds, the HyPE questions and the graph twin (contract
@@ -1172,18 +1220,7 @@ def _chroma_delete_by_source(source_files: set[str]) -> int:
     chroma_dir = CFG.path("paths.chroma_dir")
     client = persistent_client(chroma_dir)
     index_ops.refuse_if_building(chroma_dir, client)
-    active = client.get_collection(COLLECTION)
-    others = [c.name for c in client.list_collections() if c.name != COLLECTION]
-    sources = sorted(source_files)
-    counts: dict[str, int] = {}
-    for name in others + [COLLECTION]:
-        col = active if name == COLLECTION else client.get_collection(name)
-        counts[name] = 0
-        for k in range(0, len(sources), 100):
-            ids = col.get(where={"source_file": {"$in": sources[k:k + 100]}}, include=[])["ids"]
-            for j in range(0, len(ids), PAGE):
-                col.delete(ids=ids[j:j + PAGE])
-            counts[name] += len(ids)
+    counts = index_ops.delete_sources(client, COLLECTION, source_files)
     log.info("deleted by source_file, per collection: %s", counts)
     return counts[COLLECTION]
 
@@ -1543,7 +1580,7 @@ def doc_preview(source_file: str, n: int = 3) -> dict:
 
 
 def _index_writers_busy() -> list[Job]:
-    """The queued or running jobs a document delete must wait for, and why each kind is here.
+    """The queued or running jobs a document delete or retag must wait for, and why each kind is here.
 
     Queued or running, as each writes what the delete rewrites and so undoes it:
       index_append      re-upserts its file's rows, then rebuilds the sparse index from the JSONLs
@@ -1575,6 +1612,19 @@ def _index_writers_busy() -> list[Job]:
                         "build_hype", "graph_embed"))]
 
 
+def _writers_busy_answer(what: str, done: str, readers: bool = True) -> JSONResponse | None:
+    """The 409 a delete or a retag gives while _index_writers_busy names a job, else None.
+    readers=False: not for the jobs that only read (a running rebuild_* or build_tantivy)."""
+    busy = [j for j in _index_writers_busy()
+            if readers or not (j.kind.startswith("rebuild_") or j.kind == "build_tantivy")]
+    if not busy:
+        return None
+    return JSONResponse({"ok": False, "error": (
+        f"{', '.join(f'job {j.id} ({j.kind}, {j.status})' for j in busy)} writes the index, and "
+        f"would undo a {what} made now. Wait for it to finish (or cancel it), then repeat. "
+        f"Nothing was {done}.")}, status_code=409)
+
+
 @app.post("/api/documents/delete")
 def documents_delete(body: DeleteIn) -> dict:
     """
@@ -1588,12 +1638,8 @@ def documents_delete(body: DeleteIn) -> dict:
     # Refused (409) while an index-writing job is queued or running too, before anything is
     # touched: such a job undoes the delete (_index_writers_busy names the kinds, and why each).
     # refuse_if_building covers the re-embeds.
-    busy = _index_writers_busy()
-    if busy:
-        return JSONResponse({"ok": False, "error": (
-            f"{', '.join(f'job {j.id} ({j.kind}, {j.status})' for j in busy)} writes the index, and "
-            f"would undo a delete made now. Wait for it to finish (or cancel it), then repeat. "
-            f"Nothing was deleted.")}, status_code=409)
+    if busy := _writers_busy_answer("delete", "deleted"):
+        return busy
     targets = {s for s in body.source_files if s}
     keep = {n.lower() for n in body.keep_jsonls}
     unknown = sorted(keep - {p.name.lower() for p in chunk_files()})
@@ -1676,8 +1722,13 @@ def documents_retag(body: RetagIn) -> dict:
          failure leaves the served one as it was and a retry heals,
       3. optional queued rebuild_bm25 (the sparse payload carries its own
          metadata copy — without it, tag boosts won't see sparse-lane hits).
-    Refused (409), before anything is written, while a collection is mid re-embed.
+    Refused (409), before anything is written, while a collection is mid re-embed or an
+    index-writing job is queued or running (it would write the old labels back). Not for a
+    running rebuild_bm25, which a retag queues itself and which only reads: if it holds a chunk
+    file open, the rewrite gives up (409) before Chroma is touched, and a retry heals.
     """
+    if busy := _writers_busy_answer("retag", "changed", readers=False):
+        return busy
     targets = {s for s in body.source_files if s}
     set_domain = body.domain.strip().lower() if body.domain else None
     set_course = body.course.strip() if body.course and body.course.strip() else None
@@ -1703,10 +1754,8 @@ def documents_retag(body: RetagIn) -> dict:
     from src.embeddings.sidecar import role_for
     chroma_dir = CFG.path("paths.chroma_dir")
     client = persistent_client(chroma_dir)
-    try:
-        index_ops.refuse_if_building(chroma_dir, client)
-    except index_ops.StoreBusy as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
+    if building := _store_building():
+        return building
     client.get_collection(COLLECTION)          # the served collection must exist: raises
     names = [c.name for c in client.list_collections()
              if c.name != COLLECTION and role_for(CFG, c.name) != "hype"] + [COLLECTION]
@@ -1721,8 +1770,14 @@ def documents_retag(body: RetagIn) -> dict:
         changed_meta[str(rec.get("doc_id", ""))] = rec["metadata"]
         return rec
 
-    rows_changed = sum(rewrite_jsonl(p, fix, tag="retag")
-                       for p in chunk_files() if p.name in jsonl_names)
+    try:
+        rows_changed = sum(rewrite_jsonl(p, fix, tag="retag")
+                           for p in chunk_files() if p.name in jsonl_names)
+    except OSError as e:
+        return JSONResponse({"ok": False, "error": (
+            f"A chunk file could not be rewritten ({type(e).__name__}: {e}); a running rebuild may "
+            f"hold it open. The index still has the old labels, but other chunk files may have the "
+            f"new ones already: retag again once that job has finished.")}, status_code=409)
 
     # Chroma metadata update (paged; only ids that actually exist there —
     # known dedup means a few JSONL rows never got vectors).
@@ -1902,7 +1957,8 @@ def jobs_provenance() -> dict:
         except Exception:
             continue
         out = rec.get("output")
-        if out:
+        # An append carries the file it READ as its output: it cannot make that file again.
+        if out and rec.get("kind") != "index_append":
             by_output.setdefault(out, []).append(rec)
 
     recorded, unrecorded = [], []
@@ -2009,6 +2065,7 @@ def jobs_retry(jid: str) -> dict:
     index_append upserts deterministic ids, so its committed dense half is
     never duplicated; rebuild_bm25 is derived from the JSONLs). A new job id
     and log file are created; the failed job's log stays for the post-mortem.
+    A job queued for another vault than this console's is a 409.
     """
     job = _JOBS.get(jid)
     if not job:
@@ -2017,6 +2074,15 @@ def jobs_retry(jid: str) -> dict:
         return JSONResponse({"ok": False,
                              "error": f"job is {job.status} — only failed/"
                                       f"cancelled/skipped jobs can be retried"},
+                            status_code=409)
+    # Its parameters are relative to the vault it was queued for, and enqueue would stamp the new
+    # job with the one this console runs on, so the worker's own check (_other_vault) lets it run.
+    here = str(CFG.get("parser.vault_path") or "")
+    if job.vault and _norm_vault(job.vault) != _norm_vault(here):
+        return JSONResponse({"ok": False,
+                             "error": f"job {jid} was queued for the vault {job.vault}, and this "
+                                      f"console runs on {here or 'no vault'}: to retry it, switch back "
+                                      f"to that vault, restart the console, then retry"},
                             status_code=409)
     new = enqueue(job.kind, job.params)
     return {"ok": True, "job": new.public(), "retried_from": jid}
@@ -2231,6 +2297,10 @@ def ingest_inbox(body: InboxIngestIn) -> dict:
                              "error": "chunking must be heading|fixed|document|none"},
                             status_code=400)
     names = [f.name for f in pdfs]
+    try:
+        _files_csv(names)              # a comma in a name cannot pass --include-files
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     if not body.dest_dir:              # a destination move renames on collision; the inbox path does not
         refused = _same_path_refusal(manifest, include_rel, names)
         if refused:
@@ -2247,7 +2317,7 @@ def ingest_inbox(body: InboxIngestIn) -> dict:
         include_rel, moved_to = dest_rel, dest_rel
     params: dict[str, Any] = {"include_path": include_rel, "output": out,
                               "no_images": True,
-                              "archive_processed": body.dest_dir is None,
+                              "archive_processed": not body.dest_dir,
                               "include_files": names}
     if body.ocr_engine:
         params["ocr_engine"] = body.ocr_engine
@@ -2265,6 +2335,7 @@ def ingest_inbox(body: InboxIngestIn) -> dict:
     j2 = enqueue("index_append", {"file": out}, after=j1.id)
     return {"ok": True,
             "files": names,
+            "missing": sorted((subset or set()) - {f.name for f in pdfs} - set(non_pdfs)),
             "moved_to": moved_to,
             "non_pdfs_ignored": non_pdfs,
             "forced_past_conflicts": conflicts if body.force else [],
@@ -2513,6 +2584,7 @@ def ingest_custom(body: CustomIngestIn) -> dict:
     Guards: unknown kinds/files -> 400; already-indexed-looking files -> 409
     unless force (same stem check as the inbox lane).
     """
+    from src.ingestion.pdf_loader import parse_page_spec
     inbox = _inbox()
     vault = Path(CFG.get("pdf.vault_path") or CFG.get("parser.vault_path"))
     include_rel = inbox.relative_to(vault).as_posix()
@@ -2527,6 +2599,14 @@ def ingest_custom(body: CustomIngestIn) -> dict:
             problems.append(f"group {gi}: bad chunking {g.chunking!r}")
         if g.ocr_engine and g.ocr_engine not in ("auto", "tesseract", "paddle", "vlm", "none"):
             problems.append(f"group {gi}: bad ocr_engine {g.ocr_engine!r}")
+        # What _build_argv would refuse in the enqueue loop, after earlier groups moved and queued.
+        try:
+            if g.kind == "pdf" and g.pages:
+                parse_page_spec(g.pages)
+            if g.kind != "md":                    # an md job is scoped by path, not by a name list
+                _files_csv(g.files)
+        except ValueError as e:
+            problems.append(f"group {gi}: {e}")
         for n in g.files:
             if n not in have:
                 problems.append(f"group {gi}: {n!r} is not in the inbox")
@@ -3022,6 +3102,8 @@ def _from_vault_plan(paths: list[str], allow_unknown: bool) -> dict:
         elif lane == "pdf":
             skipped.append({"path": rel, "reason": "not refreshable yet: versioning only detects PDF "
                                                    "changes (a page-range ingest cannot be reproduced)"})
+        elif "," in key:                           # _build_argv would refuse the whole group for it
+            skipped.append({"path": rel, "reason": _COMMA_REFUSAL})
         else:
             vfiles[key] = rel
     if vfiles:
@@ -3540,10 +3622,12 @@ def km_escalate(body: KmEscalateIn):
 
 @app.get("/api/km/maps")
 def km_maps() -> dict:
-    """The active vault's finished knowledge maps, newest first."""
+    """The active vault's finished knowledge maps, newest first; maps_skipped names each one
+    that could not be read ({map, reason})."""
     from src.knowledge_map import staged
-    staging = _km_staging()
-    return {"ok": True, "staging": str(staging), "maps": staged.list_maps(staging)}
+    staging, skipped = _km_staging(), []
+    return {"ok": True, "staging": str(staging), "maps": staged.list_maps(staging, skipped),
+            "maps_skipped": skipped}
 
 
 @app.get("/api/km/maps/canvas")
@@ -3724,12 +3808,11 @@ def canvas_save(body: CanvasSaveIn) -> dict:
 def canvas_reindex(body: CanvasPathIn) -> dict:
     """Re-index ONE canvas through the scoped canvas lane.
 
-    Canvas doc_ids are keyed on node ids, so the canonical canvas_chunks.jsonl
-    still holds the OLD text under the SAME ids. Left there, the next sparse
-    rebuild (it unions the files in name order, first id wins) would serve the
-    old text while the dense index serves the new, and deleted nodes would stay
-    in both. So the canvas's rows are removed first — the /api/documents/delete
-    path — and then the scoped ingest writes its own file and appends it.
+    Only queues. The scoped ingest writes its own file, and the append after it
+    replaces (index --append --replace): once the new rows are in the dense index
+    it removes the canvas's other ones, so a deleted node does not stay and
+    canvas_chunks.jsonl does not keep the old text under the same ids. An ingest
+    that fails, is cancelled or finds nothing changes nothing.
     """
     try:
         p, rel = _canvas_file(body.path)
@@ -3756,7 +3839,7 @@ def _canvas_reindex_check(rel: str, src: Path, walked: list[str] | None = None) 
     from src.embeddings.graph_twin import configured_provider
     from src.ingestion.canvas_loader import CanvasLoader
     # A graph embedder means the twin must follow the append. A broken one
-    # (unknown, or the main embedder) is refused here, before any removal.
+    # (unknown, or the main embedder) is refused here, before anything is queued.
     graph = configured_provider(load_config()) is not None
     if graph:
         _build_argv("graph_embed", {})
@@ -3799,7 +3882,7 @@ def _canvas_reindex_check(rel: str, src: Path, walked: list[str] | None = None) 
 
 
 def _canvas_reindex_jobs(p: Path, rel: str, checked: tuple[int, bool] | None = None):
-    """The re-index chain for one canvas in the vault (remove its rows, scoped ingest, append,
+    """The re-index chain for one canvas in the vault (scoped ingest, append that replaces its rows,
     graph_embed when configured): a dict of what was queued, or the JSONResponse refusal.
     Shared by Make walkable (POST /api/canvas/reindex), Place and Vault → Ingest (0.37).
     `checked` = the _canvas_reindex_check result its caller already holds."""
@@ -3811,30 +3894,20 @@ def _canvas_reindex_jobs(p: Path, rel: str, checked: tuple[int, bool] | None = N
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", p.stem)[:40].strip("_") or "canvas"
     out = f"data/canvas_edit_{slug}_{doc_key(rel)[:8]}_chunks.jsonl"
     indexed = _indexed_as(rel)
-    removed = None
-    if indexed:
-        try:
-            chroma_deleted = _chroma_delete_by_source(set(indexed))
-        except index_ops.StoreBusy as e:
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
-        except Exception as e:
-            return _chroma_delete_failed(e)
-        try:
-            jsonl_removed = _jsonl_remove_sources(
-                set(indexed), {j for d in indexed.values() for j in d["jsonls"]})
-        except OSError as e:
-            return _chunk_file_locked(e, chroma_deleted)
-        removed = {"chroma_deleted": chroma_deleted, "jsonl_removed": jsonl_removed}
-        build_manifest(force=False)
+    # Not _index_writers_busy: the jobs run one after another, so a bulk re-index or a Vault to
+    # Ingest run may queue the next canvas while the first one's jobs wait.
+    if indexed and (building := _store_building()):
+        return building
     try:
         j1 = enqueue("ingest_canvas", {"include_path": rel, "output": out})
     except ValueError as e:
         return _refuse(e)
-    j2 = enqueue("index_append", {"file": out}, after=j1.id)
+    # Only with rows to replace: a replacing append refuses while ANY collection is being built.
+    j2 = enqueue("index_append", {"file": out, "replace": bool(indexed)}, after=j1.id)
     jobs = [j1.public(), j2.public()]
     if graph:
         jobs.append(enqueue("graph_embed", {}, after=j2.id).public())
-    return {"ok": True, "chunks": n, "output": out, "removed": removed, "jobs": jobs,
+    return {"ok": True, "chunks": n, "output": out, "will_replace": _will_replace(indexed), "jobs": jobs,
             "note": "restart serve_api (:8051) once the "
                     + ("graph_embed" if graph else "append") + " job finishes."}
 
@@ -3910,7 +3983,7 @@ def canvas_place(body: CanvasPlaceIn):
         return JSONResponse({"ok": False, "error": f"{rel} appeared while it was being checked: nothing was "
                              f"moved"}, status_code=409)
     if body.source == "inbox":
-        os.replace(src, target)
+        shutil.move(str(src), str(target))       # not a rename: the two can be on different drives
     else:
         shutil.copy2(src, target)
     r = _canvas_reindex_jobs(target, rel, checked)
@@ -4595,8 +4668,11 @@ def _torch_devices() -> tuple[dict, list[str]]:
 
 _YAML_KEY_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?P<key>[A-Za-z0-9_][A-Za-z0-9_.\-]*)"
-    r"(?P<pre_tail>[ \t]*:[ \t]*)(?P<val>[^#\r\n]*?)"
-    r"(?P<post>[ \t]*(?:#[^\r\n]*)?)$")
+    r"(?P<pre_tail>[ \t]*:[ \t]*)"
+    # A quoted string is read whole (its # is text); a bare value ends at whitespace + #, YAML's own
+    # rule for a comment, so `C# course` is one value.
+    r"""(?P<val>"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\r\n]|'')*'|[^\r\n]*?)"""
+    r"(?P<post>(?:[ \t]+#[^\r\n]*)?[ \t]*)$")
 
 
 def _yaml_key_index(lines: list[str]) -> list[tuple[int, str, "re.Match[str]"]]:
@@ -4676,14 +4752,16 @@ def _persist_section_keys(cfg_path: Path, changes: dict[str, Any]) -> list[str]:
         lines = text.split("\n")
         index = _yaml_key_index(lines)
         written: list[str] = []
+        expect: dict[str, Any] = {}
         for dotted, value in changes.items():
             if isinstance(value, list):         # a list setting: a JSON flow sequence, which YAML reads as is
                 sval = json.dumps([str(v) for v in value], ensure_ascii=False)
+                expect[dotted] = [str(v) for v in value]
             else:
                 sval = ("true" if value else "false") if isinstance(value, bool) else str(value)
                 if any(c in sval for c in "\r\n"):
                     raise ValueError(f"{dotted}: newlines not allowed")
-                _read_back(dotted, sval)            # a line YAML cannot read is never written
+                expect[dotted] = _read_back(dotted, sval)   # a line YAML cannot read is never written
                 sval = _yaml_scalar(sval)
             hits = [(i, m) for i, path, m in index if path == dotted]
             if not hits:
@@ -4699,7 +4777,24 @@ def _persist_section_keys(cfg_path: Path, changes: dict[str, Any]) -> list[str]:
                 + sval + m.group("post")
             written.append(dotted)
         if written:
-            atomic_write_text(cfg_path, "\n".join(lines))
+            # The edited file must parse and hold every key as sent (a block list under the key, say,
+            # would not): else nothing is replaced.
+            edited = "\n".join(lines)
+            try:
+                data = yaml.safe_load(edited)
+            except yaml.YAMLError as e:
+                raise ValueError(f"the edit left {cfg_path.name} unreadable "
+                                 f"({getattr(e, 'problem', None) or type(e).__name__}); "
+                                 f"{cfg_path.name} was not changed") from e
+            for dotted, want in expect.items():
+                node = data
+                for part in dotted.split("."):
+                    node = node.get(part) if isinstance(node, dict) else None
+                if node != want:
+                    raise ValueError(f"{dotted}: the edit did not read back as sent; "
+                                     f"{cfg_path.name} was not changed (a value written as a block "
+                                     f"list or over several lines must be edited by hand)")
+            atomic_write_text(cfg_path, edited)
         return written
 
 
@@ -4948,6 +5043,30 @@ def settings_update(body: SettingsIn) -> dict:
         # without a restart, and rewriting an identical value is harmless.
         changes[key] = sval
         restarts.add(spec["restart"])
+    # A stored address is used with whatever key a LATER choice brings: another preset, or the legacy
+    # `openai` provider (the only one that reads generation.base_url). So a new address is refused
+    # while any key could ever go to it, not only the one today's choice sends. For OCR that is
+    # pdf.vlm_ocr.api_key_env; unset, each preset's own and OPENAI_API_KEY (an empty name sends
+    # none). _provider_spec does the same for providers. Posting the stored address back stays allowed.
+    ocr_env = disk_cfg.get("pdf.vlm_ocr.api_key_env")
+    could_send = {
+        "pdf.vlm_ocr.base_url": (
+            [ocr_env] if ocr_env is not None else
+            ["OPENAI_API_KEY", *((p or {}).get("api_key_env")
+                                 for p in (disk_cfg.get("pdf.vlm_ocr_presets") or {}).values())],
+            "give OCR a variable of its own, or an empty pdf.vlm_ocr.api_key_env (no key sent) "
+            "for a local server"),
+        "generation.base_url": (["OPENAI_API_KEY"],
+                                "use a providers: entry with its own key variable instead"),
+    }
+    for key, (envs, way_out) in could_send.items():
+        if key not in changes or changes[key] == str(disk_cfg.get(key) or ""):
+            continue
+        env = next((e for e in envs if e and os.environ.get(str(e))), None)
+        if env:
+            return JSONResponse({"ok": False, "error": (
+                f"{key}: {env} holds a key, and it could be sent to the new address. In config.yaml "
+                f"first, {way_out}; then save this address")}, status_code=400)
     # A blank canvas.augment.model means unset, so it is written as null: posting
     # back the blank GET /api/settings shows over a null rewrites nothing.
     if changes.get("canvas.augment.model") == "":
@@ -5089,6 +5208,30 @@ def settings_update(body: SettingsIn) -> dict:
         refusal = str(e)
     if refusal is not None:
         return JSONResponse({"ok": False, "error": refusal}, status_code=400)
+
+    # A new vault root AND a new chunks file open another vault by hand. The files of the other
+    # lanes are not editable here: left alone they stayed the first vault's, and an ingest of the
+    # second one replaced them. They go beside the new chunks file, as the vault switch puts them.
+    # A vault root changed alone is a vault folder that moved, and keeps its files.
+    vault, chunks = changes.get("parser.vault_path"), changes.get("paths.chunks_file")
+    if (vault and chunks and _norm_vault(vault) != _norm_vault(disk_cfg.get("parser.vault_path") or "")
+            and _file_key(chunks) != _file_key(disk_cfg.get("paths.chunks_file") or "")):
+        own = Path(chunks).parent
+        if (owner := _data_folder_owner(own, vault, disk_cfg)):
+            return JSONResponse(
+                {"ok": False, "error": f"paths.chunks_file: {own.as_posix()} is where the vault {owner} keeps its "
+                                       f"chunk files, and another vault needs a folder of its own. Settings > "
+                                       f"Vaults sets one up with every file it needs."}, status_code=400)
+        lanes = _lane_vault_paths()
+        changes |= {**{k: f"{own.as_posix()}/{base}" for k, base in _VAULT_OWN_FILES.items()},
+                    **dict.fromkeys(lanes, vault)}
+        notes.append(f"another vault, so its other files go beside {chunks}: {', '.join(_VAULT_OWN_FILES)}")
+        notes += [f"{k} named {v} and now names this vault" for k, v in lanes.items()]
+        shared = [k for k in ("paths.chroma_dir", "paths.bm25_index")
+                  if _file_key(changes.get(k) or disk_cfg.get(k) or "") == _file_key(disk_cfg.get(k) or "")]
+        if shared:
+            notes.append(f"WARNING: {' and '.join(shared)} still name the index of the vault you left: give this "
+                         f"vault its own before you ingest, or both end up in one index")
 
     if not changes:
         return {"ok": True, "written": [], "note": "nothing changed", "notes": notes}
@@ -6604,6 +6747,11 @@ def ocrstudio_page_png(path: str, page: int, dpi: int = 0, ops: str = "", raw: i
                     headers={"Cache-Control": "no-store"})
 
 
+# ponytail: one lock for every page; per page if saves ever wait on each other. An engine call is
+# never made under it.
+_studio_lock = threading.Lock()
+
+
 @app.post("/api/ocrstudio/page")
 def ocrstudio_page_save(body: StudioPageIn) -> dict:
     """Save one page's regions, ops, status and OCR DPI. A deskew op with no
@@ -6621,7 +6769,8 @@ def ocrstudio_page_save(body: StudioPageIn) -> dict:
             img, _ = render.render(p, body.page, _studio_opt("preview_dpi", 110))
             ops = render.resolve_deskew(img, ops)
         data["ops"] = ops
-        saved = _studio_store().save(rel, body.page, data)
+        with _studio_lock:
+            saved = _studio_store().save(rel, body.page, data)
     except (ValueError, FileNotFoundError) as e:
         return _refuse(e)
     return {"ok": True, "page": saved, "markdown": assemble_page(saved)}
@@ -6678,8 +6827,9 @@ def ocrstudio_propose(body: StudioProposeIn) -> dict:
             chars = len((doc[body.page - 1].get_text("text") or "").strip())
             size = (doc[body.page - 1].rect.width, doc[body.page - 1].rect.height)
         scanned = chars < int(CFG.get("pdf.skip_scanned_threshold", 50))
-        regions = engines.propose(load_config(), p, body.page, body.source, scanned,
-                                  body.lang or CFG.get("pdf.ocr_language", "eng"))
+        # pdf.ocr_language is a Tesseract code. With no language the sidecar keeps pdf.paddle_ocr.lang.
+        lang = body.lang or (CFG.get("pdf.ocr_language", "eng") if body.source == "layout" else "")
+        regions = engines.propose(load_config(), p, body.page, body.source, scanned, lang)
         ops = render.validate_ops(_studio_store().load(rel, body.page).get("ops"))
         for r in regions:
             r["bbox"] = render.deskew_bbox(r["bbox"], ops, size)
@@ -6695,7 +6845,11 @@ def ocrstudio_ocr(body: StudioOcrIn) -> dict:
     """OCR one region with ITS engine and language, against the page as its
     saved ops leave it, and store the result on the saved page. An engine
     failure is the region's status ("error" + the reason), never a quiet switch
-    to another engine. Figure regions are saved as PNG, not OCR'd."""
+    to another engine. Figure regions are saved as PNG, not OCR'd.
+
+    A run can take minutes, so the region goes into the page as it is saved when
+    the run ends. One that was on the page at the start and is gone by then was
+    deleted meanwhile: it stays deleted and its result is not kept (`dropped`)."""
     from src.ocr_studio import engines, render
     from src.ocr_studio.pages import assemble_page, doc_key, figures_root, validate_region
     try:
@@ -6738,13 +6892,23 @@ def ocrstudio_ocr(body: StudioOcrIn) -> dict:
                                  round((ln["bbox"][2] + cx) / scale, 2),
                                  round((ln["bbox"][3] + cy) / scale, 2)]}
                        for ln in res["lines"]])
-    regions = [r for r in saved.get("regions") or [] if r.get("id") != region["id"]]
-    saved["regions"] = regions + [region]
+    def mine(page: dict) -> dict | None:
+        return next((r for r in page.get("regions") or [] if r.get("id") == region["id"]), None)
+
+    before = mine(saved)
     try:
-        saved = store.save(rel, body.page, saved)
+        with _studio_lock:
+            saved = store.load(rel, body.page)
+            now = mine(saved)
+            dropped = before is not None and now is None
+            if not dropped:
+                if before and now and now["order"] != before["order"]:
+                    region["order"] = now["order"]       # moved in the reading order meanwhile
+                saved["regions"] = [r for r in saved.get("regions") or [] if r is not now] + [region]
+                saved = store.save(rel, body.page, saved)
     except ValueError as e:
         return _refuse(e)
-    return {"ok": True, "region": region, "markdown": assemble_page(saved)}
+    return {"ok": True, "region": region, "dropped": dropped, "markdown": assemble_page(saved)}
 
 
 @app.post("/api/ocrstudio/ingest")
@@ -6754,10 +6918,10 @@ def ocrstudio_ingest(body: StudioIngestIn) -> dict:
     append   only for a document with NO chunks in the index yet. Corrected
              text gets new doc_ids (they hash the text), so appending over an
              indexed document would leave its old chunks beside the new ones.
-    replace  first removes the document's chunks from Chroma AND from every
-             JSONL that holds them — the /api/documents/delete path, because
-             deleting from Chroma alone lets the next sparse rebuild resurrect
-             them — then queues the same ingest.
+    replace  queues the same ingest, and an append that REPLACES (index --append
+             --replace): once the new chunks are in the dense index it removes the
+             document's other ones, pages not in this ingest included, from Chroma
+             and from every JSONL that holds them. A failed ingest changes nothing.
     dry_run  reports what would be written and what is indexed now; nothing
              is queued or removed.
     """
@@ -6773,8 +6937,7 @@ def ocrstudio_ingest(body: StudioIngestIn) -> dict:
         return _refuse(e)
     out = "data/" + output_name(rel)
     indexed = _indexed_as(rel)
-    existing = [{"source_file": sf, "chunks": d["chunks"], "jsonls": d["jsonls"]}
-                for sf, d in indexed.items()]
+    existing = _will_replace(indexed)
     if body.dry_run:
         return {"ok": True, "dry_run": True, "info": info, "indexed": existing, "output": out}
     if not chunks:
@@ -6789,27 +6952,14 @@ def ocrstudio_ingest(body: StudioIngestIn) -> dict:
                       f"chunk(s) in the index ({', '.join(sorted({j for d in indexed.values() for j in d['jsonls']}))}). "
                       f"Appending would keep them beside the corrected ones; use replace."},
             status_code=409)
-    replaced = None
-    if indexed:
-        jsonl_names = {j for d in indexed.values() for j in d["jsonls"]}
-        try:
-            chroma_deleted = _chroma_delete_by_source(set(indexed))
-        except index_ops.StoreBusy as e:
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=409)
-        except Exception as e:
-            return _chroma_delete_failed(e)
-        try:
-            jsonl_removed = _jsonl_remove_sources(set(indexed), jsonl_names)
-        except OSError as e:
-            return _chunk_file_locked(e, chroma_deleted)
-        replaced = {"chroma_deleted": chroma_deleted, "jsonl_removed": jsonl_removed}
-        build_manifest(force=False)
+    if indexed and (building := _store_building()):
+        return building
     try:
         j1 = enqueue("ocrstudio_ingest", {"doc": rel, "output": out, "pages": body.pages})
     except ValueError as e:
         return _refuse(e)
-    j2 = enqueue("index_append", {"file": out}, after=j1.id)
-    return {"ok": True, "info": info, "output": out, "replaced": replaced,
+    j2 = enqueue("index_append", {"file": out, "replace": bool(indexed)}, after=j1.id)
+    return {"ok": True, "info": info, "output": out, "will_replace": existing,
             "jobs": [j1.public(), j2.public()],
             "note": "index --append rebuilds the sparse index itself; restart serve_api "
                     "(:8051) once the append job finishes."}
@@ -7217,52 +7367,68 @@ def _fresh_settings_snapshot() -> dict[str, Any]:
             for k in VAULT_KEYS}
 
 
-def _merge_into(src: Path, dest: Path) -> None:
+def _merge_into(src: Path, dest: Path, *, check: bool = False) -> None:
     """Move src's contents into dest, folder by folder. A file present on both
-    sides is a conflict: raise, never overwrite."""
-    dest.mkdir(parents=True, exist_ok=True)
+    sides is a conflict: raise, never overwrite. `check` only looks for one,
+    over the whole tree, and moves nothing."""
+    if not check:
+        dest.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
         target = dest / item.name
         if item.is_dir() and target.is_dir():
-            _merge_into(item, target)
-            item.rmdir()
+            _merge_into(item, target, check=check)
+            if not check:
+                item.rmdir()
         elif target.exists():
             raise ValueError(f"inbox merge: {target} already exists; move {item} by hand")
-        else:
+        elif not check:
             shutil.move(str(item), str(target))
 
 
-def _settle_inbox(vault: Path, stored: str) -> str:
-    """The inbox a vault should use, so a vault keeps exactly one.
+def _settle_inbox(vault: Path, stored: str) -> tuple[str, str]:
+    """(the inbox a vault should use, the stray chain to move into it or ""),
+    so a vault keeps exactly one. Changes nothing: the caller saves the setting
+    first, then calls _move_stray_inbox. ValueError when a file in the chain
+    already exists in the inbox.
 
     A stored path is kept when its top folder holds anything outside the inbox
-    (it is part of this vault), and when it is a single folder (the user's own
-    choice). A NESTED path whose top folder holds nothing but that inbox is a
-    chain another vault's inbox setting made here (`_inbox()` creates whatever
-    it is given): what landed in it moves into this vault's own inbox and the
-    chain's folders are removed. Otherwise an existing top-level inbox folder
-    (any case) is used, else "Inbox"."""
+    (it is part of this vault), and when it is a single folder or lies outside
+    the vault ("../Drop", "D:/Drop"): the user's own choice. A NESTED path whose top folder
+    holds nothing but that inbox is a chain another vault's inbox setting made
+    here (`_inbox()` creates whatever it is given): what landed in it belongs in
+    this vault's own inbox. Otherwise an existing top-level inbox folder (any
+    case) is used, else "Inbox"."""
     own = next((c.name for c in (vault.iterdir() if vault.is_dir() else ())
                 if c.is_dir() and c.name.lower() == "inbox"), None)
-    rel = _vault_rel(stored)
-    parts = rel.split("/") if rel else []
+    parts = [p for p in _vault_rel(stored).split("/") if p not in ("", ".")]
+    rel = "/".join(parts)
+    if ".." in parts or Path(rel).drive:    # below, `top` would not be a folder inside this vault
+        return rel, ""
     top = vault / parts[0] if parts else None
     if top is not None and top.is_dir():
         inbox = vault / rel
         outside = any(p.is_file() and inbox not in p.parents for p in top.rglob("*"))
         if outside or len(parts) == 1 or parts[0].lower() == "inbox":
             # Spelled as on disk: "Inbox" and "inbox" are one folder on Windows.
-            return own if own and rel.lower() == own.lower() else rel
+            return own if own and rel.lower() == own.lower() else rel, ""
         own = own or "Inbox"
         if inbox.is_dir():
-            _merge_into(inbox, vault / own)
-        # Deepest first; rmdir refuses anything not empty, so nothing else goes.
-        for d in sorted((p for p in top.rglob("*") if p.is_dir()),
-                        key=lambda p: len(p.parts), reverse=True) + [top]:
-            d.rmdir()
-        log.info("vault %s: moved the stray inbox %s into %s", vault, rel, own)
-        return own
-    return own or "Inbox"
+            _merge_into(inbox, vault / own, check=True)
+        return own, rel
+    return own or "Inbox", ""
+
+
+def _move_stray_inbox(vault: Path, stray: str, own: str) -> None:
+    """Move what landed in the stray chain into the vault's own inbox and remove
+    the chain's folders (see _settle_inbox)."""
+    inbox, top = vault / stray, vault / stray.split("/")[0]
+    if inbox.is_dir():
+        _merge_into(inbox, vault / own)
+    # Deepest first; rmdir refuses anything not empty, so nothing else goes.
+    for d in sorted((p for p in top.rglob("*") if p.is_dir()),
+                    key=lambda p: len(p.parts), reverse=True) + [top]:
+        d.rmdir()
+    log.info("vault %s: moved the stray inbox %s into %s", vault, stray, own)
 
 
 def _embedding_from_sidecar(settings: dict) -> dict[str, str]:
@@ -7292,6 +7458,35 @@ def _norm_vault(p: str) -> str:
     return str(p).replace("\\", "/").rstrip("/").lower()
 
 
+def _file_key(p) -> str:
+    """A config path as the services resolve it (against ROOT), in one spelling to compare by."""
+    return _norm_vault(os.path.normpath(ROOT / p))
+
+
+def _data_folder_owner(folder: Path, vault: str, cfg) -> str | None:
+    """The vault, other than `vault`, that keeps its chunk files in `folder`: the one config.yaml
+    names or any registered one. One whose folder is gone and that has no chunk file there owns
+    nothing: the example config's placeholder, on a first setup."""
+    keys = [key for key, _ in lane_guard.LANE_CHUNK_FILES.values()]
+    known = [(cfg.get("parser.vault_path"), {k: cfg.get(k) for k in keys}),
+             *((v["path"], v.get("settings") or {}) for v in _load_vaults())]
+    for root, settings in known:
+        files = [f for k in keys if (f := settings.get(k)) and _file_key(Path(f).parent) == _file_key(folder)]
+        if files and _norm_vault(root or "") != _norm_vault(vault) and (
+                root and Path(root).is_dir() or any((ROOT / f).is_file() for f in files)):
+            return root or "config.yaml names now"
+    return None
+
+
+def _lane_vault_paths() -> dict[str, str]:
+    """The lanes' own vault_path keys that config.yaml sets, with what they hold. Optional, written by
+    hand, and they win over parser.vault_path: left alone when another vault is opened, that lane goes
+    on reading the old vault into the new one's files."""
+    on_disk = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")) or {}
+    return {f"{lane}.vault_path": v for lane in ("pdf", "notebooks", "code", "canvas")
+            if (v := (on_disk.get(lane) or {}).get("vault_path"))}
+
+
 def _shared_chroma_root(chroma_dir: str) -> Path:
     """Return the install-wide parent used for per-vault index directories.
 
@@ -7304,6 +7499,25 @@ def _shared_chroma_root(chroma_dir: str) -> Path:
     if root.name.lower().startswith("vault_"):
         root = root.parent
     return root
+
+
+def _vault_slug(target: Path, chroma_root: Path, vaults: list[dict]) -> str:
+    """The name a new vault's data and index folders get: its own folder's name.
+
+    When another registered vault keeps files under that name (Work/Notes and
+    Home/Notes), a hash of the vault's path is added, so the two never share a
+    chunk file or an index. The plain name stays whenever it is free, and a vault
+    that was given the longer one gets it again: only a name that can be worked
+    out leads a forgotten vault back to its files."""
+    slug = re.sub(r"[^\w\-]+", "_", target.name).strip("_").lower() or "vault"
+    key = _norm_vault(str(target))
+    longer = f"{slug}_{hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]}"
+    homes = (_file_key(f"data/vaults/{slug}") + "/", _file_key(chroma_root / f"vault_{slug}") + "/")
+    held = any(_file_key(f).startswith(homes)
+               for v in vaults if _norm_vault(v["path"]) != key
+               for k in ("paths.chunks_file", "paths.chroma_dir", "paths.bm25_index", *_VAULT_OWN_FILES)
+               if (f := (v.get("settings") or {}).get(k)))
+    return longer if held or (ROOT / "data" / "vaults" / longer).is_dir() else slug
 
 
 class VaultSwitchIn(BaseModel):
@@ -7374,9 +7588,9 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
             cur["last_used"] = time.strftime("%Y-%m-%d %H:%M")
         # 2. restore (or scaffold) the target's state
         tgt = by_key.get(tgt_key)
-        scaffolded = False
-        slug = re.sub(r"[^\w\-]+", "_", target.name).strip("_").lower() or "vault"
+        scaffolded, leftover = False, []
         chroma_root = _shared_chroma_root(snap["paths.chroma_dir"])
+        slug = _vault_slug(target, chroma_root, vaults)
         if tgt is None or not tgt.get("settings"):
             own = f"data/vaults/{slug}"
             settings = {
@@ -7392,6 +7606,9 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
                 "paths.collection_name": snap["paths.collection_name"] or "obsidian_vault",
             }
             scaffolded = True
+            # Files under a free name: a vault dropped from the registry left them.
+            leftover = [d.as_posix() for d in (Path(own), chroma_root / f"vault_{slug}")
+                        if any(f.is_file() for f in (ROOT / d).rglob("*"))]
             if tgt is None:
                 tgt = {"path": str(target), "label": body.label or target.name}
                 vaults.append(tgt)
@@ -7426,9 +7643,17 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
         # root browses nothing, and a stale inbox was created here as a chain of
         # another vault's folder names.
         ts = tgt["settings"]
-        ts["webui.inbox_dir"] = _settle_inbox(target, ts.get("webui.inbox_dir", ""))
+        try:
+            ts["webui.inbox_dir"], stray = _settle_inbox(target, ts.get("webui.inbox_dir", ""))
+            inbox = target / ts["webui.inbox_dir"]
+            if inbox.exists() and not inbox.is_dir():
+                raise ValueError(f"inbox: {inbox} is a file, not a folder; rename it")
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
         tree = _vault_rel(ts.get("webui.vault_tree_root", ""))
-        if tree and not (target / tree).is_dir():
+        # The stray chain is still there, and goes once the switch is saved.
+        if tree and (not (target / tree).is_dir()
+                     or stray and tree.split("/")[0].lower() == stray.split("/")[0].lower()):
             ts["webui.vault_tree_root"] = ""
         if body.label:
             tgt["label"] = body.label
@@ -7440,10 +7665,26 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
         cfg_path, changes = ROOT / "config.yaml", tgt["settings"]
         if "scopes" not in ((yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("versioning") or {}):
             changes = {k: v for k, v in changes.items() if k != "versioning.scopes"}
+        # Written, not registered: every key of a registry entry must be in config.yaml, and these may
+        # be gone at the next switch.
+        lanes = _lane_vault_paths()
+        changes = {**changes, **dict.fromkeys(lanes, changes["parser.vault_path"])}
         try:
             written = _persist_section_keys(cfg_path, changes)
         except ValueError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        extra = "".join(f"{k} named {v} and now names this vault. " for k, v in lanes.items()
+                        if _norm_vault(v) != _norm_vault(changes["parser.vault_path"]))
+        if leftover:
+            extra += (f"{' and '.join(leftover)} already held files, probably of a vault that was forgotten: this "
+                      f"vault now uses them. If they are another vault's, move them away before you ingest. ")
+        if stray:           # only now: nothing in the vault moves for a switch that is refused
+            try:
+                _move_stray_inbox(target, stray, ts["webui.inbox_dir"])
+            except (OSError, ValueError) as e:      # the switch is saved: say what is left to do
+                log.warning("vault %s: stray inbox %s: %s", target, stray, e)
+                extra += (f"The old inbox {stray} could not be cleared ({e}): move anything still in it into "
+                          f"{ts['webui.inbox_dir']} and delete it. ")
         _save_vaults(vaults)
 
     if scaffolded:
@@ -7452,9 +7693,10 @@ def vaults_switch(body: VaultSwitchIn) -> dict:
     (target / tgt["settings"]["webui.inbox_dir"]).mkdir(parents=True, exist_ok=True)
     return {"ok": True, "written": written, "scaffolded": scaffolded,
             "note": ("New vault: empty per-vault indexes were scaffolded — "
-                     "ingest to fill them. " if scaffolded else
+                     "ingest to fill them. " if scaffolded and not leftover else
+                     "" if scaffolded else
                      "Restored this vault's last-known settings. ")
-                    + "Restart :8051 + :8052 to apply (POST /api/service/restart-all)."}
+                    + extra + "Restart :8051 + :8052 to apply (POST /api/service/restart-all)."}
 
 
 @app.post("/api/vaults/forget")
@@ -8223,11 +8465,12 @@ def api_schema() -> dict:
                          "data": "{nodes, edges} as edited"}},
             "POST /api/canvas/reindex": {
                 "permission": "mutating",
-                "purpose": "re-index ONE canvas: removes its chunks from Chroma "
-                           "and the JSONLs (same ids would otherwise keep the "
-                           "old text in the sparse union), then queues a scoped "
-                           "ingest_canvas into its own data/canvas_edit_*"
-                           "_chunks.jsonl + index_append",
+                "purpose": "re-index ONE canvas: queues a scoped ingest_canvas "
+                           "into its own data/canvas_edit_*_chunks.jsonl + an "
+                           "index_append (replace: true when it is indexed), which "
+                           "removes its old chunks once the new ones are indexed "
+                           "(a failed ingest changes nothing). will_replace: "
+                           "what is indexed now and will go",
                 "body": {"path": "vault-relative .canvas path"}},
             "POST /api/canvas/suggest_label": {
                 "permission": "mutating",
@@ -8312,9 +8555,11 @@ def api_schema() -> dict:
                 "purpose": "chunk the document's done pages into its own "
                            "data/ocrstudio_*_chunks.jsonl and queue "
                            "ocrstudio_ingest + index_append. append is refused "
-                           "for an already-indexed document; replace first "
-                           "REMOVES the document's chunks from Chroma and every "
-                           "JSONL (confirm with the operator); dry_run reports only",
+                           "for an already-indexed document; with replace the "
+                           "append REMOVES the document's old chunks (every page) "
+                           "from Chroma and every JSONL once the new ones are "
+                           "indexed (confirm with the operator; will_replace names "
+                           "them; a failed ingest changes nothing); dry_run reports only",
                 "body": {"path": "str", "mode": "append|replace",
                          "pages": "done|all", "dry_run": "bool"}},
             "GET /api/ocrstudio/quality": {
@@ -8675,7 +8920,8 @@ def api_schema() -> dict:
                 "permission": "mutating",
                 "purpose": "metadata-only: set domain and/or course and/or "
                            "add/remove tags on whole documents. doc_ids + "
-                           "embeddings UNCHANGED; queues one BM25 rebuild.",
+                           "embeddings UNCHANGED; queues one BM25 rebuild. Refused "
+                           "(409) while an index-writing job is queued or running.",
                 "body": {"source_files": "list[str] (from /api/documents)",
                          "domain": "str?",
                          "course": "str? (sets course_name+course_code)",
@@ -8862,8 +9108,14 @@ def api_schema() -> dict:
                         "own file. Queue it through POST /api/ocrstudio/ingest, "
                         "which owns the append/replace guards"},
             "index_append": {"permission": "mutating",
-                             "params": {"file": "data/*.jsonl"},
-                             "note": "idempotent upsert; also rebuilds sparse"},
+                             "params": {"file": "data/<name>_chunks.jsonl",
+                                        "replace": "bool (default false): the file is the WHOLE "
+                                                   "of every document it holds, so their other "
+                                                   "chunks are removed everywhere once its own "
+                                                   "are indexed"},
+                             "note": "idempotent upsert; also rebuilds sparse. With "
+                                     "replace: true it is destructive: name the documents "
+                                     "and their chunk counts to the operator first"},
             "index_rebuild": {"permission": "destructive", "params": {},
                               "note": "DELETES the dense collection and rebuilds "
                                       "both indexes from chunks.jsonl ALONE — "

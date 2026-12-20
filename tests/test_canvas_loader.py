@@ -695,3 +695,28 @@ def test_generated_markers_as_a_string_is_refused(tmp_path):
     with pytest.raises(ValueError, match="canvas.generated_markers must be a list"):
         CanvasLoader(vault_path=tmp_path, output_file=tmp_path / "o.jsonl",
                      generated_markers="(generated)")
+
+
+def test_source_lines_match_the_file_ending_in_any_case(tmp_path):
+    """A scanner's UP.PDF is the same kind of file: its pages must bridge too."""
+    got, _ = _source_entries_of(tmp_path, "Topic\nSource: Books/UP.PDF pp. 3-4\nSource: Notes/A.MD", "up.canvas")
+    assert got == [("Books/UP.PDF", "#page=3"), ("Books/UP.PDF", "#page=4"), ("Notes/A.MD", "")]
+
+
+def test_source_lines_change_only_the_file_entries(tmp_path):
+    """Whatever a Source line matches, ids, text and every other field stay as they were."""
+    canvas = _file_canvas(tmp_path, text=("Topic long enough for the floor\nSource: B/a.pdf pp. 1-2\nSource: B/UP.PDF p. 3\n"
+                                          "Source: N/a.md\nSource: N/UP.MD"))
+    on, off = (_node_chunk(CanvasLoader(vault_path=tmp_path, output_file=tmp_path / "o.jsonl", min_chunk=10,
+                                        source_lines=lines), canvas) for lines in (True, False))
+    assert (on.doc_id, on.text) == (off.doc_id, off.text)
+    assert {k for k in on.metadata if on.metadata[k] != off.metadata.get(k)} == {"canvas_edge_files"}
+
+
+def test_a_canvas_with_a_byte_order_mark_is_read(tmp_path):
+    """Some Windows tools write the mark; the console opens and saves such a canvas."""
+    plain = _file_canvas(tmp_path)
+    before = _node_chunk(_loader(tmp_path), plain)
+    plain.write_bytes(b"\xef\xbb\xbf" + plain.read_bytes())
+    after = _node_chunk(_loader(tmp_path), plain)
+    assert (after.doc_id, after.text, after.metadata) == (before.doc_id, before.text, before.metadata)

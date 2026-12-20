@@ -26,6 +26,7 @@ from src.generation.citation_audit import AUDIT_MODES
 from src.generation.generator import Generator
 from src.pipeline import RAGPipeline
 from src.retrieval.retriever import RetrievedDoc
+from src.utils.config_loader import Config
 from test_mcp_bridge import apps, live, services  # noqa: F401  (fixtures; live requests the other two)
 
 DOCS = [RetrievedDoc(id="a", text="Alpha is the first letter of the Greek alphabet.", metadata={"filename": "a.md"}),
@@ -275,10 +276,46 @@ def test_cli_rendering_prints_the_audit(capsys):
     main._render_answer(SimpleNamespace(text="t", confidence="HIGH", citations=[], usage=None,
                                         verification={"overall": "UNKNOWN", "verdicts": []}, audit=audit))
     lines = capsys.readouterr().out.splitlines()
-    assert "Citation audit: UNKNOWN" in lines                  # the 0.32 line stays
+    # the model's own `overall` can contradict its verdicts: only the computed one is printed
+    assert not any(line.startswith("Citation audit:") for line in lines)
     assert "Audit mode: gated · flagged: out_of_range, low_coverage" in lines
     assert "  [2] coverage 0.25" in lines
     assert not any(line.startswith("  [1]") for line in lines)  # only flagged citations are listed
     assert "  dropped markers: [9]" in lines
     # the failed LLM pass prints its overall with the error, on one line
     assert "  LLM audit: UNKNOWN (ValueError: no parseable JSON object in the verdict reply)" in lines
+
+
+def test_cli_rendering_says_that_an_answer_is_cut_off(capsys):
+    import main                  # imported here, as test_bench_cli does: it configures logging
+
+    def page(stop_reason):
+        main._render_answer(SimpleNamespace(text="The three steps are: first,", confidence="UNKNOWN",
+                                            citations=[], usage=None, verification=None, audit=None,
+                                            stop_reason=stop_reason))
+        return capsys.readouterr().out
+    assert "cut off" in page("max_tokens") and "cut off" not in page("end_turn")
+
+
+def test_cli_keeps_the_sources_when_the_model_writes_no_answer(monkeypatch, capsys):
+    import main                  # imported here, as test_bench_cli does: it configures logging
+    from src.llm.llm_client import LLMResponse
+    rag = RAGPipeline.__new__(RAGPipeline)        # no indexes or models: query() needs only these two
+    rag.search = lambda question, **kw: (DOCS, {})
+    rag.generator = Generator(SimpleNamespace(
+        model="m", complete=lambda **kw: LLMResponse(text="CONFIDENCE: HIGH", model="m", provider="openai")))
+    monkeypatch.setattr(main, "load_config", lambda *a, **k: Config({}, Path(".")))
+    monkeypatch.setattr(main, "_bootstrap_logging", lambda cfg: None)
+    monkeypatch.setattr(RAGPipeline, "from_config", lambda cfg: rag)
+    label = Generator._source_label(DOCS[0].metadata, DOCS[0].source_label)
+
+    with pytest.raises(SystemExit) as stopped:
+        main.cmd_query(main.build_parser().parse_args(["query", "q"]))
+    out = capsys.readouterr().out
+    assert stopped.value.code == 1 and "no answer text" in out and f"[1] {label}" in out
+
+    # chat reports it and takes the next question
+    asked = iter(["q1", "q2", "exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(asked))
+    main.cmd_chat(main.build_parser().parse_args(["chat"]))
+    assert capsys.readouterr().out.count("no answer text") == 2

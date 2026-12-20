@@ -23,6 +23,7 @@ from src.embeddings.embedder import Embedder
 from src.embeddings.graph_twin import (
     build_twin, drop_twin, graph_spec, twin_id_diff, twin_status)
 from src.embeddings.reembed import ReembedError, rebuild_into
+from src.embeddings.registry import resolve_embedding_spec
 from src.embeddings.sidecar import (
     GRAPH_SUFFIX, ROLES, StampError, check_collection, delete_sidecar, iter_ids, make_sidecar,
     read_sidecar, role_for, verify_sample, write_sidecar)
@@ -166,12 +167,11 @@ def test_a_rebuild_starts_from_scratch_so_edited_text_is_re_embedded(world):
     def c03():
         return world.client.get_collection(TWIN).get(ids=["c03"], include=["documents", "embeddings"])
 
-    # what a top-up does: every id is present, so nothing is re-embedded
+    # what a top-up would do: only the edited text is re-embedded
     topped = rebuild_into(world.cfg, TWIN, _embedder(world.cfg), client=world.client,
                           progress=_quiet, role="graph")
-    assert topped["build"]["embedded"] == 0
-    assert c03()["documents"] == ["canvas text 3"]
-    assert np.allclose(c03()["embeddings"][0], _vec("g2d: canvas text 3"))       # the stale vector
+    assert topped["build"]["embedded"] == 1
+    assert c03()["documents"] == ["EDITED canvas text 3"]
 
     sidecar = _build(world)
     assert (sidecar["build"]["embedded"], sidecar["build"]["skipped_present"]) == (8, 0)
@@ -179,7 +179,39 @@ def test_a_rebuild_starts_from_scratch_so_edited_text_is_re_embedded(world):
     assert np.allclose(c03()["embeddings"][0], _vec("g2d: EDITED canvas text 3"))
 
 
+def test_a_graph_build_the_lane_grew_during_is_left_unfinished_and_names_its_own_command(world):
+    class Meanwhile(FakeBackend):
+        def __init__(self, file_type):
+            super().__init__()
+            self.file_type = file_type
+
+        def embed(self, texts):
+            if len(self.calls) == 1:
+                world.main.add(ids=[f"new_{self.file_type}"], embeddings=[_vec("x").tolist()],
+                               documents=["added meanwhile"], metadatas=[{"file_type": self.file_type}])
+            return super().embed(texts)
+
+    # a markdown row is not in the graph lane, so it changes nothing here
+    assert _build(world, embedder=_embedder(world.cfg, Meanwhile("md")))["status"] == "complete"
+    with pytest.raises(ReembedError, match="1 added.*main.py graph-embed again") as e:
+        _build(world, embedder=_embedder(world.cfg, Meanwhile("canvas")))
+    assert "--rebuild-into" not in str(e.value) and "only the rest" not in str(e.value)
+    assert read_sidecar(world.chroma, TWIN)["status"] == "building"
+
+
 # ----------------------------------------------------- what it maps and refuses ----
+
+def test_an_unfinished_main_collection_keeps_the_old_graph_index(world):
+    """graph_embed drops the old index first: refused after that, graph mode would have none."""
+    _build(world)
+    write_sidecar(world.chroma, "vault", make_sidecar(
+        resolve_embedding_spec(world.cfg), collection="vault", role="chunks", status="building",
+        dimension=DIM, count=18, written_by="index", expected=40))
+    with pytest.raises(ReembedError, match="unfinished build.*run main.py index again"):
+        _build(world)
+    assert world.client.get_collection(TWIN).count() == 8
+    assert read_sidecar(world.chroma, TWIN)["status"] == "complete"
+
 
 def test_graph_spec_maps_null_and_refuses_main_and_unknown(world):
     root = world.root

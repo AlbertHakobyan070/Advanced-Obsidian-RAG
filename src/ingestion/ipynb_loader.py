@@ -67,6 +67,7 @@ from src.ingestion.obsidian_parser import (
 )
 # Reuse the script gate from pdf_loader so "skip Armenian" behaves identically.
 from src.ingestion.pdf_loader import detect_script, should_skip_script
+from src.utils import lane_guard
 from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
@@ -174,6 +175,7 @@ def _placeholder_if_armenian(text: str, skip_scripts: set[str]) -> tuple[str, bo
 
 class NotebookLoader:
     extra_skip_dirs: frozenset = frozenset()   # parser.skip_dirs, set by from_config
+    unlisted: list = []     # the OSErrors of the folders the last discovery could not list
     skip_roots: frozenset = frozenset()        # parser.skip_roots (lowercased), set by from_config
 
     def __init__(
@@ -197,7 +199,7 @@ class NotebookLoader:
         self.output_file = Path(output_file)
         # Scoping (file-routable custom jobs; None = whole vault, the classic
         # behavior). include_path = a path substring; include_files = exact
-        # filenames. Both mirror code_loader's scoping so the designer can route
+        # lowercase filenames. Both mirror code_loader's scoping so the designer can route
         # individual .py/.R/.ipynb/.Rmd files just like it routes code.
         self.include_path = include_path
         self.include_files = include_files
@@ -218,6 +220,7 @@ class NotebookLoader:
         self.figures_dir = Path(figures_dir) if figures_dir else Path("data/notebook_figures")
         self.exts = exts if exts is not None else set(SUPPORTED_EXTS)
 
+        self.failed: list[str] = []     # vault-relative paths behind files_failed
         self.stats = {
             "files_found": 0,
             "files_processed": 0,
@@ -277,16 +280,17 @@ class NotebookLoader:
         }
         inc = (self.include_path or "").replace("\\", "/").lower() or None
         found = []
+        self.unlisted = []
         # iter_vault_files prunes skip_parts during the walk and matches the
         # suffix, so the two filters that used to run per candidate are gone.
         for f in iter_vault_files(self.vault_path, self.exts,
-                                  skip_parts | self.extra_skip_dirs):
+                                  skip_parts | self.extra_skip_dirs, self.unlisted.append):
             rel = f.relative_to(self.vault_path)
             # Agent-project roots are skipped unless a run scopes a path in
             # (the code lane's rule, code_loader.discover_files).
             if not self.include_path and rel.parts[0].lower() in self.skip_roots:
                 continue
-            if self.include_files is not None and f.name not in self.include_files:
+            if self.include_files is not None and f.name.lower() not in self.include_files:
                 continue
             if inc and inc not in rel.as_posix().lower():
                 continue
@@ -477,6 +481,7 @@ class NotebookLoader:
         except Exception as e:
             log.warning("Cannot read %s: %s", rel_path, e)
             self.stats["files_failed"] += 1
+            self.failed.append(rel_path)
             return []
 
         fig_paths: list[str] = []
@@ -498,6 +503,7 @@ class NotebookLoader:
         except Exception as e:
             log.warning("Cannot parse %s: %s", rel_path, e)
             self.stats["files_failed"] += 1
+            self.failed.append(rel_path)
             return []
 
         self.stats["cells_total"] += n_cells
@@ -586,6 +592,7 @@ class NotebookLoader:
         files = self.discover_files()
         if verbose:
             log.info("Found %d file(s) across %s.", len(files), sorted(self.exts))
+        lane_guard.refuse_unlisted(self.output_file, self.vault_path, self.unlisted)
         self.output_file.parent.mkdir(parents=True, exist_ok=True)
         written = 0
         seen_ids: set[str] = set()
@@ -603,10 +610,16 @@ class NotebookLoader:
                         apply_forced_meta(ch.metadata, self.force_domain, self.force_tags)
                     out_f.write(json.dumps(ch.to_dict(), ensure_ascii=False) + "\n")
                     written += 1
+            # Last, while the old file is still whole (lane_guard).
+            kept = lane_guard.keep_failed_rows(out_f, self.output_file, self.failed, seen_ids)
+            lane_guard.refuse_empty_output(self.output_file, written + kept)
         if dupes:
             log.info("Skipped %d duplicate-id chunk(s) at write time.", dupes)
         if verbose:
             self._print_stats(written)
+        if self.failed:
+            log.warning("%d file(s) FAILED, %d row(s) of earlier runs kept for them: %s",
+                        len(self.failed), kept, "; ".join(self.failed))
         return self.output_file
 
     def _print_stats(self, written: int):
@@ -639,7 +652,6 @@ class NotebookLoader:
 def main():
     import argparse
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from src.utils import lane_guard
     from src.utils.config_loader import load_config
 
     ap = argparse.ArgumentParser(description="Ingest native notebooks & code into RAG chunks.")
@@ -668,7 +680,8 @@ def main():
     if args.exts:
         loader.exts = {e.strip().lower() for e in args.exts.split(",") if e.strip()}
 
-    loader.ingest_vault()
+    with lane_guard.exit_if_empty():
+        loader.ingest_vault()
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from typing import Callable
 import psutil
 from pydantic import BaseModel, ValidationError
 
+from src.ingestion.canvas_loader import norm_vault_path
 from src.ocr_studio.pages import atomic_write
 
 from .assemble import one_per_pair, apply_caps, build_map, merge_nodes, render_canvas
@@ -89,6 +90,28 @@ def _outside_vault(path: Path, kcfg: KMConfig) -> Path:
     return Path(path)
 
 
+def _refuse_taken(folder: Path, sc) -> None:
+    """Two PDFs can share a title and a page range, so also a folder: the second never replaces
+    the first's map. The same bytes (a copy) or the same file (a new edition) may.
+    run.json names the source too, for a map.json damaged by hand."""
+    if not (folder / "map.json").is_file():
+        return
+    for name in ("map.json", "run.json"):
+        try:
+            src = json.loads((folder / name).read_text(encoding="utf-8"))["source"]
+            file, sha = src["file"], src["sha256"]
+            if not (isinstance(file, str) and isinstance(sha, str)):
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if sha != sc.sha256 and norm_vault_path(file) != norm_vault_path(sc.vault_rel):
+            raise ValueError(f"{folder} holds the map of another document ({file}); "
+                             "pass --title to give this one its own name")
+        return
+    raise ValueError(f"{folder / 'map.json'} cannot be read, so it may be another document's map; "
+                     f"delete {folder}, or pass --title to give this one its own name")
+
+
 def _cached(path: Path, model_cls, fn, write: bool = True):
     """The step's checkpoint if present (no model call), else run the step and write one
     (dry-run and export read checkpoints but never write them)."""
@@ -141,6 +164,7 @@ def run_map(cfg, pdf: Path, *, chapter: str | None = None, pages: tuple[int, int
     if title:
         sc = dataclasses.replace(sc, book_title=title)
     folder = _outside_vault(kcfg.staging_dir / slug(sc.book_title) / slug(sc.chapter_title), kcfg)
+    _refuse_taken(folder, sc)
     if export_prompts:
         export_prompts = _outside_vault(export_prompts, kcfg)
     templates = load_templates()

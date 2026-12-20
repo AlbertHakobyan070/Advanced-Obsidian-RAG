@@ -13,7 +13,7 @@ They share one pipeline and one config.
 
 ```bash
 python main.py index                       # full rebuild from chunks.jsonl ALONE; refused while a data/*_chunks.jsonl lane holds rows (they would drop out) unless --drop-appended-lanes
-python main.py index --append <file>.jsonl # add a source family (auto-rebuilds sparse)
+python main.py index --append data/<name>_chunks.jsonl # add a source family (auto-rebuilds sparse); it also takes paths.chunks_file itself (chunks.jsonl); any other name or folder is refused, the sparse rebuild would not read it; --replace = the file is the WHOLE of every document it holds (a PDF page range drops its other pages): their other rows go once the new ones are indexed (not for a document that also holds rows kept from an earlier run, because part of it could not be read)
 python main.py index --rebuild-into <name> [--embedding <provider>] [--limit N]  # re-embed the active collection's corpus into a NEW collection; --embedding = an embedding.providers name or local (default embedding.provider); resumable, never writes the active one; --limit N = a smoke build, left unservable
 python main.py stamp [--collection NAME] [--force]  # verify which embedder built a collection (re-embeds a sample), then record it; :8051 refuses a mismatch
 python main.py ingest-pdfs [--pages "1-50,60"] [--chunking heading|fixed|document|none] [--include-files "a.pdf,b.pdf"] [--output data/<name>_chunks.jsonl]
@@ -51,6 +51,14 @@ still seconds per page on CPU; `vlm` — a document vision model over HTTP
 (`pdf.vlm_ocr`) for the hardest material; `none` — no OCR, scanned pages stay
 sparse. The two HTTP lanes run out-of-process on purpose, so heavy OCR
 dependencies never enter the query environment and can be shut down when idle.
+A run that cannot read a scanned page, because its engine is down or OCR is off
+(`none` and `--no-ocr` included), keeps the chunks an earlier run wrote for that
+page into the same output file, and names the file and its pages at the end. The
+next run that can read the page replaces them; to drop them for good, delete the
+document. An HTTP engine that leaves three pages in a row unanswered is taken as
+down for the rest of the run. A page the vision model cuts off at
+`pdf.vlm_ocr.max_tokens` is kept as far as it got, with a warning; the OCR tab
+shows an error for such a region instead.
 Run `GET /api/import/ocr_scan` (the 🔎 button) first — it reports which pages
 actually lack extractable text, so you only OCR those.
 
@@ -464,9 +472,9 @@ and any list that grows with use scrolls inside its card. Tabs:
 - **Graph** — every `.canvas` in the vault: open one, edit its nodes, edges and labels,
   and **save** the edits into the file. A save is refused if the file changed on disk
   since it was opened, and the previous version is kept in `canvas.backup_dir`, outside
-  the vault. **Re-index** removes the canvas's chunks from the index and its chunk files,
-  then ingests it into its own chunk file and appends that (and rebuilds the graph seed
-  index when one is configured). Each file in the list carries a status chip (indexed, not
+  the vault. **Re-index** ingests the canvas into its own chunk file and appends that; once
+  the new chunks are indexed they replace the old ones in the index and the chunk files, so a
+  failed ingest changes nothing (the graph seed index is rebuilt when one is configured). Each file in the list carries a status chip (indexed, not
   indexed, changed since indexed), and the freshness banner appears here too. Graph-mode querying is a separate, experimental panel
   in the Query tab ([Graph mode](api.md#graph-mode)).
     - **Suggest label**, on a selected edge, asks a language model for that edge's label

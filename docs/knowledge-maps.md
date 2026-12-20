@@ -62,6 +62,9 @@ rag map --estimate FOLDER
   units or a given `--template` differ from the export, naming the field. With
   no `export.json` in `DIR`, the import needs `--template`.
 - `--title` overrides the short book title used in folder and canvas names.
+  Two PDFs can carry the same title. A run that would replace another
+  document's map is refused before any model call; pass `--title` then. A copy
+  of the mapped PDF, or a new edition at the same path, replaces its own map.
 - The PDF must live inside `parser.vault_path`; the staging folder must not.
   Pass the PDF as an absolute path or relative to `parser.vault_path` (not to
   the current directory). It must exist and end in `.pdf`.

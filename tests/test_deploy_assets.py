@@ -514,6 +514,36 @@ def test_the_mac_demo_compose_serves_eg2_where_the_demo_config_points():
         "embed_img": default(tree["services"]["embed"]["image"])}
 
 
+def test_the_documented_embed_containers_serve_the_cap_the_eg2_entry_declares():
+    """The server's own default is 512 and the client refuses a server whose cap is not
+    the entry's, so a documented run line without the variable starts a container that
+    the shipped eg2 entry cannot use."""
+    cap = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))[
+        "embedding"]["providers"]["eg2"]["max_seq_length"]
+    seen = 0
+    for name in ("README.md", "Dockerfile", "Dockerfile.cpu"):
+        text = (ROOT / "embed-sidecar" / name).read_text(encoding="utf-8")
+        text = re.sub(r"\\\n#? *", "", text)                      # join continued lines
+        for ln in re.findall(r"(?m)^#? *docker run .*$", text):
+            assert f"-e EMBED_MAX_SEQ_LENGTH={cap} " in ln, f"{name}: {ln}"
+            seen += 1
+    assert seen == 4
+
+
+def test_the_reranker_takes_a_pair_as_long_as_its_context():
+    """llama-server scores a query and a document in one physical batch, 512 tokens unless
+    told otherwise, and answers HTTP 500 to a longer pair; a full-size chunk is longer."""
+    args = yaml.safe_load((DOCKER / "docker-compose.yml").read_text(encoding="utf-8"))["services"]["rerank"]["command"]
+    args = re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", args).split()
+    k8s = next(d for d in yaml.safe_load_all((K8S / "components" / "rerank" / "rerank.yaml").read_text(encoding="utf-8"))
+               if d["kind"] == "Deployment")["spec"]["template"]["spec"]["containers"][0]["args"]
+    for where, argv in (("compose", args), ("kubernetes", k8s)):
+        ctx, batch, ubatch = (argv[argv.index(f) + 1] if f in argv else None for f in ("-c", "-b", "-ub"))
+        assert ctx and batch == ubatch == ctx, f"{where}: -c {ctx} -b {batch} -ub {ubatch}"
+        # one pair at a time: four at once went over the Kubernetes memory limit
+        assert "-np" in argv and argv[argv.index("-np") + 1] == "1", where
+
+
 def _bash():
     """A real bash: on Windows Git for Windows' one, never WSL's System32 launcher."""
     found = shutil.which("bash")
@@ -533,7 +563,9 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
     a build that passed the READY gate (.last-good), taken from the images the containers
     run, with the config and compose files they run with, so a retry after a failed
     refresh keeps the last good one. The config a refresh replaces is kept. Every failure
-    after the swap is reported with the container logs."""
+    after the swap is reported with the container logs. Trees that earlier refreshes left
+    go once this one is READY, and only those: by their dated names, the newest
+    replaced one kept."""
     script = DEPLOY / "package" / "mac_refresh.sh"
     if not script.is_file():
         pytest.skip("deploy/package is the author's own packaging; not in the public release")
@@ -565,6 +597,11 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
     kept = {f"{name}.prev": text.replace("running", "last good") for name, text in running.items()}
     for name, text in {**running, **kept}.items():
         (inst / name).write_text(text, encoding="utf-8")
+    left = ["app.prev-20260101-010101", "app.prev-20260102-010101", "app.new-20260103-010101"]
+    not_ours = ["app.prev-keep", "app.prev-20260101", "app.prev-20260101-010101.bak", "app.new-mine", "app.old"]
+    for name in left + not_ours:
+        (inst / name / "src").mkdir(parents=True)
+    trees = lambda names: [n for n in names if (inst / n / "src").is_dir()]   # noqa: E731
     good = inst / ".last-good"                          # the running build passed the gate
     if case != "no_good_record":
         good.write_text("def5678\n", encoding="utf-8")
@@ -605,6 +642,8 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
         assert "rmdir" in out and "pgrep" in out, out   # how to tell a stale lock, and clear it
     else:
         assert not (inst / "refresh.lock").exists(), out
+    assert trees(not_ours) == not_ours, out
+    assert trees(left) == (left if done.returncode else []), out
     if case in ("build_fails", "embed_build_fails", "cut_stream", "locked"):
         assert done.returncode != 0, out
         assert len(builds) == {"build_fails": 1, "embed_build_fails": 2}.get(case, 0), out
@@ -711,7 +750,7 @@ def test_the_build_context_rules_keep_the_corpus_and_secrets_out():
     rules = {ln.strip() for ln in (DOCKER / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
              if ln.strip() and not ln.lstrip().startswith("#")}
     for must in ("**/.env", "**/data", "**/rag_data", "**/*.jsonl", "**/*.pkl", "**/config.yaml",
-                 "eval/sets", "eval/graph_sets", "eval/route_sets", "eval/runs", "eval/seeds"):
+                 "eval/sets", "eval/graph_sets", "eval/route_sets", "eval/smoke", "eval/runs", "eval/seeds"):
         assert must in rules, f"Dockerfile.dockerignore does not exclude {must}"
     assert "!**/.env.example" in rules
     for sidecar in ("ocr-sidecar", "embed-sidecar"):
@@ -737,6 +776,27 @@ def test_ci_builds_on_pull_requests_without_pushing_and_publishes_only_by_hand()
     publish = wf["jobs"]["publish"]
     assert "workflow_dispatch" in publish["if"] and "inputs.publish" in publish["if"]
     assert wf["on" if "on" in wf else True]["workflow_dispatch"]["inputs"]["publish"]["default"] is False
+
+
+def test_ci_builds_every_image_when_something_it_is_built_from_changes():
+    """A pull request that touched only eval/, tools/ or VERSION started no build, though
+    the app image copies them, and no job built the CPU embedding image."""
+    workflow = ROOT / ".github" / "workflows" / "docker-build.yml"
+    if not workflow.is_file():
+        pytest.skip("the workflow is not part of this checkout")
+    wf = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    paths = (wf.get("on") or wf.get(True))["pull_request"]["paths"]
+    wanted = {"tests/test_deploy_assets.py", "tests/test_packaging.py"}     # what the manifests job runs
+    for ln in (DOCKER / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        if ln.startswith("COPY "):
+            for src in [t for t in ln.split()[1:] if not t.startswith("--")][:-1]:
+                src = src.replace("${APP_DIR}/", "").replace("${DEPLOY_DIR}/", "deploy/docker/")
+                wanted.add(src + "/**" if (ROOT / src).is_dir() else src)
+    covered = lambda p: any(p == g or (g.endswith("/**") and p.startswith(g[:-2])) for g in paths)   # noqa: E731
+    assert len(wanted) >= 10 and not [p for p in sorted(wanted) if not covered(p)]
+    built = {b["file"]: b for b in wf["jobs"]["images"]["strategy"]["matrix"]["include"]}
+    assert set(built) == {p.relative_to(ROOT).as_posix() for p in DOCKERFILES}
+    assert built["embed-sidecar/Dockerfile.cpu"]["platforms"] == "linux/amd64,linux/arm64"
 
 
 def _ignore_rules(path: Path) -> list[tuple[bool, re.Pattern]]:
@@ -817,7 +877,7 @@ def test_the_ignore_rules_behave_as_documented_in_both_layouts():
     sent_never = ["data/chunks.jsonl", "data/vaults/x/chroma_db/chroma.sqlite3", "rag_data/bm25_index.pkl",
                   ".env", "deploy/docker/.env", "config.yaml", "deploy/docker/config.docker.yaml",
                   "eval/sets/books.yaml", "eval/graph_sets/pilot-multihop.yaml",
-                  "eval/route_sets/route-covered.yaml", "eval/runs/r1/run.json",
+                  "eval/route_sets/route-covered.yaml", "eval/smoke/smoke.yaml", "eval/runs/r1/run.json",
                   "eval/seeds/s.jsonl", ".git/config",
                   "logs/jobs/j1.log", "src/ingestion/__pycache__/x.pyc"]
     assert not [p for p in kept_in_checkout if _ignored(p, rules)]
@@ -830,6 +890,15 @@ def test_the_ignore_rules_behave_as_documented_in_both_layouts():
                         ".env", "config.docker.yaml", "app/data/x.jsonl", "app/logs/j.log"]
     assert not [p for p in kept_in_archive if _ignored(p, rules)]
     assert [p for p in never_in_archive if not _ignored(p, rules)] == []
+
+
+def test_the_smoke_questions_stay_out_of_the_image():
+    """The smoke set quotes the vault like the other question sets, and the Dockerfile
+    copies all of eval/. The archive keeps the sets it carries, under app/eval/."""
+    rules = _ignore_rules(RULES)
+    assert _ignored("eval/sets/books.yaml", rules)
+    assert _ignored("eval/smoke/smoke.yaml", rules)
+    assert not _ignored("app/eval/smoke/smoke.yaml", rules)
 
 
 def test_shell_scripts_have_unix_line_endings():

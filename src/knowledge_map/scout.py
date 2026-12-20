@@ -255,11 +255,18 @@ def scout(pdf: Path, kcfg: KMConfig, *, chapter: str | None = None,
         raise ScoutError(f"{pdf} is outside the vault; set parser.vault_path in config.yaml to a folder that contains it")
     with fitz.open(pdf) as doc:
         n_pages = len(doc)
-        toc = doc.get_toc()
+        raw = doc.get_toc()
+        # An entry without a page (-1, often a part title) starts where the next one with a page does.
+        toc, after = [], n_pages + 1
+        for level, t, p in reversed(raw):
+            after = p if p > 0 else after
+            toc.insert(0, [level, t, after])
         if chapter is not None:
             if not toc:
                 raise ScoutError("this PDF has no outline (table of contents); pass --pages A-B instead of --chapter")
             ch_i, ch_level, chapter_title, start, end = _chapter_range(toc, chapter, n_pages)
+            if raw[ch_i][2] < 1:
+                raise ScoutError(f"{chapter_title!r} has no page in the PDF outline; pass --pages A-B instead")
             sections = _sections(toc, ch_i, ch_level, start, end, kcfg.window_pages)
         else:
             start, end = pages

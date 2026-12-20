@@ -439,6 +439,105 @@ def test_the_smoke_probe_sends_the_token_only_when_one_is_set(monkeypatch, token
     assert sent[0].get_header("Authorization") == ("Bearer s3cret" if token else None)
 
 
+def test_smoke_on_an_unpacked_folder_leaves_it_as_it_was(tmp_path, monkeypatch):
+    """smoke.py takes an unpacked bundle too, and that may be the install in use: its .env
+    kept the test values, and the test note went into its data/ and rag_data/."""
+    spec = importlib.util.spec_from_file_location("noetrix_smoke_folder", PKG / "smoke.py")
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    bundle = tmp_path / "rag-docker-bundle"
+    for rel, text in {".env": "ENCRYPTION_KEY=abc\nRAG_HOST_HOME=/Users/me\nNOETRIX_API_PORT=9051\n",
+                      "docker-compose.yml": "services: {}\n", "data/chunks.jsonl": "{}\n",
+                      "rag_data/bm25_index.pkl": "index", "app/src/data/kept.py": "x = 1\n"}.items():
+        (bundle / rel).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / rel).write_text(text, encoding="utf-8", newline="\n")
+    files = lambda d: {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*") if p.is_file()}   # noqa: E731
+    before = files(bundle)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    ran, used = [], {}
+
+    def fake_run(argv, **kw):                 # no Docker, no launcher: the launcher "fails", so nothing is probed
+        ran.append(argv)
+        launched = "start." in " ".join(map(str, argv))
+        if launched:
+            used.update(files(Path(kw["cwd"])))
+            used["empty"] = [list((Path(kw["cwd"]) / d).iterdir()) for d in ("data", "rag_data")]
+            used["modes"] = [(Path(kw["cwd"]) / d).stat().st_mode & 0o777 for d in ("data", "rag_data")]
+        return subprocess.CompletedProcess(argv, 1 if launched else 0, stdout="", stderr="")
+
+    monkeypatch.setattr(smoke.subprocess, "run", fake_run)
+    monkeypatch.setattr(smoke, "port_free", lambda port: True)
+    monkeypatch.setattr(smoke.tempfile, "mkdtemp", lambda **kw: str(scratch))
+    monkeypatch.setattr(sys, "argv", ["smoke.py", str(bundle)])
+    smoke.main()
+    assert any("down" in argv for argv in ran)                    # it got as far as its own teardown
+    assert files(bundle) == before
+    # what it did run is the same install, with its own .env and none of the corpus
+    assert b"COMPOSE_PROJECT_NAME=noetrix-smoke" in used[".env"] and b"ENCRYPTION_KEY=abc" in used[".env"]
+    assert used["app/src/data/kept.py"] == before["app/src/data/kept.py"] and used["empty"] == [[], []]
+    assert used["modes"] == [0o777, 0o777]                        # the container's own user writes into both (Windows always says 777)
+    assert not scratch.exists()                                   # the copy holds the .env: it does not stay behind
+
+
+def test_smoke_leaves_no_copy_of_the_env_when_the_copy_fails(tmp_path, monkeypatch):
+    """copytree raises at the end, after it has copied everything it could, the .env included."""
+    spec = importlib.util.spec_from_file_location("noetrix_smoke_failed_copy", PKG / "smoke.py")
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    bundle, scratch = tmp_path / "rag-docker-bundle", tmp_path / "scratch"
+    bundle.mkdir()
+    scratch.mkdir()
+    (bundle / ".env").write_text("ENCRYPTION_KEY=abc\n", encoding="utf-8")
+    real = shutil.copytree
+
+    def fails_late(*a, **kw):
+        real(*a, **kw)
+        raise shutil.Error("one file could not be read")
+
+    ran = []
+    monkeypatch.setattr(smoke.shutil, "copytree", fails_late)
+    monkeypatch.setattr(smoke.subprocess, "run",
+                        lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
+    monkeypatch.setattr(smoke, "port_free", lambda port: True)
+    monkeypatch.setattr(smoke.tempfile, "mkdtemp", lambda **kw: str(scratch))
+    monkeypatch.setattr(sys, "argv", ["smoke.py", str(bundle)])
+    with pytest.raises(shutil.Error, match="could not be read"):
+        smoke.main()
+    assert not scratch.exists() and ran == [["docker", "info"]]   # nothing was started, so nothing is torn down
+
+
+@pytest.mark.skipif(shutil.which("tar") is None, reason="no tar")
+@pytest.mark.parametrize("guide", [PKG / "INSTALL.md", PKG.parent / "README.md"], ids=lambda p: p.name)
+def test_the_documented_upgrade_keeps_the_settings_and_the_keys(tmp_path, guide):
+    """Every archive carries a fresh .env and config.docker.yaml, and the console saves
+    Settings into the latter: the guides' own commands must not unpack them over the old."""
+    text = guide.read_text(encoding="utf-8")
+    section = text[text.index("**Upgrading"):]
+    cmds = [ln.strip() for ln in section.splitlines() if re.match(r"\s*(tar|mkdir) ", ln)]
+    assert len(cmds) == 3 and "--exclude" in cmds[0], cmds
+    new = tmp_path / "new" / "rag-docker-bundle"
+    old = tmp_path / "rag-docker-bundle"
+    for root, word in ((new, "new"), (old, "old")):
+        (root / "app").mkdir(parents=True)
+        for rel in (".env", ".env.example", "config.docker.yaml", "app/VERSION"):
+            (root / rel).write_text(word, encoding="utf-8")
+    with tarfile.open(tmp_path / "Noetrix-cold.tar.gz", "w:gz") as tf:
+        tf.add(new, "rag-docker-bundle")
+    for cmd in cmds:
+        argv = cmd.replace("<kind>", "cold").split()
+        if argv[0] == "mkdir":
+            (tmp_path / argv[1]).mkdir()
+            continue
+        done = subprocess.run([shutil.which("tar"), *argv[1:]], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+    read = lambda rel: (old / rel).read_text(encoding="utf-8")    # noqa: E731
+    assert (read(".env"), read("config.docker.yaml")) == ("old", "old")
+    assert (read("app/VERSION"), read(".env.example")) == ("new", "new")
+    # the new config lands beside the install, to compare with the kept one
+    assert (tmp_path / "new-release" / "rag-docker-bundle" / "config.docker.yaml").read_text(encoding="utf-8") == "new"
+
+
 @pytest.mark.skipif(sys.platform != "win32" or shutil.which("powershell") is None, reason="Windows PowerShell only")
 def test_start_ps1_installs_the_skills(tmp_path):
     bundle = _bundle_with_skills(tmp_path, "start.ps1")
@@ -540,6 +639,70 @@ def test_the_route_sets_readme_ships_with_the_sets_and_only_with_them(tmp_path, 
     # the other guide ships everywhere, and a historical result nowhere
     assert (out / "eval" / "WRITING_QUESTIONS.md").is_file()
     assert not (out / "eval" / "old_results.md").exists() and not (out / "eval" / "old_results.json").exists()
+
+
+def _git_checkout(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=60)
+    return root
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("powershell") is None or shutil.which("git") is None,
+                    reason="the packager is Windows PowerShell")
+@pytest.mark.parametrize("state, says", [("clean", "clean"), ("dirty", "DIRTY"), ("no git", "unknown")])
+def test_a_build_never_calls_a_tree_clean_that_git_could_not_check(tmp_path, state, says):
+    """A failed `git status` printed nothing, as a clean tree does. Packaging a folder
+    without git stays possible; -RequireClean refuses everything but a clean tree."""
+    tree = tmp_path / "tree"
+    if state == "no git":
+        (tree / ".git").mkdir(parents=True)                       # git refuses it, whatever folder is above
+        (tree / "VERSION").write_text("1.2.3\n", encoding="utf-8")
+    else:
+        _git_checkout(tree, {"VERSION": "1.2.3\n"})
+        if state == "dirty":
+            (tree / "new.py").write_text("x", encoding="utf-8")
+
+    def build(flag):
+        return subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+             f"$ErrorActionPreference = 'Stop'; . '{PKG / 'common.ps1'}'; $s = Get-BuildStamp -ProjectDir '{tree}'; "
+             f"Assert-BuildTree -Stamp $s {flag}; Write-BuildInfo -To '{tmp_path}' -Kind k -Archive a -Stamp $s"],
+            capture_output=True, text=True, timeout=120, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)})
+    strict = build("-RequireClean")
+    assert (strict.returncode == 0) is (state == "clean"), strict.stdout + strict.stderr
+    plain = build("")
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    info = (tmp_path / "BUILD_INFO.txt").read_text(encoding="utf-8")
+    assert re.search(rf"(?m)^tree    : {says}\b", info) and re.search(r"(?m)^version : 1\.2\.3$", info), info
+    assert ("NOTE" in plain.stdout) is (state != "clean")
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("powershell") is None or shutil.which("git") is None,
+                    reason="the packager is Windows PowerShell")
+def test_the_public_build_checks_the_checkout_its_app_comes_from(tmp_path):
+    """-Public takes app/ from another checkout than the one it stamps: an edit left there
+    went into an archive that -RequireClean had called clean."""
+    shutil.copytree(DOCKER, tmp_path / "project" / "deploy" / "docker",
+                    ignore=shutil.ignore_patterns(".env", "config.docker.yaml"))
+    project = _git_checkout(tmp_path / "project", {"VERSION": "9.9.9\n"})
+    public = _git_checkout(tmp_path / "public", {"VERSION": "9.9.8\n"})
+    (public / "left-over.py").write_text("x", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PKG / "package.ps1"), "-Public",
+         "-RequireClean", "-ProjectDir", str(project), "-PublicAppSource", str(public), "-OutDir", str(out),
+         "-Python", sys.executable], capture_output=True, text=True, timeout=120)
+    said = re.sub(r"\s+", " ", done.stdout + done.stderr)         # the console wraps an error at its width
+    assert done.returncode != 0 and "public checkout has uncommitted changes" in said, said
+    assert not list(out.iterdir())
+    # and BUILD_INFO names that checkout's version and state, not only its commit
+    text = (PKG / "package.ps1").read_text(encoding="utf-8")
+    assert re.search(r"public app: .*\$\(\$publicStamp\.Version\).*\$\(\$publicStamp\.Commit\).*Get-TreeState", text)
 
 
 # ---------------------------------------------------------------------------

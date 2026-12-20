@@ -52,6 +52,15 @@ def test_the_banner_never_guesses_and_reuses_the_restart_flow():
     assert 'renderFreshness($("#idx-fresh-graph"))' in HTML
 
 
+def test_the_ledger_says_when_8051_still_serves_the_old_index():
+    a = HTML.index('<section id="tab-ledger"')
+    assert 'class="idx-fresh" id="idx-fresh-ledger"' in HTML[a:HTML.index("</section>", a)]
+    assert 'renderFreshness($("#idx-fresh-ledger"))' in _fn("loadOverview")
+    a = HTML.index('e.target.closest("[data-quick]")')
+    click = HTML[a:HTML.index("\n});", a)]
+    assert re.search(r'q==="rebuild_bm25"\?"[^"]*restart :8051 after it finishes', click)
+
+
 def test_the_graph_tab_asks_for_status_and_shows_chips():
     load = _fn("gxLoadFiles")
     assert "status:1" in load

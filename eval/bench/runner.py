@@ -54,7 +54,7 @@ from datetime import datetime
 from pathlib import Path
 
 from eval.bench.configs import BASELINES, GATE_PAIRS
-from eval.bench.fingerprint import config_digest, git_state, index_fingerprint
+from eval.bench.fingerprint import config_digest, git_state, index_fingerprint, knowledge_maps_digest
 from eval.bench.metrics import gold_only_via, hop_recall, retrieval_metrics
 from eval.bench.questions import AUTHORS, STRATEGIES, SUITES, TIERS, question_to_dict
 from eval.bench.relevance import Judged, judge
@@ -285,7 +285,10 @@ def _run_one(rag, q, name: str, overrides: dict, *, answer_k: int | None = None,
             row["error"] = f"answer: {type(e).__name__}: {e}"
             return row
         row["answer"] = {"text": ans.text, "confidence": ans.confidence,
-                         "cited": [c.number for c in ans.citations], "k": len(docs[:answer_k])}
+                         "cited": [c.number for c in ans.citations],
+                         # the sources the generator really sent: max_context_chars can cut the last ones
+                         "k": len(ans.sources), "stop_reason": ans.stop_reason,
+                         "sources_dropped": ans.sources_dropped, "usage": ans.usage}
     if q.answerable:
         row["metrics"] = retrieval_metrics(j, q.gold)
         if any(g.hop is not None for g in q.gold):
@@ -540,7 +543,11 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
             f"no questions to run: split {split!r} selects none of the {len(questions)} given"
             + (f" ({unsplit} have no split yet: run `main.py bench split`)" if unsplit else ""))
 
-    git = git_state(REPO_ROOT)
+    try:
+        git = git_state(REPO_ROOT)
+    except (RuntimeError, OSError) as e:           # no git binary, or no .git (the Docker image)
+        raise RunSetupError(f"the bench needs a git checkout of the repository: a run is named by "
+                            f"its commit, and {REPO_ROOT} has none ({e})") from e
     started = datetime.now()
     run_id = f"{started:%Y%m%d-%H%M%S}-{git['sha'][:7]}"
     if rag is None:
@@ -549,6 +556,12 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
     # A walk that names no edge_types inherits graph.edge_types, and a per-call walk cannot
     # ask for "every edge" back: the graph ablation's arms are defined as unfiltered walks.
     inherits = [n for n, o in configs if o.get("graph") is not None and o["graph"].get("edge_types") is None]
+    walkers = [n for n, o in configs if o.get("graph") is not None]
+    if walkers and cfg is not None and cfg.get("graph.embedding_provider") and not cfg.get("graph.enabled", True):
+        raise RunSetupError(
+            f"graph.embedding_provider is set but graph.enabled is false, so {', '.join(walkers)} would be "
+            f"seeded by the main embedder, not the graph one: set graph.enabled: true in config.yaml "
+            f"for the bench run, or unset graph.embedding_provider")
     configured = getattr(getattr(rag, "graph", None), "edge_types", None)
     if inherits and configured is not None:
         raise RunSetupError(
@@ -572,9 +585,12 @@ def run_bench(cfg, questions, configs, *, split: str = "dev", unseal_test: bool 
         if getattr(rag, "decomposer", None) is not None:
             rag.decomposer.llm = llm
     answer_k = rag.rerank_top_k if answers else None
+    index = index_fingerprint(cfg, rag)
+    if any(o.get("graph") is not None and o["graph"].get("maps") is not False for _, o in configs):
+        index["knowledge_maps"] = knowledge_maps_digest(rag)     # an arm that walks the maps
     meta = {
         "run_id": run_id, "status": "running", "started_at": started.isoformat(timespec="seconds"),
-        "git": git, "config_digest": config_digest(cfg), "index": index_fingerprint(cfg, rag),
+        "git": git, "config_digest": config_digest(cfg), "index": index,
         "questions_digest": _questions_digest(selected), "split": split,
         "suites": [s for s in SUITES if any(q.suite == s for q in selected)],
         "n_questions": len(selected), "limit": limit, "seed": SEED, "interleave": interleave,

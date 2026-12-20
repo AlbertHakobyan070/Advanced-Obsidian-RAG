@@ -11,7 +11,11 @@ import os
 import shutil
 from pathlib import Path
 
+from src.utils.logger import get_logger
+
 from .graph import slug
+
+log = get_logger(__name__)
 
 
 def folder_for(title: str, first: int, last: int) -> str:
@@ -46,12 +50,21 @@ def _summary(staging: Path, d: Path) -> dict:
     }
 
 
-def list_maps(staging: Path) -> list[dict]:
-    """Every finished map (a folder with map.json), newest first."""
+def list_maps(staging: Path, skipped: list[dict] | None = None) -> list[dict]:
+    """Every finished map (a folder with map.json), newest first. One whose map.json or run.json
+    cannot be read is left out: logged, and {map, reason} goes on `skipped`, as in walk.load_maps."""
     staging = Path(staging)
     if not staging.is_dir():
         return []
-    out = [_summary(staging, f.parent) for f in staging.glob("*/*/map.json")]
+    out = []
+    for f in sorted(staging.glob("*/*/map.json")):
+        try:
+            out.append(_summary(staging, f.parent))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            reason = f"{type(e).__name__}: {e}"
+            log.warning("knowledge map %s left out of the list: %s", f.parent, reason)
+            if skipped is not None:
+                skipped.append({"map": f.parent.relative_to(staging).as_posix(), "reason": reason})
     return sorted(out, key=lambda s: (s["created"] or "", s["path"]), reverse=True)
 
 

@@ -293,3 +293,16 @@ def test_article_count_counts_line_start_article_headings():
     text = "Article 44. List\ntext Article 45 in a sentence\nArticle 45. Capital\n  Article 451. Note\n"
     assert article_count(text) == 3
     assert article_count("no articles here") == 0
+
+
+def test_a_bookmark_without_a_page_does_not_cut_the_chapter_short(vault):
+    toc = [[1, "Part I", 1], [2, "1 Intro", 1], [2, "2 Data", 3], [1, "Part II", -1], [2, "3 Storage", 6],
+           [3, "Rows", -1], [3, "Pages", 7], [1, "Back cover", -1]]
+    pdf = make_pdf(vault / "parts.pdf", [f"page {i} {BODY}" for i in range(1, 9)], toc=toc)
+    s = scout(pdf, kcfg(vault), chapter="2 Data")
+    assert (s.page_start, s.page_end) == (3, 5)
+    s = scout(pdf, kcfg(vault), chapter="3 Storage")            # nothing with a page follows: to the last page
+    assert (s.page_start, s.page_end) == (6, 8)
+    assert [(x.title, x.page_start, x.page_end) for x in s.sections] == [("Rows", 6, 6), ("Pages", 7, 8)]
+    with pytest.raises(ScoutError, match="--pages"):
+        scout(pdf, kcfg(vault), chapter="Part II")              # the chosen entry itself has no page

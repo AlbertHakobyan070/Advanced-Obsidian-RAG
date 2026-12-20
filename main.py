@@ -6,7 +6,7 @@ Build the corpus
     python -m src.ingestion.obsidian_parser <vault> -o data/chunks.jsonl
                                                # whole-vault markdown parse
     python main.py index                       # FULL rebuild from chunks.jsonl only
-    python main.py index --append FILE.jsonl   # add one more chunk file
+    python main.py index --append data/NAME_chunks.jsonl   # add one more chunk file
     python main.py stamp                       # verify, then record, which embedder built
                                                # the collection (:8051 refuses a mismatch)
     python main.py index --rebuild-into NAME [--embedding PROVIDER]
@@ -167,6 +167,10 @@ def cmd_index(args):
     if not args.rebuild_into and any(v is not None for v in rebuild_only.values()):
         print(f"ERROR: {' / '.join(rebuild_only)} only apply with --rebuild-into", file=sys.stderr)
         sys.exit(2)
+    replace = {"replace": True} if getattr(args, "replace", False) else {}
+    if replace and not args.append:
+        print("ERROR: --replace only applies with --append", file=sys.stderr)
+        sys.exit(2)
     if args.rebuild_into:
         return _cmd_rebuild_into(cfg, args)
     if not args.append and not args.drop_appended_lanes:
@@ -179,13 +183,13 @@ def cmd_index(args):
                   f"<file>` or rebuild_bm25.py instead; pass --drop-appended-lanes only if "
                   f"losing them is intended", file=sys.stderr)
             sys.exit(2)
-    from src.embeddings.embedder import Embedder
+    from src.embeddings.embedder import Embedder, OutsideSparseUnion
 
     emb = Embedder.from_config(cfg)
     if getattr(args, "append", None):
         try:
-            stats = emb.append_indexes(Path(args.append))
-        except index_ops.ReplaceRequired as e:
+            stats = emb.append_indexes(Path(args.append), **replace)
+        except (index_ops.ReplaceRequired, index_ops.StoreBusy, OutsideSparseUnion) as e:
             print(f"ERROR: {e}", file=sys.stderr)
             sys.exit(2)
         if stats["appended"] == 0:
@@ -205,6 +209,16 @@ def cmd_index(args):
         print(f"\n✅ Indexed {stats['chunks']} chunks.")
         print(f"   Dense:  {cfg.path('paths.chroma_dir')}")
         print(f"   Sparse: {cfg.path('paths.bm25_index')}")
+
+
+def _ingest_vault(loader) -> Path:
+    """loader.ingest_vault(), with its refusal to empty a chunk file as exit 3, the code of every
+    other ingest that finds nothing (an index_append chained after it is then skipped)."""
+    try:
+        return loader.ingest_vault()
+    except lane_guard.EmptyOutput as e:
+        print(f"\n❌ {e}")
+        sys.exit(3)
 
 
 def cmd_ingest_pdfs(args):
@@ -272,7 +286,7 @@ def cmd_ingest_pdfs(args):
     if args.force_tags:
         loader.force_tags = [t.strip().lstrip("#").lower()
                              for t in args.force_tags.split(",") if t.strip()]
-    out = loader.ingest_vault()
+    out = _ingest_vault(loader)
     s = loader.stats
     if s["pdfs_found"] == 0:
         # 3558 PDFs seen / 0 kept has silently produced "done" no-op job chains
@@ -310,13 +324,17 @@ def cmd_ingest_notebooks(args):
     if getattr(args, "include_path", None):
         loader.include_path = args.include_path
     if getattr(args, "include_files", None):
-        loader.include_files = {f.strip() for f in args.include_files.split(",") if f.strip()}
+        loader.include_files = {f.strip().lower() for f in args.include_files.split(",") if f.strip()}
     if getattr(args, "force_domain", None):
         loader.force_domain = args.force_domain.strip().lower()
     if getattr(args, "force_tags", None):
         loader.force_tags = [t.strip().lstrip("#").lower()
                              for t in args.force_tags.split(",") if t.strip()]
-    out = loader.ingest_vault()
+    out = _ingest_vault(loader)
+    if loader.stats["chunks_total"] == 0:
+        print(f"\n❌ {loader.stats['files_found']} notebook/script file(s) matched and produced 0 chunks "
+              f"({loader.stats['files_failed']} failed) — nothing to index.")
+        sys.exit(3)
     print(f"\n✅ Notebook/code chunks written to {out}")
     print(f"   Now run: python main.py index --append {out}")
 
@@ -348,7 +366,7 @@ def cmd_ingest_code(args):
     if getattr(args, "force_tags", None):
         loader.force_tags = [t.strip().lstrip("#").lower()
                              for t in args.force_tags.split(",") if t.strip()]
-    out = loader.ingest_vault()
+    out = _ingest_vault(loader)
     if loader.stats["chunks_total"] == 0:
         print("\n❌ 0 code chunks produced — no matching files in scope "
               "(agent-project roots are skipped unless --include-path names them).")
@@ -381,7 +399,7 @@ def cmd_ingest_canvas(args):
     if getattr(args, "force_tags", None):
         loader.force_tags = [t.strip().lstrip("#").lower()
                              for t in args.force_tags.split(",") if t.strip()]
-    out = loader.ingest_vault()
+    out = _ingest_vault(loader)
     if loader.stats["chunks_total"] == 0:
         print("\n❌ 0 canvas chunks produced — no matching files in scope.")
         sys.exit(3)
@@ -442,7 +460,8 @@ def cmd_ingest_md(args):
         from src.ingestion.obsidian_parser import apply_forced_meta
         for d in docs:
             apply_forced_meta(d.metadata, fd, ft)
-    parser.export_jsonl(docs, args.output)
+    with lane_guard.exit_if_empty():        # a vault folder it could not list
+        parser.export_jsonl(docs, args.output)
     print(f"\n✅ {len(docs)} markdown chunks written to {args.output}")
     print(f"   Now run: python main.py index --append {args.output}")
 
@@ -488,10 +507,17 @@ def _inbox_dir(cfg) -> Path:
     return vault / (cfg.get("webui.inbox_dir") or "Inbox")
 
 
+def _print_no_answer(e: Exception) -> None:
+    """The model replied, but not with an answer: say so, with the sources retrieved for it."""
+    print("\n".join([f"ERROR: {type(e).__name__}: {e}", *getattr(e, "__notes__", [])]))
+
+
 def _render_answer(answer) -> None:
     print("\n" + "=" * 70)
     print(answer.text)
     print("=" * 70)
+    if getattr(answer, "stop_reason", None) == "max_tokens":
+        print("⚠ This answer is cut off: it stopped at max_tokens.")
     print(f"Confidence: {answer.confidence}")
     if getattr(answer, "retrieval", None):
         r = answer.retrieval
@@ -511,8 +537,6 @@ def _render_answer(answer) -> None:
             elif c.supported is False:
                 mark = f" ⚠ unsupported ({c.note})"
             print(f"  [{c.number}] {c.source_label}{mark}")
-    if answer.verification:
-        print(f"\nCitation audit: {answer.verification.get('overall', 'N/A')}")
     if answer.audit:
         a = answer.audit
         print(f"\nAudit mode: {a['mode']}"
@@ -531,6 +555,7 @@ def _render_answer(answer) -> None:
 def cmd_query(args):
     cfg = load_config(args.config)
     _bootstrap_logging(cfg)
+    from src.llm.llm_client import EmptyReplyError, RefusalError
     from src.pipeline import RAGPipeline
 
     kw = {"preset": args.preset, "top_k": args.top_k, "max_tokens": args.max_tokens,
@@ -552,12 +577,16 @@ def cmd_query(args):
     except KeyError as e:
         print(f"ERROR: {e.args[0]}")
         sys.exit(2)
+    except (EmptyReplyError, RefusalError) as e:
+        _print_no_answer(e)
+        sys.exit(1)
     _render_answer(answer)
 
 
 def cmd_chat(args):
     cfg = load_config(args.config)
     _bootstrap_logging(cfg)
+    from src.llm.llm_client import EmptyReplyError, RefusalError
     from src.pipeline import RAGPipeline
 
     rag = RAGPipeline.from_config(cfg)
@@ -567,8 +596,10 @@ def cmd_chat(args):
             q = input("❓ ").strip()
             if q.lower() in {"exit", "quit", ""}:
                 break
-            answer = rag.query(q)
-            _render_answer(answer)
+            try:
+                _render_answer(rag.query(q))
+            except (EmptyReplyError, RefusalError) as e:      # this question's reply: the next may do better
+                _print_no_answer(e)
             print()
     except (KeyboardInterrupt, EOFError):
         print("\nbye.")
@@ -896,7 +927,13 @@ def build_parser() -> argparse.ArgumentParser:
     idx = sub.add_parser("index", help="Build dense+sparse indexes from chunks.jsonl")
     idx.add_argument("--append", default=None, metavar="JSONL",
                      help="Append chunks from this file to the existing index "
-                          "(e.g. data/pdf_chunks.jsonl) instead of rebuilding")
+                          "(a *_chunks.jsonl in the data folder, e.g. data/pdf_chunks.jsonl) "
+                          "instead of rebuilding")
+    idx.add_argument("--replace", action="store_true",
+                     help="With --append: the file is the WHOLE of every document it holds, so "
+                          "their other rows are removed from every collection and chunk file "
+                          "(each rewritten file keeps a .bak) once the new ones are indexed. A "
+                          "file with only some pages of a PDF drops its other pages")
     idx.add_argument("--drop-appended-lanes", action="store_true",
                      help="Allow a full rebuild while data/*_chunks.jsonl lanes hold rows; "
                           "they drop out of both indexes (refused without this flag)")

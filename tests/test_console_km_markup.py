@@ -102,3 +102,20 @@ def test_query_graph_walk_shows_map_nodes_and_names_the_maps():
     assert '"Map summary (generated)"' in tree
     assert "n.routed_ids" in tree and "data-routed" in tree
     assert "st.map_walk" in _fn("runGraphExpand") and "staged knowledge map(s)" in _fn("runGraphExpand")
+
+
+@needs_node
+def test_an_unreadable_map_is_named_even_when_it_is_the_only_one():
+    src = """
+    const el={innerHTML:""},state={gx:{maps:[],mapsSkipped:[{map:"a<b>/pages-1-2",reason:"x"}]}};
+    const $=s=>s==="#gx-km"?el:{value:""},fmt=String,esc=s=>String(s).replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    """ + _fn("gxKmRender") + """
+    gxKmRender();const named=el.innerHTML;
+    state.gx.mapsSkipped=[];gxKmRender();
+    console.log(JSON.stringify([named,el.innerHTML]));
+    """
+    r = subprocess.run([NODE, "-"], input=src, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    named, none = json.loads(r.stdout)
+    assert "a&lt;b&gt;/pages-1-2" in named and "<b>/pages" not in named
+    assert none == ""

@@ -10,7 +10,8 @@ Design priorities (in order of how much they were emphasized):
   2. Code w/ indentation — code blocks kept as fenced markdown; indentation intact.
   3. OCR                — scanned/image pages auto-detected; OCR used IF an engine
                           is available, otherwise the page is flagged & skipped
-                          (never crashes for lack of Tesseract).
+                          (never crashes for lack of Tesseract). What an earlier run
+                          read from such a page stays in the chunk file.
   4. Disk awareness      — heavy I/O (HF cache, temp files) is routed to
                           pdf.scratch_dir (default <project>/data/scratch) by
                           route_caches_to_disk, via os.environ.setdefault — so a
@@ -61,6 +62,7 @@ from src.ingestion.obsidian_parser import (
     split_section,
     build_context_header,
 )
+from src.utils import lane_guard
 from src.utils.atomic_io import atomic_open
 from src.utils.config_loader import Config
 from src.utils.logger import get_logger
@@ -285,6 +287,7 @@ class PDFLoader:
     # Folder names (case-insensitive) that contain books/readings
     BOOK_FOLDER_NAMES = {"books", "book", "readings", "reading", "textbooks", "textbook"}
     extra_skip_dirs: frozenset = frozenset()   # parser.skip_dirs, set by from_config
+    unlisted: list = []     # the OSErrors of the folders the last discovery could not list
     skip_roots: frozenset = frozenset()        # parser.skip_roots (lowercased), set by from_config
 
     def __init__(
@@ -389,6 +392,9 @@ class PDFLoader:
         self.ocr_engine_pref = (ocr_engine_pref or "auto").lower()
         self.ocr_engine = self._resolve_ocr_engine(self.ocr_engine_pref)
 
+        self.failed: list[str] = []     # vault-relative paths behind pdfs_failed
+        # vault-relative path -> what lane_guard.keep_unread_pages needs (_note_unread)
+        self.unread: dict[str, tuple] = {}
         self.stats = {
             "pdfs_found": 0,
             "pdfs_processed": 0,
@@ -536,11 +542,12 @@ class PDFLoader:
         """
         pdfs = []
         total_seen = 0
+        self.unlisted = []
         # _ingested = archive folders for already-processed inbox files
         # (see archive_processed) — never rediscover those. Pruned during the
         # walk rather than filtered afterwards.
         for f in iter_vault_files(self.vault_path, {".pdf"},
-                                  _PDF_SKIP_DIRS | self.extra_skip_dirs):
+                                  _PDF_SKIP_DIRS | self.extra_skip_dirs, self.unlisted.append):
             rel = f.relative_to(self.vault_path)
             total_seen += 1
             rel_posix = rel.as_posix().lower()
@@ -665,6 +672,7 @@ class PDFLoader:
         except Exception as e:
             log.warning("Cannot open %s: %s", rel_path, e)
             self.stats["pdfs_failed"] += 1
+            self.failed.append(rel_path)
             return []
 
         page_count = doc.page_count
@@ -693,6 +701,7 @@ class PDFLoader:
         # Extract figures while the doc is open (diagrams/plots saved to disk,
         # linked to their page so the chunk on that page can surface them).
         page_to_figures = self._extract_page_figures(doc, filepath)
+        repaired = doc.is_repaired      # asked now: reading the pages can trigger the repair
         doc.close()
 
         # Which pages to read. A page_spec (arbitrary 1-based subset) wins over
@@ -702,6 +711,7 @@ class PDFLoader:
             if not page_list:
                 log.warning("%s: --pages %r selected no pages in a %d-page PDF "
                             "— skipped.", rel_path, self.page_spec, page_count)
+                self._note_unread(filepath, rel_path, [], [], repaired)
                 return []
         else:
             n_pages_to_read = page_count
@@ -770,10 +780,12 @@ class PDFLoader:
                 except Exception as e2:
                     log.warning("Extraction failed for %s: %s", rel_path, e2)
                     self.stats["pdfs_failed"] += 1
+                    self.failed.append(rel_path)
                     return []
             else:
                 log.warning("Extraction failed for %s: %s", rel_path, e)
                 self.stats["pdfs_failed"] += 1
+                self.failed.append(rel_path)
                 return []
 
         self.stats["pages_total"] += page_count
@@ -790,7 +802,52 @@ class PDFLoader:
         )
         if chunks:
             self.stats["pdfs_processed"] += 1
+        self._note_unread(filepath, rel_path, page_list, chunks, repaired)
         return chunks
+
+    def _note_unread(self, filepath: Path, rel_path: str, page_list: list[int],
+                     chunks: list[PDFChunk], repaired: bool) -> None:
+        """Record the pages this run was asked to read and could not, so that ingest_vault keeps
+        the rows an earlier run made from them.
+
+        Judged by the outcome and not by the OCR setting: no engine, an endpoint that is down,
+        its page cap, --no-ocr and ocr_engine none all end in a page without a chunk, and none of
+        them says that the page's text is gone. That includes a page OCR answered with nothing,
+        or with less than a chunk: an earlier run did read text there. Two kinds of pages count:
+          - MuPDF had to repair the file (it is cut off or damaged): every page without a chunk,
+            and those behind the last page it still found;
+          - else, those that show more than their text layer says (_shows_unread_text).
+        Any other page without a chunk was read, and is empty or short now: its old rows go. So do
+        those of pages outside --pages / --max-pages, which this run was not asked for."""
+        import pymupdf
+        now = {c.doc_id: c.metadata.get("page_start") for c in reversed(chunks)}    # first page wins
+        if repaired:
+            asked = (range(1, sys.maxsize) if not (self.page_spec or self.max_pages_per_pdf)
+                     else {p + 1 for p in parse_page_spec(self.page_spec)} if self.page_spec
+                     else range(1, self.max_pages_per_pdf + 1))
+            self.unread[rel_path] = (now, asked)
+            return
+        read = set(now.values())
+        left = [p for p in page_list if p + 1 not in read]
+        if not left:
+            return
+        with pymupdf.open(filepath) as doc:
+            unread = {p + 1 for p in left if self._shows_unread_text(doc[p])}
+        if unread:
+            self.unread[rel_path] = (now, unread)
+
+    def _shows_unread_text(self, page) -> bool:
+        """Whether OCR could find text on this page that its text layer lacks: next to no text
+        layer but something else drawn, or a scan under a short stamp (an image over half of it)."""
+        try:
+            chars = len(page.get_text("text").strip())
+            drawn = page.get_bboxlog()
+        except Exception:
+            return True                 # it cannot be read at all
+        if chars < self.scanned_char_threshold:
+            return any(not kind.endswith("text") for kind, _box in drawn)
+        images = sum((page.rect & box).get_area() for kind, box in drawn if kind.startswith("fill-im"))
+        return images >= page.rect.get_area() / 2
 
     def _remote_ocr_client(self):
         """The OCR client that runs OUTSIDE this process, for the active engine.
@@ -1071,6 +1128,7 @@ class PDFLoader:
         if verbose:
             log.info("Found %d PDF(s). OCR engine: %s", len(pdfs), self.ocr_engine or "NONE")
 
+        lane_guard.refuse_unlisted(self.output_file, self.vault_path, self.unlisted)
         self.output_file.parent.mkdir(parents=True, exist_ok=True)
         written = 0
         seen_ids: set[str] = set()
@@ -1086,6 +1144,7 @@ class PDFLoader:
                 except Exception as e:
                     log.warning("  failed: %s", e)
                     self.stats["pdfs_failed"] += 1
+                    self.failed.append(str(rel))
                     continue
                 pdf_written = 0
                 # An inline copy of apply_forced_meta WITHOUT its tag
@@ -1117,6 +1176,10 @@ class PDFLoader:
                     pdf_written += 1
                 if self.archive_processed and pdf_written:
                     to_archive.append(pdf)
+            # Last, while the old file is still whole (lane_guard).
+            kept = lane_guard.keep_failed_rows(out_f, self.output_file, self.failed, seen_ids)
+            unread = lane_guard.keep_unread_pages(out_f, self.output_file, self.unread, seen_ids)
+            lane_guard.refuse_empty_output(self.output_file, written + kept + len(unread))
         # Moved only now that the output has replaced the old file. _ingested/ is never
         # rediscovered, and until the swap a PDF's chunks exist only in the temp file, which
         # a run that dies deletes: moving it mid-run (as this did, after a flush into the
@@ -1128,6 +1191,20 @@ class PDFLoader:
 
         if verbose:
             self._print_stats(written)
+        if self.failed:
+            log.warning("%d file(s) FAILED, %d row(s) of earlier runs kept for them: %s",
+                        len(self.failed), kept, "; ".join(self.failed))
+        if unread:
+            said = []
+            for source, spans in sorted(unread.items()):
+                pages = sorted({p for s in spans if s for p in range(s[0], s[1] + 1)})
+                said.append(f"{source} ({len(spans)} row(s)"
+                            + (f", page(s) {', '.join(map(str, pages[:20]))}{', ...' if pages[20:] else ''}"
+                               if pages else "") + ")")
+            log.warning("%d PDF(s) had pages this run could NOT read; the rows of earlier runs were kept "
+                        "for them: %s. OCR engine in this run: %s. Run again when OCR can read them; to "
+                        "drop their text for good, delete the document in the console.",
+                        len(unread), "; ".join(said), self.ocr_engine or "none")
         return self.output_file
 
     def _archive_pdf(self, pdf: Path) -> None:
@@ -1187,7 +1264,6 @@ class PDFLoader:
 def main():
     import argparse
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from src.utils import lane_guard
     from src.utils.config_loader import load_config
 
     ap = argparse.ArgumentParser(description="Ingest vault PDFs into RAG chunks.")
@@ -1220,7 +1296,8 @@ def main():
     if args.skip_list:
         loader.skip_set = load_skip_set(Path(args.skip_list))
 
-    loader.ingest_vault()
+    with lane_guard.exit_if_empty():
+        loader.ingest_vault()
 
 
 if __name__ == "__main__":

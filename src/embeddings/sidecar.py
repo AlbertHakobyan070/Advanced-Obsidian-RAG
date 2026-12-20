@@ -57,7 +57,7 @@ _EXTRA_FIELDS = ("expected", "source_collection", "hype", "verified", "build")
 class EmbeddingMismatchError(RuntimeError):
     """The configured embedder is not the one that built a collection, the
     collection is of the wrong kind for how it is used, or it is an unfinished
-    re-embed. Raised, never logged and served: a search against vectors from
+    re-embed or full build. Raised, never logged and served: a search against vectors from
     another embedder returns confident nonsense."""
 
 
@@ -259,7 +259,8 @@ def check_collection(embedder, chroma_dir: Path, collection: str, *,
     """The guard. None when the collection has no sidecar (the caller warns and
     carries on: the live store predates fingerprints). The sidecar when the
     configured embedder matches it. Anything else raises EmbeddingMismatchError:
-    another embedder, the wrong kind of collection, or an unfinished re-embed."""
+    another embedder, the wrong kind of collection, or an unfinished re-embed or
+    full build."""
     spec = embedder.spec
     if spec is None:
         raise ValueError("this embedder carries no spec, so it cannot be compared with a "
@@ -286,6 +287,12 @@ def check_collection(embedder, chroma_dir: Path, collection: str, *,
             f"; they differ in {', '.join(diff)}. Searching would compare vectors from two "
             f"different embedders. Either set embedding.* back to the collection's embedder, or "
             f"point paths.collection_name at a collection built with the configured one."
+        )
+    if sidecar["status"] == "building" and sidecar.get("written_by") == "index":
+        raise EmbeddingMismatchError(
+            f"collection {collection!r} is an unfinished full build of {sidecar.get('expected')} "
+            f"chunks by {sidecar_label(sidecar)} (it died, or it is still running); serving it would "
+            f"search a partial corpus. Run main.py index again: it builds the collection from scratch."
         )
     if sidecar["status"] == "building":
         expected = sidecar.get("expected")
@@ -373,7 +380,7 @@ def stamp_collection(cfg, embedder, collection: str | None = None, *, force: boo
     AFTER verifying it. Returns (sidecar, "written") or, when the collection is
     already recorded as built by the configured embedder, (sidecar, "already")
     with nothing touched. Refuses (StampError, nothing written) a missing
-    collection, an unfinished re-embed, a failed sample check, and a differing
+    collection, an unfinished re-embed or full build, a failed sample check, and a differing
     existing sidecar unless `force` — which still verifies: forcing replaces the
     record, never the proof."""
     spec = embedder.spec
@@ -396,6 +403,11 @@ def stamp_collection(cfg, embedder, collection: str | None = None, *, force: boo
 
     existing = read_sidecar(chroma_dir, name)
     if existing is not None:
+        if existing["status"] == "building" and existing.get("written_by") == "index":
+            raise StampError(
+                f"collection {name!r} is an unfinished full build of {existing.get('expected')} "
+                f"chunks: run main.py index again, don't stamp it."
+            )
         if existing["status"] == "building":
             raise StampError(
                 f"collection {name!r} is an unfinished re-embed ({existing.get('count')} of "

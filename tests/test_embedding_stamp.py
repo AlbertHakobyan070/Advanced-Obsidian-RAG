@@ -198,7 +198,7 @@ def test_stamp_refuses_an_unfinished_reembed(tmp_path):
     cfg = _cfg(tmp_path)
     emb = _embedder(cfg)
     _build(emb)
-    _write(emb, "obsidian_vault", status="building", count=40, expected=100)
+    _write(emb, "obsidian_vault", status="building", count=40, expected=100, written_by="rebuild-into")
     before = sidecar_path(emb.chroma_dir, "obsidian_vault").read_bytes()
 
     for force in (False, True):                      # not even --force: finish it, don't stamp it

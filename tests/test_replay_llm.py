@@ -104,7 +104,8 @@ class _Rag:
                 rag.answered.append([d.id for d in docs])
                 r = self.llm.complete(system="gen", user=question)
                 return SimpleNamespace(text=r.text, confidence="HIGH",
-                                       citations=[SimpleNamespace(number=1)])
+                                       citations=[SimpleNamespace(number=1)], sources=docs,
+                                       stop_reason="end_turn", sources_dropped=None, usage=None)
         self.generator = _Gen()
 
     def search(self, q, **kw):
@@ -140,7 +141,8 @@ def test_answers_come_from_the_store_and_use_the_production_k(go, tmp_path):
     rag = _Rag()
     rows, meta = go(rag, llm=llm, answers=True)
     assert rows[0]["answer"] == {"text": "It is A [1]. CONFIDENCE: HIGH", "confidence": "HIGH",
-                                 "cited": [1], "k": 1}
+                                 "cited": [1], "k": 1, "stop_reason": "end_turn",
+                                 "sources_dropped": None, "usage": None}
     assert rag.answered == [["1"]]                       # rerank_top_k = 1 chunk, not all 10
     assert rag.hyde.llm is llm and rag.generator.llm is llm
     assert meta["llm"] == {"mode": "replay", "store": str(llm.store), "model": "claude-sonnet-5-5"}

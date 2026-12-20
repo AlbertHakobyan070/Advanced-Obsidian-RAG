@@ -54,7 +54,7 @@ Every file in scope gets one state:
 |---|---|
 | `unchanged` | It has a record and the file still matches it (same size and mtime, or the same hash). |
 | `modified` | It has a record and its bytes changed since. |
-| `new` | It is on disk but not indexed. |
+| `new` | It is on disk but not indexed. Files in a folder listed under `parser.skip_roots`, which every ingest skips, are left out unless the scan covers named folders. |
 | `missing` | It is indexed or recorded but no longer on disk. |
 | `moved` | It is missing, and a new file carries its recorded hash. `main.py relocate` moves an indexed file. |
 | `unknown` | It was indexed before versioning was on, so there is no record of the bytes it came from. A file whose mtime is later than the chunk files that hold it is also flagged *touched since ingest*. |
@@ -83,7 +83,9 @@ as the baseline:
 From then on, `index --append` records every file it indexes (`recorded`), so new ingests start
 with a baseline. A known gap: the record is taken against the `index --append` run's own start,
 not the ingest's, so a file edited while its ingest was running can be recorded as unchanged.
-Re-scan after editing a file that was being ingested.
+Re-scan after editing a file that was being ingested. A file that could not be read in an ingest
+keeps the chunks of the run before and gets no new record from the append. The same holds for a PDF
+some of whose pages could not be read (a scan while OCR is off or down).
 
 ## Planning and updating
 

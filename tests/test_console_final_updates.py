@@ -39,7 +39,7 @@ def _pure_block() -> str:
 def _node(scenario_js: str) -> dict:
     harness = textwrap.dedent("""
         const M = new Function(__BLOCK__ + "; return {cmpGlanceRows, cmpCsv, cmpGlanceMarkdown, " +
-          "cmpTreeMarkdown, qmChoices};")();
+          "cmpTreeMarkdown, qmChoices, answerNote};")();
         const out = {};
         __SCENARIO__
         console.log(JSON.stringify(out));
@@ -185,6 +185,60 @@ def test_the_tree_exports_as_markdown_with_shared_evidence_once():
     assert md.count("4.7 GRADIENT") == 1                      # shared evidence, listed once
     assert "cited by Default" in md and "cited by Other, model" in md
     assert "overlap@2 2/2 (100%)" in md
+
+
+@needs_node
+def test_the_note_under_an_answer_says_cut_off_and_what_the_audit_found():
+    checks = [{"n": 1, "coverage": 0.1, "flag": True}, {"n": 2, "coverage": 0.2, "flag": True},
+              {"n": 3, "coverage": 1.0, "flag": False}]
+    cases = {
+        "plain": {"generation": {"truncated": False}, "audit": None, "citations": [{"n": 1, "supported": None}]},
+        "none": {},                                                  # a /search result, an older API
+        "cut": {"generation": {"truncated": True}},
+        "free": {"audit": {"checks": checks, "dropped_markers": [9], "uncited": False, "overall": None}},
+        "uncited": {"audit": {"checks": [], "dropped_markers": [], "uncited": True, "overall": None}},
+        # the model judged 1 and 2, so their word overlap is no longer the last word
+        "flag": {"audit": {"checks": checks, "dropped_markers": [], "overall": "FLAG"},
+                 "verification": {"overall": "PASS"},
+                 "citations": [{"n": 1, "supported": False}, {"n": 2, "supported": True}]},
+        "passed": {"audit": {"checks": [], "dropped_markers": [], "overall": "PASS"},
+                   "citations": [{"n": 1, "supported": True}]},
+        "failed": {"audit": {"checks": [], "dropped_markers": [], "overall": "UNKNOWN", "error": "E: proxy\n down"}},
+    }
+    out = _node(f"for(const [k,a] of Object.entries({json.dumps(cases)}))out[k]=M.answerNote(a);")
+    assert out["plain"] == out["none"] == ""
+    assert "Cut off" in out["cut"] and "max_tokens" in out["cut"]
+    assert "overlap" in out["free"] and "[1], [2]" in out["free"] and "[9]" in out["free"]
+    assert out["uncited"] == "Cites no source"
+    assert "no support" in out["flag"] and "[1]" in out["flag"] and "[2]" not in out["flag"]
+    assert "every citation" in out["passed"]
+    assert out["failed"] == "Citation audit failed: E: proxy down"          # one line
+
+
+@needs_node
+def test_both_markdown_exports_carry_the_note():
+    note = "Cut off"
+    tree = json.loads(json.dumps(TREE))
+    tree["branches"][0]["generation"]["truncated"] = True
+    out = _node(f"out.md=M.cmpTreeMarkdown({json.dumps(tree)},null);out.whole=M.cmpTreeMarkdown({json.dumps(TREE)},null);")
+    assert out["md"].count(note) == 1 and out["md"].index("Steepest descent") < out["md"].index(note)
+    assert note not in out["whole"]
+    r = subprocess.run([NODE, "-"], input=_pure_block() + _fn("function resultToMarkdown(r){") + "\n}\n" + """
+        console.log(resultToMarkdown({q:"q",answer:"First,",confidence:"UNKNOWN",generation:{truncated:true}}));
+    """, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.index("First,") < r.stdout.index(note) < r.stdout.index("## Sources")
+
+
+def test_every_place_that_draws_an_answer_shows_the_note_escaped():
+    assert "esc(note)" in _fn("function answerNoteHtml(a){")
+    assert "audit:j.audit" in _fn("function showQueryResult(q,j,stream){")
+    assert "citations:j.citations" in _fn("function showQueryResult(q,j,stream){")
+    for where, call in (("function renderResult(){", "answerNoteHtml(r)"),
+                        ("function renderComparison(data){", "answerNoteHtml(b)"),
+                        ("function cmpLivePaint(live){", "answerNoteHtml(c.row)"),
+                        ("async function runGraphAnswer(merge){", "answerNoteHtml(j)")):
+        assert call in _fn(where), where
 
 
 def test_the_frozen_output_select_says_so():

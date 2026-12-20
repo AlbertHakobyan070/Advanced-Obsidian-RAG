@@ -262,6 +262,11 @@ services:
   # Upstream image, pinned by digest (amd64 + arm64); it runs as root, which is
   # upstream's choice and is why it gets the models read-only.
   #
+  # -b and -ub equal the context: the server scores a query and a document in ONE
+  # physical batch, and its default (512 tokens) answers HTTP 500 to every longer pair,
+  # which a full-size chunk is. -np 1 scores one pair at a time, so memory follows the
+  # longest pair (about 1.5 GB for full-size English chunks) and not four of them.
+  #
   #   docker compose --profile rerank up -d rerank
   #   # then in the console: Settings -> Reranker -> "External rerank server",
   #   # and set retrieval.rerank_http.base_url to http://rerank:8102/v1
@@ -273,7 +278,7 @@ services:
       -m /models/${RERANK_MODEL_FILE:-bge-reranker-v2-m3-Q4_K_M.gguf}
       --reranking --pooling rank
       --host 0.0.0.0 --port 8102
-      -c ${RERANK_CTX:-8192}
+      -c ${RERANK_CTX:-8192} -b ${RERANK_CTX:-8192} -ub ${RERANK_CTX:-8192} -np 1
     ports:
       - "127.0.0.1:${NOETRIX_RERANK_PORT:-8102}:8102"
     volumes:

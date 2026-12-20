@@ -203,6 +203,11 @@ def _fetch_crawl4ai(url: str) -> tuple[bytes, str]:
             return res
     res = asyncio.run(_run())
     _refuse_final_url(url, getattr(res, "redirected_url", None), "crawl4ai")
+    status = getattr(res, "status_code", None)
+    if getattr(res, "success", True) is False or (isinstance(status, int) and status >= 400):
+        # ValueError, not RuntimeError: the auto chain reads RuntimeError as "not installed"
+        raise ValueError(f"crawl4ai could not fetch {url}: "
+                         f"{getattr(res, 'error_message', None) or 'HTTP ' + str(status)}")
     md = getattr(res, "markdown", None)
     if md:                                    # crawl4ai already made markdown
         return str(md).encode("utf-8"), "text/markdown"
@@ -218,6 +223,9 @@ def _fetch_scrapling(url: str) -> tuple[bytes, str]:
             "pip install scrapling") from e
     page = Fetcher.get(url)
     _refuse_final_url(url, page.url, "scrapling")     # Response.url: the URL after redirects
+    status = getattr(page, "status", None)
+    if isinstance(status, int) and status >= 400:
+        raise ValueError(f"scrapling could not fetch {url}: HTTP {status}")
     return page.html_content.encode("utf-8"), "text/html"
 
 

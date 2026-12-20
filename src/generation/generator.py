@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from src.generation.citation_audit import check, resolve_mode
-from src.llm.llm_client import LLMClient, _headroom_for, _is_claude
+from src.llm.llm_client import EmptyReplyError, LLMClient, _headroom_for, _is_claude
 from src.prompts.loader import load_prompt
 from src.retrieval.retriever import RetrievedDoc
 from src.utils.citations import CITATION_RE, CONFIDENCE_RE, citation_numbers
@@ -289,7 +289,8 @@ class Generator:
         stripped, the CONFIDENCE line parsed out of the text, citations
         resolved against `docs`, then the citation audit: `audit_mode` for
         this call, else the configured mode (citation_audit.py). A failing
-        generation call raises; only the audit's LLM pass is fail-soft, and
+        generation call raises, and so does a reply with no answer text in it
+        (EmptyReplyError); only the audit's LLM pass is fail-soft, and
         its failure is reported in `audit["error"]`. An answer the model
         stopped at max_tokens comes back with stop_reason "max_tokens": cut
         off, for the caller to mark as such."""
@@ -375,6 +376,14 @@ class Generator:
 
             confidence = self._extract_confidence(raw)
             clean_text = _CONFIDENCE_RE.sub("", raw).strip()
+            if not clean_text:
+                # Only reasoning, or only the label: the client saw text, the reader would
+                # see a blank answer (marked HIGH, for a lone label).
+                cut = getattr(resp, "stop_reason", None) == "max_tokens"
+                raise EmptyReplyError(
+                    f"{getattr(resp, 'model', None) or getattr(self.llm, 'model', 'the model')} wrote "
+                    f"no answer text, only reasoning or a confidence line"
+                    + (": it stopped at max_tokens, so raise max_tokens" if cut else ""))
             citations = self._extract_citations(clean_text, docs)
             audit = None if mode == "off" else {
                 "mode": mode, **check(clean_text, docs, self.audit_min_coverage),

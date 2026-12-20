@@ -110,3 +110,16 @@ def test_find_twin_matches_bytes_not_names_and_skips_excluded_trees(tmp_path):
     assert staged.find_twin(fetched, vault, skip_dirs={".obsidian"}, exclude=[]) == twin
     twin.unlink()
     assert staged.find_twin(fetched, vault, skip_dirs={".obsidian"}, exclude=[vault / "Inbox"]) is None
+
+
+def test_one_unreadable_map_does_not_hide_the_others(tmp_path):
+    _map(tmp_path)
+    for book, text in (("torn", '{"sou'), ("list", "[]")):
+        (tmp_path / book / "pages-1-2").mkdir(parents=True)
+        (tmp_path / book / "pages-1-2" / "map.json").write_text(text, encoding="utf-8")
+    skipped = []
+    assert [m["path"] for m in staged.list_maps(tmp_path, skipped)] == ["cba-law-on-custom/pages-1-55"]
+    assert sorted(s["map"] for s in skipped) == ["list/pages-1-2", "torn/pages-1-2"]
+    assert all(s["reason"] for s in skipped)
+    with pytest.raises(ValueError):                            # the one map asked for still fails
+        staged.read_canvas(tmp_path, "torn/pages-1-2")

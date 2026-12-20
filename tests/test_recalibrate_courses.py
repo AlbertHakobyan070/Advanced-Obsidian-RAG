@@ -142,8 +142,7 @@ def servers_down(monkeypatch):
 
 @pytest.fixture
 def fresh_stamps(monkeypatch):
-    """rewrite_jsonl raises when one file is rewritten twice inside a second (the .bak
-    name is taken). Give each rewrite its own stamp so back-to-back runs can do it."""
+    """Give each rewrite a .bak stamp of its own, whatever second back-to-back runs fall in."""
     stamps = (f"20260101-0000{n:02d}" for n in itertools.count())
     monkeypatch.setattr(index_ops, "time", SimpleNamespace(strftime=lambda fmt: next(stamps)))
 

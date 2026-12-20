@@ -264,3 +264,18 @@ def test_the_queue_stops_at_the_first_refused_group(fv, monkeypatch):
     r = fv.queue(["Maps/m.canvas", "Maps/k.canvas"])
     assert r.status_code == 409 and len(seen) == 1
     assert r.json()["queued_paths"] == [] and [x["path"] for x in r.json()["refused"]] == seen
+
+
+def test_a_comma_in_one_notes_path_does_not_stop_the_others(fv):
+    """The update job takes its files as one comma-separated list. The note with a comma was planned
+    with the rest, and queueing then refused the whole group."""
+    _add(fv.vt, "Notes/Ng, notes.md")
+    for sf in ("Notes/a.md", "Notes/Ng, notes.md"):
+        fv.vt.indexed[sf] = {"chunks": 1, "jsonls": ["chunks.jsonl"]}
+    fv.vplan.update(enabled=True)
+    p = _plan(fv, ["Notes/a.md", "Notes/Ng, notes.md"])
+    (g,) = p["refresh"]
+    assert g["paths"] == ["Notes/a.md"] == g["jobs"][0]["params"]["source_files"]
+    (s,) = p["skipped"]
+    assert s["path"] == "Notes/Ng, notes.md" and "comma" in s["reason"] and s["path"] not in s["reason"]
+    assert fv.queue(["Notes/a.md", "Notes/Ng, notes.md"]).json()["queued_paths"] == ["Notes/a.md"]

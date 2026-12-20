@@ -24,7 +24,8 @@ can stop when you are not ingesting:
 
 `VLMOCR` already owns the part that is identical between the two — render each
 scanned page at a DPI, drive the pages, mark the endpoint down after a
-connection failure so a 400-page book does not wait out 400 timeouts. This
+connection failure or three timeouts in a row so a 400-page book does not wait
+out 400 timeouts. This
 subclasses it and replaces only the wire call, so the two lanes cannot drift.
 
 Config (`pdf.paddle_ocr.*`) picks the endpoint; `pdf.ocr_engine: paddle` turns

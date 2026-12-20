@@ -62,9 +62,10 @@ from src.utils.timing import StageTrace
 
 log = get_logger(__name__)
 
-# The walk options graph_search() takes: GraphExpander.expand's, plus seed_top_k.
+# The walk options graph_search() takes: GraphExpander.expand's, plus seed_top_k and
+# maps (false: skip the staged knowledge maps, a canvas-edges-only walk).
 WALK_KEYS = frozenset({"depth", "max_per_hop", "max_total", "seed_top_k", "bridges",
-                       "cross_canvas", "wikilinks", "direction", "edge_types"})
+                       "cross_canvas", "wikilinks", "direction", "edge_types", "maps"})
 # The label on an unstamped row the active collection holds and the bm25 payload does
 # not. It may still be in a chunk JSONL (appended with no bm25 rebuild since), where
 # stamp-provenance reaches it; only a row still reported after the stamp and the
@@ -815,6 +816,7 @@ class RAGPipeline:
                 raise ValueError(f"unknown graph option(s) {unknown}: a walk takes "
                                  f"{sorted(WALK_KEYS)}")
             seed_top_k = opts.pop("seed_top_k", None)
+            with_maps = opts.pop("maps", True)
             # For the walk guard only: search_kw reaches search() unchanged, which
             # resolves the same None to self.generated_mode, so both apply one mode.
             mode = check_mode(search_kw.get("generated_mode") or self.generated_mode,
@@ -856,7 +858,8 @@ class RAGPipeline:
                 walked = self.graph.expand(list(seeds.values()), **opts)
                 # The vault's staged knowledge maps: map nodes navigate, their bridged
                 # PDF chunks are what joins the rerank (a map node is never fetched).
-                walked = self.graph.with_maps(walked, question, seed_top_k=seed_top_k, **opts)
+                if with_maps:
+                    walked = self.graph.with_maps(walked, question, seed_top_k=seed_top_k, **opts)
                 have = {d.id for d in docs}
                 new = [n for n in walked["nodes"] if n["id"] not in have]
                 added = self.graph._fetch_ids([n["id"] for n in new if n.get("kind") != "map"])
@@ -972,8 +975,15 @@ class RAGPipeline:
             source_file=source_file, pages=pages, rerank_pool=rerank_pool,
         )
         # The keyword only when set: generator stand-ins written before 0.33 take none.
-        answer = self.generator.generate(
-            question, top, max_tokens=max_tokens,
-            **({} if audit_mode is None else {"audit_mode": audit_mode}))
+        try:
+            answer = self.generator.generate(
+                question, top, max_tokens=max_tokens,
+                **({} if audit_mode is None else {"audit_mode": audit_mode}))
+        except Exception as e:
+            # Retrieval worked: the error names what it found, for the command line and the web app.
+            e.add_note("Sources retrieved for it:\n" + "\n".join(
+                f"  [{i}] {Generator._source_label(d.metadata, d.source_label)}"
+                for i, d in enumerate(top, start=1)))
+            raise
         answer.retrieval = info
         return answer

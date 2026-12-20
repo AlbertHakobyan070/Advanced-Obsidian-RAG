@@ -1,5 +1,6 @@
 """Canvas staging (0.37.0): dropped canvases wait in <inbox>/_canvas/, which no canvas walk enters,
 and are placed into the vault with one call that also queues their re-index."""
+import errno
 import io
 import os
 import json
@@ -119,6 +120,21 @@ def test_place_moves_a_dropped_canvas_and_queues_ingest_then_append(pl):
     assert (pl.st.vault / "Maps" / "x.canvas").is_file() and not (pl.st.staging / "x.canvas").exists()
     assert [k for k, _, _ in pl.queued] == ["ingest_canvas", "index_append"]
     assert pl.queued[1][2] == "ingest_canvas#0"            # the append waits for the ingest
+
+
+def test_place_moves_a_canvas_across_drives(pl, monkeypatch):
+    """An inbox or a folder that is a link to another drive: a rename cannot cross it."""
+    assert _up(pl.st, "x.canvas").status_code == 200
+    for name in ("replace", "rename"):
+        def crossing(src, dst, *a, _real=getattr(os, name), **k):
+            if os.fspath(src) == str(pl.st.staging / "x.canvas"):
+                raise OSError(errno.EXDEV, "cannot move the file to a different disk drive")
+            return _real(src, dst, *a, **k)
+        monkeypatch.setattr(os, name, crossing)
+    r = pl.place(source="inbox", name="x.canvas", dest_dir="Maps")
+    assert r.status_code == 200, r.text
+    assert (pl.st.vault / "Maps" / "x.canvas").read_bytes() == CANVAS
+    assert not (pl.st.staging / "x.canvas").exists()
 
 
 def test_place_copies_a_map_and_leaves_the_staged_map(pl):

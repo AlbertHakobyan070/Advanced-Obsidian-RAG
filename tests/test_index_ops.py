@@ -110,17 +110,24 @@ def test_rewrite_jsonl_keeps_each_lines_own_terminator(tmp_path):
     assert not last.read_bytes().endswith(b"\n") and last.read_bytes().count(b"\n") == 1
 
 
-def test_a_second_rewrite_in_the_same_second_raises_and_leaves_the_file(tmp_path, monkeypatch):
+def test_rewrites_in_one_second_each_keep_their_own_backup(tmp_path, monkeypatch):
+    """One request can rewrite a file twice within a second. The second one was refused, in a
+    console delete after Chroma had already lost the rows. No backup is ever overwritten, and
+    the newest sorts last (canvas_refresh.py reports the last one by name)."""
     path = tmp_path / "chunks.jsonl"
     path.write_bytes(_row("r1") + b"\n" + _row("k1") + b"\n")
     monkeypatch.setattr(index_ops, "time", SimpleNamespace(strftime=lambda fmt: "20260101-000000"))
-    assert rewrite_jsonl(path, lambda r: dict(r, text="one") if r["doc_id"] == "r1" else None) == 1
-    after_first = path.read_bytes()
+    states = []
+    for text in ("one", "two", "three"):
+        states.append(path.read_bytes())
+        assert rewrite_jsonl(path, lambda r: dict(r, text=text) if r["doc_id"] == "r1" else None) == 1
 
-    with pytest.raises(FileExistsError, match="chunks.jsonl.bak-20260101-000000.bak"):
-        rewrite_jsonl(path, lambda r: dict(r, text="two") if r["doc_id"] == "r1" else None)
-
-    assert path.read_bytes() == after_first                       # the failed rewrite changed nothing
+    baks = sorted(tmp_path.glob("*.bak"))
+    assert [p.name for p in baks] == ["chunks.jsonl.bak-20260101-000000.bak",
+                                      "chunks.jsonl.bak-20260101-000000_2.bak",
+                                      "chunks.jsonl.bak-20260101-000000_3.bak"]
+    assert [p.read_bytes() for p in baks] == states
+    assert json.loads(path.read_bytes().splitlines()[0])["text"] == "three"
     assert not list(tmp_path.glob("*.tmp"))
 
 
@@ -241,7 +248,8 @@ def test_refuse_if_building_names_the_collection_and_never_reads_a_bad_sidecar_a
         index_ops.refuse_if_building(chroma, client)
 
     sidecar_path(chroma, "eg2").write_text("{not json", encoding="utf-8")
-    with pytest.raises(ValueError, match="not readable JSON"):    # unreadable is an error, not "idle"
+    with pytest.raises(index_ops.StoreBusy,                       # unreadable is a refusal, not "idle"
+                       match=r"eg2\.embedding\.json is not readable JSON.*nothing was changed"):
         index_ops.refuse_if_building(chroma, client)
 
 

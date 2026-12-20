@@ -20,9 +20,12 @@ The contracts worth pinning:
      is the whole point.
 """
 import json
+import queue
+import threading
 import time
 
 import pytest
+import yaml
 
 
 @pytest.fixture
@@ -212,6 +215,25 @@ def test_provenance_links_a_chunk_file_to_the_command_that_wrote_it(
     assert rec["replay"].endswith("--output data/known_chunks.jsonl")
 
 
+def test_provenance_names_the_ingest_not_the_append_after_it(
+        management_module, jobs_dir, tmp_path, monkeypatch):
+    """Every console ingest queues an append of the same file. The append is newer, and it cannot
+    make the file again; a file known only from an append has no command on record."""
+    m = management_module
+    files = [tmp_path / "made_chunks.jsonl", tmp_path / "appended_chunks.jsonl"]
+    for f in files:
+        f.write_text('{"doc_id":"a"}\n', encoding="utf-8")
+    monkeypatch.setattr(m, "chunk_files", lambda: files)
+    _write(jobs_dir, "made1", "done", 1.0, output="made_chunks.jsonl")
+    _write(jobs_dir, "app1", "done", 2.0, kind="index_append", output="made_chunks.jsonl")
+    _write(jobs_dir, "app2", "done", 3.0, kind="index_append", output="appended_chunks.jsonl")
+
+    out = m.jobs_provenance()
+
+    assert [(e["job_id"], e["kind"], e["runs"]) for e in out["recorded"]] == [("made1", "ingest_md", 1)]
+    assert [e["file"] for e in out["unrecorded"]] == ["appended_chunks.jsonl"]
+
+
 def test_provenance_flags_a_config_that_has_changed_since_the_ingest(
         management_module, jobs_dir, tmp_path, monkeypatch):
     """The command alone is not sufficient to reproduce a chunk file, so an
@@ -241,3 +263,145 @@ def test_provenance_route_is_not_swallowed_by_the_job_id_route(
     paths = [r.path for r in management_module.app.routes
              if getattr(r, "path", "").startswith("/api/jobs")]
     assert paths.index("/api/jobs/provenance") < paths.index("/api/jobs/{jid}")
+
+
+# ------------------------------------------------------ a job and its vault
+
+@pytest.fixture
+def two_vaults(management_module, jobs_dir, monkeypatch, tmp_path):
+    """The console started on the example config's vault, with a second one to switch to. Yields
+    (module, switch, run): `run` hands a queued job to the real worker, whose child is a stand-in
+    that records the vault config.yaml names as it starts, which is what main.py would load."""
+    m = management_module
+    cfg = tmp_path / "config.yaml"
+
+    def on_disk():
+        return yaml.safe_load(cfg.read_text(encoding="utf-8"))["parser"]["vault_path"]
+
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "_VAULT_REGISTRY", tmp_path / "data" / ".vault_registry.json")
+    monkeypatch.setitem(m.CFG._data, "parser", {**m.CFG._data["parser"], "vault_path": on_disk()})
+    monkeypatch.setattr(m, "_JOBS", {})
+    monkeypatch.setattr(m, "_ORDER", [])
+    started = []
+
+    class Child:                                     # exits 1: a success would look for :8051 to restart
+        def __init__(self, argv, **kw):
+            self.pid = 424242
+            started.append(on_disk())
+
+        def poll(self):
+            return 1
+
+        def wait(self):
+            return 1
+
+    monkeypatch.setattr(m.subprocess, "Popen", Child)
+    worker_queue = m._QUEUE                          # the live worker waits on this one
+    monkeypatch.setattr(m, "_QUEUE", queue.Queue())  # held: a job queued now waits behind another
+
+    recorded, write_record = threading.Event(), m._write_job_record
+
+    def record(job):
+        write_record(job)
+        if job.ended is not None:
+            recorded.set()
+
+    monkeypatch.setattr(m, "_write_job_record", record)
+
+    def switch():
+        (tmp_path / "Vault B").mkdir()
+        assert m.vaults_switch(m.VaultSwitchIn(path=str(tmp_path / "Vault B")))["ok"] is True
+
+    def run(job):
+        if m._QUEUE is not worker_queue:             # let go: the worker looks _QUEUE up for each job
+            monkeypatch.setattr(m, "_QUEUE", worker_queue)
+            worker_queue.put(job.id)
+        assert recorded.wait(20), "the worker never finished the job"
+        recorded.clear()
+        return json.loads((jobs_dir / f"{job.id}.json").read_text(encoding="utf-8")), started
+
+    return m, switch, run
+
+
+@pytest.mark.parametrize("queued", ["before the switch", "after it, with no restart"])
+def test_a_job_never_runs_against_another_vaults_config(two_vaults, jobs_dir, queued):
+    """The command names one vault's files and the child reads config.yaml, which names the other's:
+    its rows went into the wrong index, or the wrong notes into its chunk file, in silence. The job
+    ends as skipped, and its log names both vaults."""
+    m, switch, run = two_vaults
+    if queued == "before the switch":
+        job = m.enqueue("index_append", {"file": "data/a_chunks.jsonl"})
+        switch()
+    else:
+        switch()
+        job = m.enqueue("index_append", {"file": "data/a_chunks.jsonl"})
+    rec, started = run(job)
+    assert started == [], f"a job queued for {job.vault!r} ran with another vault's config: {started}"
+    assert job.status == rec["status"] == "skipped"
+    said = (jobs_dir / f"{job.id}.log").read_text(encoding="utf-8")
+    assert job.vault in said and "Vault B" in said
+
+
+def test_a_job_whose_vault_is_still_the_configured_one_runs(two_vaults):
+    m, _, run = two_vaults
+    rec, started = run(m.enqueue("index_append", {"file": "data/a_chunks.jsonl"}))
+    assert rec["status"] == "failed" and len(started) == 1      # it ran, and the stand-in exits 1
+
+
+def test_a_vault_path_written_as_a_variable_is_no_other_vault(two_vaults, monkeypatch, tmp_path):
+    """The container's config spells the vault ${RAG_HOST_HOME}: a job carries the expanded path, so
+    comparing it with the text of the file would skip every job there."""
+    m, _, run = two_vaults
+    cfg = tmp_path / "config.yaml"
+    vault = m.CFG.get("parser.vault_path")
+    monkeypatch.setenv("NOETRIX_TEST_VAULT", vault)
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace(
+        f'vault_path: "{vault}"', 'vault_path: "${NOETRIX_TEST_VAULT}"', 1), encoding="utf-8")
+    assert "${NOETRIX_TEST_VAULT}" in cfg.read_text(encoding="utf-8")
+    rec, started = run(m.enqueue("index_append", {"file": "data/a_chunks.jsonl"}))
+    assert rec["status"] == "failed" and len(started) == 1
+
+
+def test_a_config_that_cannot_be_read_fails_the_job_not_the_worker(two_vaults, jobs_dir, tmp_path):
+    """The worker is one thread for the life of the console: an error that left it would stop every
+    later job without a word."""
+    m, _, run = two_vaults
+    cfg = tmp_path / "config.yaml"
+    good = cfg.read_bytes()
+    broken = m.enqueue("index_append", {"file": "data/a_chunks.jsonl"})
+    cfg.write_text("parser: [", encoding="utf-8")
+    rec, started = run(broken)
+    assert rec["status"] == "failed" and started == []
+    assert "launch failed" in (jobs_dir / f"{broken.id}.log").read_text(encoding="utf-8")
+    cfg.write_bytes(good)
+    _, started = run(m.enqueue("index_append", {"file": "data/a_chunks.jsonl"}))
+    assert len(started) == 1
+
+
+def test_a_retry_after_a_vault_switch_and_a_restart_is_refused(two_vaults, monkeypatch, tmp_path):
+    """The parameters are relative to the vault the job was queued for. A restarted console runs on
+    the new one, so the retry would carry the new vault's name and the worker would let it run."""
+    m, switch, _ = two_vaults
+    old = m.CFG.get("parser.vault_path")
+    job = m.enqueue("index_append", {"file": "data/a_chunks.jsonl"})
+    job.status = "failed"
+    switch()
+    monkeypatch.setitem(m.CFG._data, "parser", {**m.CFG._data["parser"],    # the restart
+                                                "vault_path": str(tmp_path / "Vault B")})
+    r = m.jobs_retry(job.id)
+
+    assert getattr(r, "status_code", 200) == 409, "another vault's job was queued on this one"
+    said = json.loads(r.body)["error"]
+    assert old in said and "Vault B" in said and "switch back" in said
+    assert list(m._JOBS) == [job.id]
+
+    job.vault = ""                                   # no vault on record: nothing to compare
+    assert m.jobs_retry(job.id)["ok"] is True
+
+
+def test_a_retry_on_the_same_vault_spelled_differently_is_queued(two_vaults):
+    m, _, _ = two_vaults
+    job = m.enqueue("index_append", {"file": "data/a_chunks.jsonl"})
+    job.status, job.vault = "failed", job.vault.replace("/", "\\").upper() + "\\"
+    assert m.jobs_retry(job.id)["ok"] is True

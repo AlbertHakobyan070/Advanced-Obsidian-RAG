@@ -15,6 +15,83 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.38.0] - 2026-12-20
+
+A reliability release: no new pages, but many ways to lose data or get a wrong answer without being told are closed. An
+ingest no longer empties or shrinks a chunk file, two vaults no longer share files, and search keeps working while documents
+are deleted or rebuilt. Settings cannot leave `config.yaml` unreadable or send an API key to a new address. A blank or
+cut-off answer says what it is. Nothing is re-embedded, and the ids of a default install stay as they are
+(one exception: notes with an empty `course:` property).
+
+### Added
+- The console shows one line under an answer, in Ask, Compare, the graph answer, Copy and the `.md` exports: whether it was
+  cut off at `max_tokens`, and what the citation audit found. The command line and the web app say when an answer is cut off.
+- The Ledger shows the banner that says `:8051` still serves an older index.
+- `GET /api/km/maps` lists maps it could not read under `maps_skipped`, and the Graph tab names them.
+- `POST /api/ingest_inbox` lists requested files it did not find under `missing`, and an OCR answer says `dropped` when its
+  region was deleted during the run.
+- Bench runs record the sources the model received, why it stopped and what it used, and a digest of the knowledge maps a
+  walk could follow.
+
+### Changed
+- **A job runs only against the vault it was queued for.** After a vault switch such a job ends as `skipped` and names both
+  vaults, and retrying it on another vault is a `409`.
+- `rag query` prints one audit result, the computed one (`LLM audit:`). The `Citation audit:` line, the model's own claim,
+  is gone. A reply without an answer makes it exit with code 1 and print the sources.
+- A loader that would empty a chunk file that holds rows exits 3 and leaves the file alone. The message says how to delete
+  documents on purpose. A run narrowed by a filter in `config.yaml` needs its own `--output`, as one narrowed by a flag does.
+- **A document is replaced only once its new rows are indexed.** Re-indexing a canvas and replacing a document from the OCR tab
+  used to remove the old chunks first. Now the append does it at the end, so a failed or cancelled job leaves the document
+  searchable, and Retry finishes it. Both answers have `will_replace` instead of `removed` and `replaced`. On the command line:
+  `index --append FILE --replace`.
+- A retag is refused (`409`) while a job that writes the index is queued or running: repeat it afterwards. It used to go
+  through, and the job could undo it.
+- `index --append` takes only files the keyword index is rebuilt from: `data/<name>_chunks.jsonl` and the configured chunks file.
+- Pages that cannot be read this time (OCR off or down, a cut-off PDF) keep the rows an earlier run made from them, and the
+  run names them. So do files that fail to load. A folder that cannot be listed stops the run when the chunk file holds rows
+  from it.
+- A full build that dies half way is refused by the query service, instead of being served as if it were the whole index.
+  Run `main.py index` again.
+- A re-embed that finds chunks added or removed while it ran stays unfinished, and the same command goes on from there.
+- Mapping a second PDF with the same title and pages is refused until `--title` is given. The model that re-checks a
+  shortened summary may not be the one that wrote it under another spelling.
+- The built-in course names and skipped headings apply only with the built-in taxonomy: not with `detect_from_path: false`,
+  and not with a taxonomy of your own. Such installs get new ids for the notes concerned at their next parse.
+- The bench's `G-legacy` arm no longer walks knowledge maps, as its description says; `G-e1e4` does. Compare graph runs only
+  when their map digests match.
+- `config.example.yaml` sends no key to the local OCR server (`pdf.vlm_ocr.api_key_env: ""`).
+- Upgrading: the steps in `INSTALL.md` keep `.env` and `config.docker.yaml`.
+
+### Fixed
+- **Settings.** A value with `#` or quotes is replaced whole, and the file is only written when it parses and reads back as
+  sent. A new OCR or generation address is refused while any API key could be sent to it, also by a
+  provider or preset chosen later. `GET /stats` shows the live defaults.
+- **Vaults.** Two vaults with the same folder name get their own chunk files and index. Setting up another vault in Settings
+  cannot overwrite the first one's files. A lane's own `vault_path` follows the switch. An inbox outside the vault is left alone.
+- **Search.** A document deleted while `:8051` runs no longer makes searches fail. When only a restart helps, the message
+  says so. Lexical reranking reads every script, not only Latin.
+- **Index.** A full build accepts an id that a parse wrote twice. A re-embedded copy embeds a text again when it changed
+  under the same id. An append brings the same chunk up to date in the other chunk files too (each keeps a `.bak`), so a later
+  rebuild no longer brings old text back, and a tag a file lost leaves both indexes. Copying from an unfinished index is refused.
+- **Answers.** A reply that holds no answer (empty, only reasoning, or only a confidence line) is an error that keeps the
+  retrieved sources. A streamed refusal is reported as a refusal.
+- **Ingest.** Pages and the OCR engine set for an inbox PDF are used; the plan showed them, and the whole book was ingested.
+  Bad page ranges and names with a comma are refused before any file moves. One note with a comma in its path no longer stops
+  the refresh of the others. Web import no longer saves a block page or an error page as the article. An empty `course:`
+  property is no course (such a note gets new ids at its next parse). A canvas can be placed on another drive.
+- **OCR.** Corrections saved while a region is being read are kept. A reply cut off at `max_tokens` is an error in the OCR
+  tab and a warning in a book ingest. A server that answers nothing for three pages in a row counts as down. Region
+  proposals ask PaddleOCR for its own language.
+- **Maps and canvases.** One damaged map no longer breaks the map list or versioning scans. A bookmark without a page no
+  longer cuts a chapter short. Links to files ending in `.PDF` work, and canvases with a byte order mark are read.
+  Suggest label no longer offers one of the model's alternatives as its answer.
+- **Versioning.** The first tag added to an untagged note reaches the index. When a retag
+  removed all of a document's tags, its next update brings the file's own back. Scans list no new files from folders every
+  ingest skips. Job history names the ingest that made a chunk file, not the append after it.
+- **Deploy.** The reranker accepts passages up to its context size. `smoke.py` works on a copy of the folder it is given.
+  A build that cannot ask git no longer calls itself clean.
+- **Bench.** A rejected question, a folder that cannot be written and a missing git checkout each get a clear message.
+
 ## [0.37.0] - 2026-12-17
 
 A console release. Ingest becomes four pages: adding documents, a canvas drop zone that makes new
