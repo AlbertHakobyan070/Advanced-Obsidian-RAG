@@ -1,2 +1,4 @@
 # Test tooling, on top of requirements.txt. Pinned like the rest of the stack.
 pytest==9.1.1
+ruff==0.17.8          # tests/test_lint_ratchet.py; a new version can find more, so bump it with the baseline
+mypy==2.5.0           # tests/test_type_ratchet.py; the same: bump it together with tests/mypy_baseline.json

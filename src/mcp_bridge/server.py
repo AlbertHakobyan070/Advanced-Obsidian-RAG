@@ -9,9 +9,13 @@ import mcp_types as types
 from mcp.server.lowlevel import Server
 
 from src.mcp_bridge import codemode
+from src.mcp_bridge.catalog import norm_key
 from src.mcp_bridge.client import Catalog, Services, ToolOutcome, call_route, fetch_catalog, timeout_for
-from src.mcp_bridge.tools import CODEMODE, HEALTH, build_tool_list, health, resolve, validate
+from src.mcp_bridge.tools import (CODEMODE, DISPATCHERS, HEALTH, SERVE_ONLY_WHY, build_tool_list, health, resolve,
+                                  validate)
 from src.utils.branding import SERVICE_SLUG
+from src.utils.config_loader import serve_only
+from src.utils.http_guard import serve_only_routes
 from src.utils.release import PRODUCT_VERSION
 
 log = logging.getLogger(__name__)
@@ -24,6 +28,11 @@ class _State:
         self.services = services
         self.retry_s = float(cfg.get("mcp.startup_retry_s"))
         self.search_defaults = dict(cfg.get("mcp.search_defaults"))
+        self.serve_only = serve_only(cfg)
+        self.serve_only_routes = serve_only_routes(cfg)
+        if self.serve_only:                           # :8051 refuses a search that asks for either
+            for knob in ("hyde", "decompose"):
+                self.search_defaults.pop(knob, None)
         self.codemode = codemode.limits_from(cfg)     # every key has a fallback: no block, no tool
         self.codemode_why: str | None = None          # why the tool is enabled but not listed
         self.catalog: Catalog | None = None
@@ -36,17 +45,24 @@ class _State:
         with self._lock:
             if self.catalog is None or self.catalog.missing:
                 self.catalog = fetch_catalog(self.services,
-                                             retry_s=self.retry_s if self.catalog is None else 0)
+                                             retry_s=self.retry_s if self.catalog is None else 0,
+                                             wanted=("query",) if self.serve_only else ("query", "console"))
+                if self.serve_only:                   # as the guard on :8051 will: reads, and the listed ones only
+                    self.catalog.routes = {
+                        key: r for key, r in self.catalog.routes.items() if r.tier == "read"
+                        and (not self.serve_only_routes or norm_key(key) in self.serve_only_routes)}
                 for service, why in self.catalog.missing.items():
                     log.warning("%s tools not loaded: %s", service, why)
                 listing = None
                 if self.codemode["enabled"]:
-                    self.codemode_why = codemode.unavailable(self.codemode, self.catalog, self.services)
+                    self.codemode_why = SERVE_ONLY_WHY if self.serve_only else codemode.unavailable(
+                        self.codemode, self.catalog, self.services)
                     if self.codemode_why is None:
                         listing = (codemode.describe(self.codemode), self.codemode["max_script_chars"])
                     else:
                         log.warning("%s not loaded: %s", CODEMODE, self.codemode_why)
-                self.tools = {t.name: t for t in build_tool_list(self.catalog, listing)}
+                self.tools = {t.name: t for t in build_tool_list(self.catalog, listing)
+                              if not (self.serve_only and t.name in DISPATCHERS)}
             return list(self.tools.values())
 
     def schema_for(self, name: str):
@@ -60,7 +76,7 @@ class _State:
         with self._lock:                          # the pair refresh() assigned together
             catalog, tools, codemode_why = self.catalog, self.tools, self.codemode_why
         if name == HEALTH:
-            return health(catalog, self.services, list(tools), codemode_why)
+            return health(catalog, self.services, list(tools), codemode_why, self.serve_only)
         tool = tools.get(name)
         if tool is None:
             return ToolOutcome(True, f"no tool named {name!r} is loaded; noetrix_health says which "

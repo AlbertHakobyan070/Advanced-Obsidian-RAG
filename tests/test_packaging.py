@@ -28,6 +28,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -343,10 +345,12 @@ esac
 exit 0
 """
 FAKE_CURL = """#!/bin/sh
-for last in "$@"; do :; done
+for last in "$@"; do case "$last" in -f*) fail=1 ;; esac; done
 case "$last" in
-  */health) [ -n "${FAKE_HEALTH:-}" ] || exit 7; printf '%s' "$FAKE_HEALTH" ;;
-  */)       exit 0 ;;                 # the console's page shell, exempt from the token
+  */health) [ -n "${FAKE_HEALTH:-}" ] || exit 7
+            [ -z "${FAKE_HEALTH_IS_500:-}" ] || [ -z "${fail:-}" ] || exit 22      # -f hides an error's body
+            printf '%s' "$FAKE_HEALTH" ;;
+  */)       exit "${FAKE_CONSOLE_EXIT:-0}" ;;     # the console's page shell, exempt from the token
   *)        exit 22 ;;
 esac
 """
@@ -380,6 +384,7 @@ def _start_sh_run(tmp_path: Path, **env):
 
 
 READY = '{"ready":true,"state":"ready","uptime_s":3}'
+CONFIG_ERROR = '{"error":"ValueError: no such route","guard":"config"}'     # what :8051's guard answers, as a 500
 
 
 @pytest.mark.skipif(_sh() is None, reason="no POSIX shell")
@@ -404,14 +409,110 @@ def test_start_sh_sets_up_env_starts_and_waits_for_ready(tmp_path):
     ({"FAKE_ENGINE_DOWN": "1"}, "engine is not running"),
     ({"FAKE_UP_EXIT": "1", "FAKE_HEALTH": READY}, "NOETRIX_API_PORT"),
     ({"FAKE_HEALTH": '{"ready":false,"state":"failed","error":"boom"}'}, "boom"),
+    ({"FAKE_HEALTH": CONFIG_ERROR, "FAKE_HEALTH_IS_500": "1"}, f"/health says: {CONFIG_ERROR}"),
     ({"FAKE_CONTAINER_STATE": "exited"}, "stopped"),
     ({"FAKE_CONTAINER_STATE": "running", "NOETRIX_WAIT_S": "0"}, "not ready after 0s"),
-], ids=["engine-down", "compose-up-fails", "pipeline-failed", "container-stopped", "timeout"])
+], ids=["engine-down", "compose-up-fails", "pipeline-failed", "security-setting", "container-stopped", "timeout"])
 def test_start_sh_fails_readably(tmp_path, env, must_say):
     done, _, _ = _start_sh_run(tmp_path, **env)
     assert done.returncode != 0
     assert done.stderr.startswith("ERROR:") or "\nERROR:" in done.stderr, done.stderr
     assert must_say in done.stderr, done.stderr
+
+
+def _check_a_start_without_a_console(done, serve_only: bool, api: int):
+    """security.serve_only has none on purpose; without it, one that does not answer is a failed start."""
+    said = done.stdout + done.stderr
+    if serve_only:
+        assert done.returncode == 0, said
+        assert "security.serve_only" in said and f"http://127.0.0.1:{api}" in said and "RAG_API_TOKEN" in said
+        assert "start here" not in said and "open the console" not in said
+    else:
+        assert done.returncode != 0 and "the console on :9 does not answer" in said, said
+
+
+def _ready(serve_only: bool) -> str:
+    return json.dumps({**json.loads(READY), "serve_only": serve_only}, separators=(",", ":"))    # as :8051 writes it
+
+
+@pytest.mark.skipif(_sh() is None, reason="no POSIX shell")
+@pytest.mark.parametrize("serve_only", [True, False])
+def test_start_sh_accepts_a_missing_console_only_under_serve_only(tmp_path, serve_only):
+    done, _, _ = _start_sh_run(tmp_path, FAKE_HEALTH=_ready(serve_only), FAKE_CONSOLE_EXIT="7")
+    _check_a_start_without_a_console(done, serve_only, 9)
+
+
+def _check_a_console_left_running(done, port: int):
+    """The query API was restarted alone (the console has a button for it): the console still has its
+    old settings, so a starter must not say that there is none."""
+    said = done.stdout + done.stderr
+    assert done.returncode != 0 and f"the console on :{port} still runs" in said, said
+    assert "only answers questions" not in said
+
+
+@pytest.mark.skipif(_sh() is None, reason="no POSIX shell")
+def test_start_sh_notices_a_console_left_running_under_serve_only(tmp_path):
+    done, _, _ = _start_sh_run(tmp_path, FAKE_HEALTH=_ready(True))
+    _check_a_console_left_running(done, 9)
+
+
+windows_powershell = pytest.mark.skipif(sys.platform != "win32" or shutil.which("powershell") is None,
+                                        reason="Windows PowerShell only")
+
+
+def _start_ps1_run(tmp_path: Path, health: str, status: int = 200, console: bool = False):
+    """Its probes are PowerShell's own, so /health is a small real server here, which `console` makes
+    the console too. The only docker on its PATH is a stand-in."""
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")      # else PowerShell gives the bytes
+            self.send_header("Content-Length", str(len(health)))      # else it drops an error's body
+            self.end_headers()
+            self.wfile.write(health.encode())
+
+        def log_message(self, *args):
+            pass
+
+    bin_dir, home, bundle = (tmp_path / d for d in ("bin", "home", "bundle"))
+    for d in (bin_dir, home, bundle):
+        d.mkdir()
+    (bin_dir / "docker.cmd").write_text("@if %1==version (echo linux/amd64) else if %1==info echo 17179869184\n@exit /b 0\n",
+                                        encoding="ascii")
+    shutil.copy(PKG / "start.ps1", bundle / "start.ps1")
+    (bundle / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (bundle / "config.docker.yaml").write_text("x: 1\n", encoding="utf-8")
+    with HTTPServer(("127.0.0.1", 0), Health) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        (bundle / ".env").write_text(f"NOETRIX_API_PORT={port}\nNOETRIX_CONSOLE_PORT={port if console else 9}\nENCRYPTION_KEY=x\n"
+                                     f"RAG_HOST_HOME={home.as_posix()}\n", encoding="utf-8", newline="\n")
+        powershell = shutil.which("powershell")
+        path = os.pathsep.join([str(bin_dir), str(Path(os.environ["SystemRoot"]) / "System32"), str(Path(powershell).parent)])
+        done = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "start.ps1"], cwd=bundle,
+                              capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PATH": path, "NOETRIX_WAIT_S": "20"})
+        server.shutdown()
+    return done, port
+
+
+@windows_powershell
+@pytest.mark.parametrize("serve_only", [True, False])
+def test_start_ps1_accepts_a_missing_console_only_under_serve_only(tmp_path, serve_only):
+    done, port = _start_ps1_run(tmp_path, _ready(serve_only))
+    _check_a_start_without_a_console(done, serve_only, port)
+
+
+@windows_powershell
+def test_start_ps1_notices_a_console_left_running_under_serve_only(tmp_path):
+    done, port = _start_ps1_run(tmp_path, _ready(True), console=True)
+    _check_a_console_left_running(done, port)
+
+
+@windows_powershell
+def test_start_ps1_says_which_security_setting_is_wrong(tmp_path):
+    done, _ = _start_ps1_run(tmp_path, CONFIG_ERROR, status=500)
+    assert done.returncode != 0 and f"/health says: {CONFIG_ERROR}" in done.stdout, done.stdout + done.stderr
 
 
 def test_the_launchers_probe_the_consoles_page_shell_which_needs_no_token():

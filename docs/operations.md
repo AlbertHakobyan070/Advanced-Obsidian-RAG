@@ -159,12 +159,32 @@ measured slower than torch: measure on yours before switching.
 ## Testing
 
 ```bash
+pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest tests/ -q
 ```
 
 The suite covers chunking (a splitter must not drop text, even from a paragraph-less
 wall of prose longer than a chunk), the loaders and jobs, both APIs' contracts, the
 bench, the MCP server, the deploy assets and archives, and the versioning rule.
+
+Some tests fail on a change rather than on a bug. Each compares the code with a file
+beside it:
+
+| Test | Fails when | Compares with | Variable that rewrites it |
+|---|---|---|---|
+| `test_mcp_surface.py` | something a read-only MCP client relies on changes | `tests/mcp_surface.json` | `NOETRIX_UPDATE_MCP_SURFACE` |
+| `test_lint_ratchet.py` | a Python file gains a ruff finding (rules in `ruff.toml`) | `tests/ruff_baseline.json` | `NOETRIX_UPDATE_RUFF_BASELINE` |
+| `test_type_ratchet.py` | the MCP bridge or the SDK gains a mypy error (settings in `mypy.ini`) | `tests/mypy_baseline.json` | `NOETRIX_UPDATE_MYPY_BASELINE` |
+
+A new finding is fixed in the code. Rewrite the file only for a change that is meant, or
+after fixing old findings: run that one test with its variable set to `1`. That run
+rewrites the file and fails on purpose. Check the diff, clear the variable and run the
+test again. A change for MCP clients also needs a line in `CHANGELOG.md`, whose
+introduction says where.
+
+The lint and type tests compare counts per file and rule: a finding fixed and another of
+the same rule added to the same file cancel out, and the test passes. The lint test needs
+a git checkout and is skipped without one, as in an unpacked archive.
 
 `tests/test_e2e_console_flows.py` is an opt-in end-to-end test: it starts a real console on
 a throwaway copy of the tracked files, with a scratch config, vault and store, and runs the

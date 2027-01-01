@@ -168,8 +168,9 @@ def _fetch_service(services: Services, service: str, deadline: float | None):
                            retry=False) from e
 
 
-def fetch_catalog(services: Services, *, retry_s: float) -> Catalog:
-    """Both services' routes. A service that is down or answers 503 is retried
+def fetch_catalog(services: Services, *, retry_s: float,
+                  wanted: tuple[str, ...] = ("query", "console")) -> Catalog:
+    """The wanted services' routes. A service that is down or answers 503 is retried
     until `retry_s` has passed, then left out with the reason in `missing`.
     Each request is capped by what is left of `retry_s`, and no round starts
     that cannot finish before it. retry_s 0 (the refresh a tool call makes) is
@@ -177,7 +178,7 @@ def fetch_catalog(services: Services, *, retry_s: float) -> Catalog:
     deadline = time.monotonic() + retry_s
     cap = deadline if retry_s > 0 else None
     catalog = Catalog()
-    pending = ["query", "console"]
+    pending = list(wanted)
     while True:
         retry = []
         for service in pending:

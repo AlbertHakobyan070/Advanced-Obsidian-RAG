@@ -1,6 +1,6 @@
 """The deployment assets under deploy/ -- checked statically, without Docker.
 
-What these guard is not "does it build" (CI builds the images) but the properties
+What these guard is not "does it build" (docker-build.yml does that, by hand) but the properties
 that rot silently:
 
   * the container config is GENERATED, and the generator must keep working as
@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -471,6 +472,24 @@ def test_the_live_probe_sends_the_token_to_the_console_only_when_one_is_set(tmp_
     assert ("Authorization: Bearer s3cret" in docs) is bool(token)
 
 
+@pytest.mark.skipif(_sh() is None, reason="no POSIX shell")
+@pytest.mark.parametrize("serve_only,alive", [("true", True), ("false", False)])
+def test_the_live_probe_misses_no_console_that_is_off_on_purpose(tmp_path, serve_only, alive):
+    """Under security.serve_only the console does not start, and /health says so. Without it a
+    console that does not answer is still a container to restart."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        f'  *"/health") printf %s \'{{"ready":false,"serve_only":{serve_only}}}\' ;;\n'
+        '  *) exit 7 ;;\nesac\n', encoding="utf-8", newline="\n")
+    (bin_dir / "curl").chmod(0o755)
+    done = subprocess.run([_sh(), "-c", 'PATH="$PWD/bin:$PATH"; export PATH; exec sh "$0" live',
+                           (DOCKER / "healthcheck.sh").as_posix()],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert (done.returncode == 0) is alive, done.stderr
+
+
 DOCKERFILES = [DOCKER / "Dockerfile", ROOT / "ocr-sidecar" / "Dockerfile",
                ROOT / "ocr-sidecar" / "Dockerfile.gpu", ROOT / "embed-sidecar" / "Dockerfile",
                ROOT / "embed-sidecar" / "Dockerfile.cpu"]
@@ -556,14 +575,17 @@ def _bash():
 
 @pytest.mark.skipif(_bash() is None, reason="no bash")
 @pytest.mark.parametrize("case", ["ok", "build_fails", "embed_build_fails", "cut_stream", "locked", "no_good_record",
-                                  "no_containers", "up_fails", "not_warm", "query_fails", "no_sources"])
+                                  "no_containers", "slow_start", "up_fails", "not_warm", "query_fails", "no_sources",
+                                  "health_refused", "query_refused"])
 def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case):
     """mac_refresh.sh against stand-in docker and curl. A failed build, a cut stream or
     another refresh's lock leaves the install as it was. The rollback point is only ever
     a build that passed the READY gate (.last-good), taken from the images the containers
     run, with the config and compose files they run with, so a retry after a failed
-    refresh keeps the last good one. The config a refresh replaces is kept. Every failure
-    after the swap is reported with the container logs. Trees that earlier refreshes left
+    refresh keeps the last good one. The config a refresh replaces is kept. It waits for
+    :8051 while nothing answers there yet and while the models load. Every failure
+    after the swap is reported with the container logs, and a refusal in the server's own
+    words, at once: they name the setting to correct. Trees that earlier refreshes left
     go once this one is READY, and only those: by their dated names, the newest
     replaced one kept."""
     script = DEPLOY / "package" / "mac_refresh.sh"
@@ -580,13 +602,22 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
         '  "inspect -f {{.Image}} cid-rag") echo sha256:rag-running ;;\n'
         '  "inspect -f {{.Image}} cid-embed") echo sha256:embed-running ;;\n'
         '  inspect*) exit 1 ;;\n'                                                 # no such container
+        '  "compose exec"*"curl -f"*) [ -z "$FAKE_QUERY_REFUSED" ] || exit 22 ;;\n'   # -f: an error status, no body
+        'esac\ncase "$*" in\n'
         '  "compose exec"*) printf %s "$FAKE_ANSWER"; exit "$FAKE_EXEC_RC" ;;\n'  # the smoke query, inside rag
         'esac\nexit 0\n', encoding="utf-8", newline="\n")
     (bin_dir / "curl").write_text(                       # /health
-        '#!/bin/sh\necho "curl $*" >> "$FAKE_LOG"\nprintf %s "$FAKE_HEALTH"\n', encoding="utf-8", newline="\n")
+        '#!/bin/sh\necho "curl $*" >> "$FAKE_LOG"\ncase "$FAKE_HEALTH_REFUSED$1" in 1-f*) exit 22 ;; esac\n'
+        'case "$FAKE_SLOW_START$(grep -c "^curl " "$FAKE_LOG")" in\n'
+        '  slow1) exit 7 ;;\n'                                                    # nothing answers there yet
+        '  slow2) FAKE_HEALTH=\'{"ready":false,"state":"loading","warm_error":null}\' ;;\n'
+        'esac\nprintf %s "$FAKE_HEALTH"\n', encoding="utf-8", newline="\n")
     (bin_dir / "timeout").write_text(                    # macOS has none: the script must not need it
         '#!/bin/sh\necho "timeout: not on macOS" >&2\nexit 127\n', encoding="utf-8", newline="\n")
-    for name in ("docker", "curl", "timeout"):
+    (bin_dir / "sleep").write_text(                      # no case may wait; a slow start looks again, twice
+        '#!/bin/sh\ncase "$FAKE_SLOW_START$(grep -c "^curl " "$FAKE_LOG")" in slow[12]) exit 0 ;; esac\nexit 1\n',
+        encoding="utf-8", newline="\n")
+    for name in ("docker", "curl", "timeout", "sleep"):
         (bin_dir / name).chmod(0o755)
     (inst / "app").mkdir(parents=True)
     (inst / "app" / "OLD").write_text("old tree", encoding="utf-8")
@@ -620,13 +651,22 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     ready = '{"ready":true,"state":"ready","warm_error":null}'
+    refused = {"health_refused": '{"error":"ValueError: security.serve_only_routes in config.yaml must be a list of '
+                                 'strings, got None","guard":"config"}',
+               "query_refused": '{"error":"POST /query is refused: security.serve_only_routes in config.yaml does '
+                                'not list it","guard":"serve_only"}'}
     env = {**os.environ, "HOME": tmp_path.as_posix(), "FAKE_LOG": log.as_posix(),
-           "FAKE_HEALTH": '{"ready":true,"state":"ready","warm_error":"boom"}' if case == "not_warm" else ready,
+           "FAKE_HEALTH": {"not_warm": '{"ready":true,"state":"ready","warm_error":"boom"}',
+                           "health_refused": refused["health_refused"]}.get(case, ready),
+           "FAKE_HEALTH_REFUSED": "1" if case == "health_refused" else "",
+           "FAKE_SLOW_START": "slow" if case == "slow_start" else "",
+           "FAKE_QUERY_REFUSED": "1" if case == "query_refused" else "",
            "FAKE_BUILD_FAIL": {"build_fails": "deploy/docker/Dockerfile", "embed_build_fails": "Dockerfile.cpu"}.get(case, ""),
            "FAKE_UP_FAIL": "1" if case == "up_fails" else "",
            "FAKE_NO_CONTAINERS": "1" if case == "no_containers" else "",
-           "FAKE_ANSWER": '{"confidence":"RETRIEVE_ONLY","sources":[%s]}' % ("" if case == "no_sources" else '{"n":1}'),
-           "FAKE_EXEC_RC": "22" if case == "query_fails" else "0"}      # 22: curl -f on an HTTP error
+           "FAKE_ANSWER": refused["query_refused"] if case == "query_refused" else
+                          '{"confidence":"RETRIEVE_ONLY","sources":[%s]}' % ("" if case == "no_sources" else '{"n":1}'),
+           "FAKE_EXEC_RC": "28" if case == "query_fails" else "0"}      # 28: curl's time limit
     count = str(len(tree) + (1 if case == "cut_stream" else 0))
     # Seconds normally; the limit only catches a hang (Git Bash forks crawl on a busy PC).
     done = subprocess.run([_bash(), "-c", 'PATH="$PWD/bin:$PATH"; export PATH; exec bash "$0" "$@"',
@@ -654,11 +694,13 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
         assert good.read_text(encoding="utf-8") == "def5678\n"          # still the running build's record
         assert not (inst / "ROLLBACK.md").exists() and not list(inst.glob("config.docker.yaml.replaced-*"))
         return
-    if case in ("up_fails", "not_warm", "query_fails", "no_sources"):   # reported, with the logs: never silent
+    if case in ("up_fails", "not_warm", "query_fails", "no_sources", *refused):   # reported, with the logs: never silent
         assert done.returncode != 0, out
         why = {"up_fails": "docker compose up exited 1", "not_warm": "the models did not warm",
-               "query_fails": "the smoke query got no answer", "no_sources": "the smoke query returned no sources"}
-        assert f"FAILED: {why[case]}" in (inst / "refresh.log").read_text(encoding="utf-8"), out
+               "query_fails": "the smoke query got no answer", "no_sources": "the smoke query returned no sources",
+               "health_refused": ":8051 is not ready after", "query_refused": "the smoke query returned no sources"}
+        report = (inst / "refresh.log").read_text(encoding="utf-8")
+        assert f"FAILED: {why[case]}" in report and refused.get(case, "") in report, out
         assert any(c.startswith("docker compose logs") for c in calls), out
         assert not good.exists(), out               # a retry must not make this build the rollback point
         return
@@ -670,7 +712,8 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
     assert [p.read_text(encoding="utf-8") for p in inst.glob("config.docker.yaml.replaced-*")] == ["running config"]
     up = next(i for i, c in enumerate(calls) if "compose up -d --force-recreate" in c)
     assert len(builds) == 2 and max(builds) < calls.index(tags[0]) and up > calls.index(tags[-1])
-    if case == "ok":                              # what the containers ran, with the files they ran it with
+    assert sum(c.startswith("curl ") for c in calls) == (3 if case == "slow_start" else 1), calls
+    if case in ("ok", "slow_start"):              # what the containers ran, with the files they ran it with
         assert state(kept) == {f"{name}.prev": text for name, text in running.items()}
         assert tags[:2] == ["docker tag sha256:rag-running noetrix-rag:prev",
                             "docker tag sha256:embed-running noetrix-embed:prev"]
@@ -681,6 +724,68 @@ def test_the_mac_refresh_changes_nothing_until_both_images_built(tmp_path, case)
     assert good.read_text(encoding="utf-8").strip() == "abc1234"         # this build passed the gate
     assert state(["ROLLBACK.md", "start_reranker.sh"]) == {            # they ship with their tree
         "ROLLBACK.md": "rollback notes\n", "start_reranker.sh": "reranker\n"}
+
+
+@pytest.mark.skipif(_bash() is None, reason="no bash")
+@pytest.mark.parametrize("case", ["two_at_once", "build_fails"])
+def test_a_push_to_the_mac_shares_no_file_with_another(tmp_path, case):
+    """mac_push.sh against a stand-in ssh that runs the Mac's commands here, with the real
+    refresh script and a stand-in docker. A push looks for the lock once, before it uploads,
+    and only its refresh takes it, so a second push can upload in between, here one of an
+    older commit. The first must still run its own commit's refresh script, install its own
+    config, and leave alone what the second one uploaded. A push takes its uploads away
+    again, also when its refresh fails, and then it fails too."""
+    push = DEPLOY / "package" / "mac_push.sh"
+    if not push.is_file():
+        pytest.skip("deploy/package is the author's own packaging; not in the public release")
+    repo, inst = tmp_path / "repo", tmp_path / "mac" / "RAG" / "noetrix"
+
+    def write(root, files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8", newline="\n")
+
+    write(tmp_path / "bin", {
+        "ssh": '#!/bin/sh\nfor cmd; do :; done\n'               # its last argument: the Mac's command line
+               'case $cmd in "bash "*)\n'                       # the uploads are done, the refresh starts
+               '  [ -z "$FAKE_UPLOAD_ONLY" ] || exec cat >/dev/null\n'
+               '  [ -z "$FAKE_SECOND" ] || FAKE_UPLOAD_ONLY=1 bash "$FAKE_PUSH" "$FAKE_SECOND" live.yaml </dev/null ;;\n'
+               'esac\nHOME=$FAKE_MAC\nexec sh -c "$cmd"\n',
+        "docker": '#!/bin/sh\ncase "$*" in\n  build*) exit "$FAKE_BUILD_RC" ;;\n'
+                  '  "compose exec"*) echo \'{"confidence":"RETRIEVE_ONLY","sources":[{"n":1}]}\' ;;\nesac\n',
+        "curl": '#!/bin/sh\necho \'{"ready":true,"state":"ready","warm_error":null}\'\n',
+        "sleep": "#!/bin/sh\nexit 1\n"})
+    for stand_in in (tmp_path / "bin").iterdir():
+        stand_in.chmod(0o755)
+    write(inst, {"config.docker.yaml": "running config"})
+    refresh = (DEPLOY / "package" / "mac_refresh.sh").read_text(encoding="utf-8")
+    for commit in ("older", "newer"):
+        write(repo, {"VERSION": "9.9.9\n", "deploy/docker/Dockerfile": "", "deploy/docker/docker-compose.yml": "",
+                     "deploy/docker/make_docker_config.py": "", "deploy/package/docker-compose.mac.yml": "",
+                     "embed-sidecar/Dockerfile.cpu": "",
+                     "deploy/package/mac_refresh.sh": f"{refresh}echo 'the {commit} refresh script ran'\n",
+                     "deploy/package/make_personal_config.py":
+                         f"import sys  # --running\nopen(sys.argv[-1], 'w').write('{commit} config')\n"})
+        for args in (["init", "-q"], ["add", "."],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", commit]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, timeout=60)
+    env = {**os.environ, "TMPDIR": tmp_path.as_posix(), "NOETRIX_PYTHON": Path(sys.executable).as_posix(),
+           "NOETRIX_MAC": "nobody@mac.invalid",         # nowhere, should the stand-in ever be missed
+           "FAKE_MAC": (tmp_path / "mac").as_posix(), "FAKE_PUSH": push.as_posix(),
+           "FAKE_SECOND": "HEAD~1" if case == "two_at_once" else "", "FAKE_BUILD_RC": "1" if case == "build_fails" else "0"}
+    done = subprocess.run([_bash(), "-c", 'PATH="$PWD/bin:$PATH"; export PATH; cd repo; exec bash "$0" HEAD live.yaml',
+                           push.as_posix()], cwd=tmp_path, capture_output=True, timeout=600, env=env)
+    out = done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
+    config = (inst / "config.docker.yaml").read_text(encoding="utf-8")
+    uploads = [p.read_text(encoding="utf-8") for p in (inst / "incoming").iterdir()]
+    scripts = [p.name for p in inst.glob("*refresh_app*") if p.name != "refresh_app.sh"]
+    if case == "build_fails":
+        assert done.returncode != 0 and "the rag image did not build" in out, out
+        assert (config, uploads, scripts) == ("running config", [], []), out
+        return
+    assert "the newer refresh script ran" in out and config == "newer config", out
+    assert done.returncode == 0, out
+    assert uploads == ["older config"] and len(scripts) == 1, scripts          # for the second push's own refresh
 
 
 def test_the_mac_rollback_notes_move_the_tags_the_refresh_runs():
@@ -759,14 +864,37 @@ def test_the_build_context_rules_keep_the_corpus_and_secrets_out():
         assert allow[0] == "*", f"{sidecar}/.dockerignore is not an allowlist"
 
 
-def test_ci_builds_on_pull_requests_without_pushing_and_publishes_only_by_hand():
-    workflow = ROOT / ".github" / "workflows" / "docker-build.yml"
-    if not workflow.is_file():
+def _workflow(name: str) -> tuple[dict, dict]:
+    """A GitHub workflow and what starts it."""
+    path = ROOT / ".github" / "workflows" / name
+    if not path.is_file():
         pytest.skip("the workflow is not part of this checkout")
-    wf = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    triggers = wf.get("on") or wf.get(True)         # YAML 1.1 reads a bare `on` as True
-    assert "pull_request" in triggers and "workflow_dispatch" in triggers
-    assert "push" not in triggers and "schedule" not in triggers
+    wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return wf, wf.get("on") or wf.get(True)         # YAML 1.1 reads a bare `on` as True
+
+
+def test_ci_runs_the_suite_for_every_pull_request_and_a_push_only_on_the_public_repository():
+    """Actions minutes are free on the public repository only. Every other copy runs the suite for a pull request, or
+    when someone starts it by hand, and does not pay for it again when that work is pushed on."""
+    wf, triggers = _workflow("tests.yml")
+    assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
+    assert triggers["pull_request"] is None         # no filter: a change to the docs can break a test too
+    rule = wf["jobs"]["pytest"]["if"].replace("||", "or").replace("&&", "and")
+
+    def runs(event: str, repository: str) -> bool:
+        return eval(rule, {"github": SimpleNamespace(event_name=event, repository=repository)})
+
+    for event in triggers:
+        assert runs(event, "AlbertHakobyan070/Advanced-Obsidian-RAG")
+        assert runs(event, "someone/another-copy") is (event != "push")
+    # A newer push to a pull request replaces the run that is still going.
+    assert wf["concurrency"]["cancel-in-progress"] is True and "pull_request.number" in wf["concurrency"]["group"]
+
+
+def test_ci_builds_images_only_when_started_by_hand_and_pushes_them_only_when_asked():
+    """Started by pull requests, the builds used up a month's Actions minutes, and no other job could run."""
+    wf, triggers = _workflow("docker-build.yml")
+    assert set(triggers) == {"workflow_dispatch"}
     for job in ("manifests", "images"):
         text = yaml.safe_dump(wf["jobs"][job])
         assert "login-action" not in text and "packages" not in text, f"{job} can reach a registry"
@@ -775,25 +903,12 @@ def test_ci_builds_on_pull_requests_without_pushing_and_publishes_only_by_hand()
                 assert step["with"]["push"] is False
     publish = wf["jobs"]["publish"]
     assert "workflow_dispatch" in publish["if"] and "inputs.publish" in publish["if"]
-    assert wf["on" if "on" in wf else True]["workflow_dispatch"]["inputs"]["publish"]["default"] is False
+    assert triggers["workflow_dispatch"]["inputs"]["publish"]["default"] is False
 
 
-def test_ci_builds_every_image_when_something_it_is_built_from_changes():
-    """A pull request that touched only eval/, tools/ or VERSION started no build, though
-    the app image copies them, and no job built the CPU embedding image."""
-    workflow = ROOT / ".github" / "workflows" / "docker-build.yml"
-    if not workflow.is_file():
-        pytest.skip("the workflow is not part of this checkout")
-    wf = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    paths = (wf.get("on") or wf.get(True))["pull_request"]["paths"]
-    wanted = {"tests/test_deploy_assets.py", "tests/test_packaging.py"}     # what the manifests job runs
-    for ln in (DOCKER / "Dockerfile").read_text(encoding="utf-8").splitlines():
-        if ln.startswith("COPY "):
-            for src in [t for t in ln.split()[1:] if not t.startswith("--")][:-1]:
-                src = src.replace("${APP_DIR}/", "").replace("${DEPLOY_DIR}/", "deploy/docker/")
-                wanted.add(src + "/**" if (ROOT / src).is_dir() else src)
-    covered = lambda p: any(p == g or (g.endswith("/**") and p.startswith(g[:-2])) for g in paths)   # noqa: E731
-    assert len(wanted) >= 10 and not [p for p in sorted(wanted) if not covered(p)]
+def test_ci_builds_every_image():
+    """The CPU embedding image was once missing from the list, and nothing said so."""
+    wf, _ = _workflow("docker-build.yml")
     built = {b["file"]: b for b in wf["jobs"]["images"]["strategy"]["matrix"]["include"]}
     assert set(built) == {p.relative_to(ROOT).as_posix() for p in DOCKERFILES}
     assert built["embed-sidecar/Dockerfile.cpu"]["platforms"] == "linux/amd64,linux/arm64"

@@ -42,7 +42,7 @@ import re
 from src.llm.llm_client import LLMClient
 from src.prompts.loader import load_prompt
 from src.retrieval.hyde_cache import HydeCache
-from src.utils.config_loader import Config
+from src.utils.config_loader import Config, serve_only
 from src.utils.logger import get_logger
 from src.utils.reasoning import strip_reasoning
 
@@ -130,8 +130,9 @@ class HyDE:
     @classmethod
     def from_config(cls, cfg: Config, llm: LLMClient) -> "HyDE":
         hc = cfg.get("retrieval.hyde_cache", {}) or {}
+        # Under security.serve_only HyDE never runs, and HydeCache makes its file at once.
         cache = (HydeCache(cfg.path("retrieval.hyde_cache.path", "data/cache/hyde.sqlite"))
-                 if hc.get("enabled") else None)
+                 if hc.get("enabled") and not serve_only(cfg) else None)
         return cls(
             llm=llm,
             enabled=cfg.get("retrieval.use_hyde", False),

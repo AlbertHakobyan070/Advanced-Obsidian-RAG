@@ -1,7 +1,8 @@
 name: Tests
 
-# Runs the test suite on the public repository, where Actions minutes are free. The
-# development repository syncs this file there and skips the job for itself.
+# Runs the test suite for every pull request, in any repository that has this file. A push
+# runs it only on the public repository, where Actions minutes are free: elsewhere the pull
+# request has already paid for that run.
 on:
   push:
     branches: [main]
@@ -11,13 +12,27 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run that is still going. Any other run is its own group.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   pytest:
-    if: github.repository == 'AlbertHakobyan070/Advanced-Obsidian-RAG'
+    if: github.event_name != 'push' || github.repository == 'AlbertHakobyan070/Advanced-Obsidian-RAG'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # First, because it takes seconds. The suite skips a file that `docker compose` refuses.
+      - name: Compose files parse
+        working-directory: deploy/docker
+        env:
+          RAG_HOST_HOME: /home/runner
+          ENCRYPTION_KEY: "0"
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"

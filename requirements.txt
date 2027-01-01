@@ -27,8 +27,8 @@ pymupdf==1.27.2.3
 pymupdf4llm==1.27.2.3
 
 # Management console + Omnisearch client (new)
-requests==2.32.5
-python-multipart==0.0.20
+requests==2.34.2
+python-multipart==0.0.34
 
 # OCR note: pymupdf4llm auto-selects its OCR adaptor from what's INSTALLED.
 # Do NOT install rapidocr-onnxruntime — its presence makes pymupdf4llm pick a

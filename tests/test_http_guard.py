@@ -1,13 +1,17 @@
 """The request guard (src/utils/http_guard.py), against a tiny app of its own.
 
-The checks run Host -> Origin -> token, and every refusal is JSON naming the setting
-that would let the request through.
+The checks run Host -> Origin -> token -> serve-only, and every refusal is JSON naming
+the setting that would let the request through.
 """
+from dataclasses import replace
+
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.utils.config_loader import Config
+from src.mcp_bridge.catalog import norm_key
+from src.utils.config_loader import Config, expand_env
 from src.utils.http_guard import (LOOPBACK_HOSTS, TOKEN_ENV, GuardSettings, auth_headers,
                                   guard_settings, install_guard, read_token)
 
@@ -201,6 +205,147 @@ def test_the_checks_run_host_then_origin_then_token():
     assert _client(s, base_url="http://evil.example").post(
         "/data", headers={"Origin": "https://evil.example"}).json()["guard"] == "host"
     assert _client(s).post("/data", headers={"Origin": "https://evil.example"}).json()["guard"] == "origin"
+
+
+# ---- 4. security.serve_only ----
+
+LOCAL = ("127.0.0.1", 50000)
+
+
+def _serving(client=LOCAL, token=None, routes=(), guard_routes=True):
+    """A service with security.serve_only on, called from `client`. POST /search is a read the
+    bridge has reviewed (READ_POSTS); no write to /config is."""
+    app = FastAPI()
+    for method, path in (("GET", "/health"), ("GET", "/schema"), ("GET", "/stats"), ("GET", "/chunks/{chunk_id}"),
+                         ("POST", "/search"), ("POST", "/config"), ("PUT", "/config"), ("DELETE", "/config")):
+        app.add_api_route(path, lambda: {"ran": True}, methods=[method])
+    settings = replace(_settings(token=token), serve_only=True,
+                       serve_only_routes=frozenset(norm_key(r) for r in routes))
+    install_guard(app, lambda: settings, guard_routes=guard_routes)
+    return TestClient(app, base_url="http://127.0.0.1:8051", client=client)
+
+
+def _refused(response) -> tuple[int, str]:
+    return response.status_code, response.json()["guard"]
+
+
+@pytest.mark.parametrize("token", [None, "s3cret"])
+def test_serve_only_answers_reads_and_refuses_everything_else(token):
+    """With no token set (the default) as well as after a good one: the token check used to
+    be the last, and both ways out of it must still reach this one."""
+    client = _serving(token=token)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    for method, path in (("GET", "/stats"), ("GET", "/chunks/c1"), ("POST", "/search"), ("GET", "/openapi.json"),
+                         ("HEAD", "/openapi.json"), ("GET", "/health")):
+        assert client.request(method, path, headers=headers).status_code == 200, (method, path)
+    # a write, a write by another method, a POST no route takes, and a method nobody reviewed
+    for method, path in (("POST", "/config"), ("PUT", "/config"), ("DELETE", "/config"), ("POST", "/stats"),
+                         ("POST", "/config/"), ("POST", "/nowhere"), ("PROPFIND", "/stats")):
+        r = client.request(method, path, headers=headers)
+        assert _refused(r) == (403, "serve_only"), (method, path)
+        assert "security.serve_only" in r.json()["error"] and f"{method} {path}" in r.json()["error"]
+
+
+def test_serve_only_routes_narrows_the_reads_but_not_what_the_bridge_starts_from():
+    client = _serving(routes=["POST /search", "GET /chunks/{id}"])       # the parameter's name does not matter
+    for method, path in (("POST", "/search"), ("GET", "/chunks/c1"), ("GET", "/health"), ("GET", "/schema"),
+                         ("GET", "/openapi.json")):
+        assert client.request(method, path).status_code == 200, (method, path)
+    for path in ("/stats", "/docs", "/nowhere"):
+        r = client.get(path)
+        assert _refused(r) == (403, "serve_only"), path
+        assert "security.serve_only_routes" in r.json()["error"]
+
+
+def test_listing_a_write_does_not_open_it():
+    assert _refused(_serving(routes=["POST /config"]).post("/config")) == (403, "serve_only")
+
+
+def test_the_route_rule_applies_only_where_a_service_asks_for_it():
+    """The MCP server's HTTP mode has one endpoint, POST /mcp: it takes the address rule below,
+    not this one."""
+    assert _serving(guard_routes=False).post("/config").status_code == 200
+
+
+@pytest.mark.parametrize("guard_routes", [True, False])
+@pytest.mark.parametrize("host, here", [
+    ("127.0.0.1", True), ("127.0.0.53", True), ("::1", True),
+    ("192.168.1.20", False), ("172.18.0.1", False), ("::ffff:192.168.1.20", False), ("not-an-address", False)])
+def test_with_no_token_serve_only_answers_this_machine_alone(host, here, guard_routes):
+    client = _serving(client=(host, 50000), guard_routes=guard_routes)
+    r = client.get("/stats")
+    if here:
+        assert r.status_code == 200
+    else:
+        assert _refused(r) == (403, "token")
+        assert TOKEN_ENV in r.json()["error"] and host in r.json()["error"]
+    assert client.options("/stats").status_code == (405 if here else 403)       # no way in for a stranger either
+    assert client.get("/health").status_code == 200                      # probes, from anywhere, as before
+
+
+def test_a_caller_the_server_cannot_place_counts_as_remote():
+    assert _refused(_serving(client=None).get("/stats")) == (403, "token")
+
+
+def test_a_token_opens_serve_only_to_other_machines():
+    client = _serving(client=("192.168.1.20", 50000), token="s3cret")
+    assert client.get("/stats", headers={"Authorization": "Bearer s3cret"}).status_code == 200
+    assert client.get("/stats").status_code == 401
+    assert _refused(client.post("/config", headers={"Authorization": "Bearer s3cret"})) == (403, "serve_only")
+
+
+def test_without_serve_only_neither_rule_applies():
+    app = FastAPI()
+    app.add_api_route("/config", lambda: {"ran": True}, methods=["POST"])
+    install_guard(app, _settings, guard_routes=True)
+    remote = TestClient(app, base_url="http://127.0.0.1:8051", client=("192.168.1.20", 50000))
+    assert remote.post("/config").status_code == 200
+
+
+def test_the_serve_only_settings_are_read_from_the_config(tmp_path):
+    for tree in ({}, {"security": None}, {"security": {}}):       # no block, or nothing in it
+        off = guard_settings(Config(tree, tmp_path), own_port=8051)
+        assert (off.serve_only, off.serve_only_routes) == (False, frozenset())
+    on = guard_settings(Config({"security": {"serve_only": True, "serve_only_routes": [
+        "POST /search", "GET /outline/{source}"]}}, tmp_path), own_port=8051)
+    assert (on.serve_only, on.serve_only_routes) == (True, {"POST /search", "GET /outline/{}"})
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "", None, 1])
+def test_a_serve_only_value_that_is_not_true_or_false_is_an_error(tmp_path, value):
+    """Never read as off: whoever wrote it meant to lock the install down."""
+    with pytest.raises(ValueError, match="security.serve_only in config.yaml must be true or false"):
+        guard_settings(Config({"security": {"serve_only": value}}, tmp_path), own_port=8051)
+
+
+@pytest.mark.parametrize("text", ["security:\n  - serve_only: true", "security:\n  serve_only true",
+                                  "security: false", "security: 0", "security: []", "security: ''"])
+def test_a_security_block_that_yaml_reads_as_something_else_is_an_error(tmp_path, text):
+    """A stray dash or a missing colon: every setting in the block would count as unset."""
+    with pytest.raises(ValueError, match="security in config.yaml must hold"):
+        guard_settings(Config(yaml.safe_load(text), tmp_path), own_port=8051)
+
+
+@pytest.mark.parametrize("value", [None, False, 0, "", {}, "POST /search"])       # None: nothing after the name
+def test_a_route_list_that_is_no_list_is_an_error_and_never_opens_every_route(tmp_path, value):
+    with pytest.raises(ValueError, match="security.serve_only_routes in config.yaml must be a list of strings"):
+        guard_settings(Config({"security": {"serve_only": True, "serve_only_routes": value}}, tmp_path), own_port=8051)
+
+
+@pytest.mark.parametrize("block", [{"allowed_hosts": "${OOPS}"}, {"serve_only": "${OOPS}"},
+                                   {"serve_only": True, "serve_only_routes": "${OOPS}"}])
+def test_a_wrong_value_is_quoted_as_the_file_has_it(monkeypatch, tmp_path, block):
+    """The guard answers with this error before it asks for a token, and a ${VAR} may stand for a secret."""
+    monkeypatch.setenv("OOPS", "s3cret")
+    with pytest.raises(ValueError) as e:
+        guard_settings(Config(expand_env({"security": block}), tmp_path, raw={"security": block}), own_port=8051)
+    assert "'${OOPS}'" in str(e.value) and "s3cret" not in str(e.value)
+
+
+def test_an_empty_value_for_the_host_and_origin_lists_still_adds_no_names(tmp_path):
+    """Empty is their closed side, so an install that has one there keeps working."""
+    empty = Config({"security": {"allowed_hosts": False, "allowed_origins": ""}}, tmp_path)
+    assert guard_settings(empty, own_port=8051) == guard_settings(Config({}, tmp_path), own_port=8051)
 
 
 # ---- installed on the two services ----

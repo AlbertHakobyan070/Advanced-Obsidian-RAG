@@ -10,10 +10,63 @@ here in the same commit, and the `Noetrix version:` line in each agent skill
 fails when any of them disagree. The console shows this file under the
 version chip in its header, beside what each part of the install is running.
 
+What a read-only MCP client relies on (the `noetrix_search`, `noetrix_get_chunk`
+and `noetrix_health` tools, the fields they answer with, `mcp.search_defaults`,
+the `retrieval` defaults and `requirements.txt`) is pinned in
+`tests/mcp_surface.json`, and `tests/test_mcp_surface.py` fails when it changes.
+A change to it updates that file in the same commit and adds a line under
+`### Changes for MCP clients`. Between releases that line goes under
+`## [Unreleased]`, above the newest entry; the next release turns that heading
+into its own.
+
+<!-- --8<-- [start:notes] docs/release-notes.md shows everything below this line -->
+
 Versions before 0.27.0 were never numbered at the time. Their entries were
 reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
+
+## [0.39.0] - 2027-01-01
+
+For installs that only answer questions, and for the programs that call them. A new serve-only mode closes everything but
+the read routes, and a misspelled search option is named instead of ignored. With the mode off, search and answering work
+as in 0.38.0; the smaller changes for every install are listed below. One of them can stop an install that worked: a broken
+`security:` block is an error now. Nothing is re-embedded.
+
+### Added
+- **`security.serve_only: true` makes an install that only answers questions.** The query API serves its read routes only, or
+  only the ones `security.serve_only_routes` names. The console does not start, HyDE and query decomposition stay off, and
+  other machines are refused unless `RAG_API_TOKEN` is set. It is off by default. See "Serve-only mode" in `docs/api.md`.
+- **A misspelled search option is no longer ignored without a word.** `/search`, `/query`, `/query/stream`, `/answer`,
+  `/evidence_pack`, `/compare`, `/compare/stream` and `/graph/expand` still answer, and name every request field they do not
+  know in `warnings`, also one inside a `/compare` branch. A coming release will refuse such a request with a `422`, so fix
+  the callers that get the warning.
+
+### Changed
+- `requests` is 2.34.2 (was 2.32.5) and `python-multipart` is 0.0.34 (was 0.0.20). Both older versions have published
+  security flaws. An existing install gets the new ones with `pip install -r requirements.txt`, the container with a rebuild.
+
+### Fixed
+- **A mistake under `security:` is easier to find.** The query API logs it at startup. While it answers every request with
+  that error, `start.sh` and `start.ps1` stop at once and show it; they used to wait their full time limit and then blame a
+  slow download. A `security:` block that is not made of `name: value` lines (a stray dash, a missing colon) is an error
+  now; it was read as empty. The query API answers every request with that error, and the console, the MCP server and
+  `rag query` do not start. In Docker the container then stops and restarts again and again until the file is corrected;
+  `docker compose logs rag` shows the error.
+- **An error about a `security:` setting no longer reveals what a variable holds.** It quotes the setting as `config.yaml` has
+  it. With a `${VAR}` there it printed the variable's value, which may be a secret, also to callers without a token.
+- **"Restart both" reads `config.yaml` first.** When the file cannot be read, or has an error under `security:`, it restarts
+  nothing and says why. It used to restart both services into that error. With `security.serve_only` switched on, it says
+  that the console closes for good and that the MCP server needs a restart of its own.
+- **A query API that never gets ready is no longer always called a crash.** The console also names the other cause: an error
+  about `config.yaml` that the page is not allowed to read, and the address that shows it.
+
+### Changes for MCP clients
+- `noetrix_health` has a new field, `query_api.serve_only`.
+- With `security.serve_only` on, only `noetrix_health` and the query API's read tools are listed, and `noetrix_health` says
+  why the others and the console are missing.
+- `requirements.txt` pins newer versions of `requests` and `python-multipart` (see Changed). `noetrix_search`,
+  `noetrix_get_chunk` and `noetrix_health` take the same arguments as in 0.38.0, and the search defaults are the same.
 
 ## [0.38.0] - 2026-12-20
 

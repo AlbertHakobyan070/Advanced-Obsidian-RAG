@@ -23,9 +23,8 @@ The changelog follows, newest first. Its entries use the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) sections, and the
 versions follow [Semantic Versioning](https://semver.org/).
 
-<!-- The include below starts at CHANGELOG.md's note on its reconstructed early
-     entries. The changelog's title and the two paragraphs before that note say
-     what the text above says. If those opening paragraphs change length, move
-     the start line so the include still begins on that note. -->
+<!-- The include below starts at the mark in CHANGELOG.md, on its note about the
+     reconstructed early entries. What stands above the mark says what the text
+     above says, or is for people who change the code. -->
 
---8<-- "CHANGELOG.md:13"
+--8<-- "CHANGELOG.md:notes"

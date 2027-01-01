@@ -98,29 +98,46 @@ def test_rag_bat_has_a_silent_mcp_branch_and_stays_crlf():
     assert "echo" not in branch.lower()                        # stdout is the protocol channel
 
 
-def test_http_mode_answers_initialize_behind_the_guard(monkeypatch):
+INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "test", "version": "0"}}}
+ACCEPT = {"Accept": "application/json, text/event-stream"}
+
+
+def _http_app(**extra):
     import mcp_server
-    from starlette.testclient import TestClient
 
     from src.mcp_bridge.server import build_server
     from src.utils.config_loader import Config
 
-    monkeypatch.setenv("RAG_API_TOKEN", "s3cret")
     cfg = Config({"mcp": {"port": 8053, "startup_retry_s": 0,
                           "timeouts_s": {"default": 30, "query": 180, "compare": 240, "job_log_margin": 15},
                           "search_defaults": {"include_text": 700, "max_sources": 5}},
-                  "webui": {"port": 9, "rag_api": "http://127.0.0.1:9"}}, ROOT)
-    app = mcp_server.build_http_app(build_server(mcp_server.services_from_config(cfg), cfg), cfg, "127.0.0.1")
-    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-11-25", "capabilities": {},
-                       "clientInfo": {"name": "test", "version": "0"}}}
-    headers = {"Accept": "application/json, text/event-stream", "Authorization": "Bearer s3cret"}
-    with TestClient(app, base_url="http://127.0.0.1:8053") as c:
-        ok = c.post("/mcp", json=init, headers=headers)
+                  "webui": {"port": 9, "rag_api": "http://127.0.0.1:9"}, **extra}, ROOT)
+    return mcp_server.build_http_app(build_server(mcp_server.services_from_config(cfg), cfg), cfg, "127.0.0.1")
+
+
+def test_http_mode_answers_initialize_behind_the_guard(monkeypatch):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("RAG_API_TOKEN", "s3cret")
+    headers = {**ACCEPT, "Authorization": "Bearer s3cret"}
+    with TestClient(_http_app(), base_url="http://127.0.0.1:8053") as c:
+        ok = c.post("/mcp", json=INIT, headers=headers)
         assert ok.status_code == 200 and '"name":"noetrix"' in ok.text
-        assert c.post("/mcp", json=init, headers={**headers, "Host": "evil.example:8053"}).status_code == 400
-        no_token = {k: v for k, v in headers.items() if k != "Authorization"}
-        assert c.post("/mcp", json=init, headers=no_token).status_code == 401
+        assert c.post("/mcp", json=INIT, headers={**headers, "Host": "evil.example:8053"}).status_code == 400
+        assert c.post("/mcp", json=INIT, headers=ACCEPT).status_code == 401
+
+
+@pytest.mark.parametrize("caller, status", [("127.0.0.1", 200), ("172.18.0.1", 403)])
+def test_http_mode_under_serve_only_without_a_token_answers_this_machine_alone(caller, status):
+    """Its one endpoint is a POST, and it answers: the rule on routes is the query API's."""
+    from starlette.testclient import TestClient
+
+    app = _http_app(security={"serve_only": True})
+    with TestClient(app, base_url="http://127.0.0.1:8053", client=(caller, 50000)) as c:
+        answer = c.post("/mcp", json=INIT, headers=ACCEPT)
+        assert answer.status_code == status and ("RAG_API_TOKEN" in answer.text) is (status == 403)
 
 
 def test_a_config_without_an_mcp_block_stops_the_server_naming_it():

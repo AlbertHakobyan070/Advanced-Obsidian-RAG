@@ -166,6 +166,14 @@ console asks for it once; the MCP server inside the container sends it on its
 own calls, and an MCP client must send it too. See
 [Security](api.md#security).
 
+With `security.serve_only: true` in `config.docker.yaml`, and after
+`docker compose up -d --force-recreate rag`, the stack only answers questions:
+the container runs without a console, and that counts as healthy. The token is
+then required, because to the container your own machine is another one: without
+it, only `GET /health` answers. (`docker compose restart rag` applies the mode,
+but not a token you have just set.) See
+[Serve-only mode](api.md#serve-only-mode).
+
 ## Point it at a model
 
 Generation resolves through the `providers:` registry in `config.docker.yaml`.

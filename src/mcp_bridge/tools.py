@@ -92,6 +92,8 @@ _NAMED_BY_NAME = {t.name: t for t in NAMED}
 
 DISPATCHERS = {"noetrix_read": "read", "noetrix_change": "mutating", "noetrix_remove": "destructive"}
 PROMPT_META = {"anthropic/requiresUserInteraction": True}
+SERVE_ONLY_WHY = ("security.serve_only is true in config.yaml: there is no console, and only the query API's "
+                  "read tools load (those on security.serve_only_routes, if it lists any)")
 
 _EMPTY = {"type": "object", "properties": {}, "additionalProperties": False}
 _DISPATCH_SCHEMA = {
@@ -222,20 +224,22 @@ def resolve(catalog: Catalog, name: str, args: dict, search_defaults: dict) -> t
 
 
 def health(catalog: Catalog, services: Services, loaded: list[str],
-           codemode_why: str | None = None) -> ToolOutcome:
+           codemode_why: str | None = None, serve_only: bool = False) -> ToolOutcome:
     not_loaded = {}
     if codemode_why:                        # only when mcp.codemode.enabled is true
         not_loaded[CODEMODE] = codemode_why
     for t in NAMED[1:]:
         if t.name not in loaded:
             service = "console" if t.route_key.split(" ", 1)[1].startswith("/api/") else "query"
-            not_loaded[t.name] = catalog.missing.get(service) or f"{t.route_key} is not a route of {services.url(service)}"
+            not_loaded[t.name] = catalog.missing.get(service) or (
+                SERVE_ONLY_WHY if serve_only else f"{t.route_key} is not a route of {services.url(service)}")
     for name, tier in DISPATCHERS.items():
         if name not in loaded:
-            not_loaded[name] = f"no {tier} routes are loaded"
+            not_loaded[name] = SERVE_ONLY_WHY if serve_only else f"no {tier} routes are loaded"
     report = {
         "query_api": probe(services, "query", "/health"),
-        "console": probe(services, "console", "/api/schema"),
+        "console": {"reachable": False, "error": SERVE_ONLY_WHY} if serve_only else probe(
+            services, "console", "/api/schema"),
         "tools": {"loaded": loaded, "not_loaded": not_loaded},
         "services_missing": catalog.missing,
     }

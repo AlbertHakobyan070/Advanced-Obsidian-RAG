@@ -9,11 +9,17 @@ which reads as "the project is broken" rather than "you haven't made your
 config yet".
 """
 import importlib
+import os
 import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# git starts a hook (and `git rebase --exec`) with these naming the repository at work, and they win over
+# the current folder: a test that runs git in a folder of its own would write to that repository instead.
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+    os.environ.pop(_name, None)
 
 import pytest
 

@@ -20,7 +20,7 @@ Both also expose FastAPI's own `/docs` (Swagger), `/redoc` and `/openapi.json`.
 ## Security
 
 Both services bind to `127.0.0.1` and assume a single trusted operator. Every
-request passes three checks, in this order:
+request passes these checks, in this order:
 
 1. **Host, always on.** The `Host` header must name a loopback address
    (`localhost`, `127.0.0.1`, `::1`) or a name listed in
@@ -36,9 +36,11 @@ request passes three checks, in this order:
    Exempt: `GET /health`, CORS preflights (`OPTIONS`) and the console's page
    shell `GET /`. `/docs` and `/openapi.json` need the token like any other
    route.
+4. **Route, only on `:8051` in [serve-only mode](#serve-only-mode).** A route
+   that is not a read gets `403`.
 
 Every refusal is JSON naming the setting to change, with `guard` set to
-`host`, `origin` or `token`.
+`host`, `origin`, `token` or `serve_only`.
 
 Cross-origin reads follow the same list: a page may read a response only from
 the origins check 2 trusts (the console's own origin and
@@ -48,9 +50,10 @@ Reaching a service through a LAN address or a Kubernetes Service name needs
 that name in `security.allowed_hosts`. `kubectl port-forward` arrives as
 `localhost` and needs nothing. The console asks for the token when a request
 returns `401` and keeps it in that tab's session storage only: a new tab, or a
-restarted browser, asks again. Do not expose either port to a network: the
-permission tiers (below) are still a **policy for callers to enforce**, and the
-token says who may call, not what they may do. Setting `RAG_API_TOKEN` is
+restarted browser, asks again. Do not expose either port to a network: outside
+[serve-only mode](#serve-only-mode) the permission tiers (below) are still a
+**policy for callers to enforce**, and the token says who may call, not what
+they may do. Setting `RAG_API_TOKEN` is
 recommended on any machine where other people, or programs you do not trust,
 run: without it every local process can call every route.
 
@@ -68,6 +71,42 @@ Content-Security-Policy backs this up: no plugins, scripts only from the page an
 the two pinned CDN files (each checked against its hash), and images and media
 only from the page itself, `data:` and `blob:`. The MCP server and other
 non-browser callers keep the token in their own environment.
+
+### Serve-only mode
+
+`security.serve_only: true` in `config.yaml` makes an install that only answers
+questions. Restart the query API, the console and the MCP server after setting
+it: each reads it only at startup, so one that keeps running keeps the old
+setting. The console's "restart both" does the first two: the console then
+closes and stays closed.
+
+- **The query API serves its read routes only**, so `POST /config` gets `403`.
+  `security.serve_only_routes` narrows that to the routes it names, written as
+  `GET /schema` lists them (`POST /search`, `GET /chunks/{id}`). `GET /health`,
+  `GET /schema` and `GET /openapi.json` stay open beside them. With `[]`, or
+  without that line, every read route is open. A name that is not a read route,
+  or nothing after the setting's name, is an error: it is logged at startup, and
+  every request gets it.
+- **Other machines need the token.** While `RAG_API_TOKEN` is unset, a request
+  from another machine gets `403`, except `GET /health`. To a container, its own
+  host is another machine, so there the token is required. Set it behind a
+  reverse proxy too: what a proxy on the same machine passes on can look local.
+  The token travels in plain HTTP, so on a network you do not trust use a proxy
+  that adds HTTPS.
+- **HyDE and query decomposition stay off**, whatever `config.yaml`, a preset or
+  a profile says: each is a model call made for every search. A request that
+  asks for one gets an error that says so.
+- **The console does not start.** It says why and exits.
+- **The MCP server lists only the tools for those read routes**, and over HTTP it
+  refuses other machines in the same way. See
+  [MCP server](mcp.md#in-serve-only-mode).
+
+`GET /health` reports the mode as `serve_only`, for the query API alone: it does
+not show a console or an MCP server that still runs with its old settings. The
+mode does not cover everything: `/query`, `/answer` and `/compare` still call the
+language model, the services still write their logs, and the command line and
+`app.py` work as before, except that HyDE there keeps no cache. A benchmark run
+still keeps one, so that its runs can be repeated.
 
 ---
 
@@ -160,7 +199,7 @@ model writes it. Each event has an SSE `event:` name and one JSON object as its 
 | `retrieval` | Once, after retrieval, before generation. | `{"sources": [...], "retrieval": {...}}`, in the shapes `/query` returns. No source is marked `cited` yet. |
 | `delta` | Zero or more times, as the model writes. | `{"text": "..."}`: the next piece of display text. The server withholds any `<think>` reasoning block (also one split across pieces, or never closed) and the `CONFIDENCE:` line, and drops no other text. Only what may still turn into one of those is held back: a partial tag, or an unfinished line that starts like the label. It is sent as soon as the next piece shows it is ordinary text. `done` stays the authority. |
 | `stage` | Only with `"progress": true` in the body: once, after the last `delta`, when the [citation audit](#citation-audit) starts (never with `audit_mode` off). | `{"stage": "checking"}`. |
-| `done` | Once, last. | The complete object `POST /query` would have returned: `answer`, `confidence`, `citations`, `sources`, `retrieval`, `generation`, `verification`, `audit`. `generation.streamed` is `true` when the text arrived as a stream and `false` when it came in one piece. Render the final answer from this event, and mark it unfinished when `generation.truncated` is `true` (it stopped at max_tokens). |
+| `done` | Once, last. | The complete object `POST /query` would have returned: `answer`, `confidence`, `citations`, `sources`, `retrieval`, `generation`, `verification`, `audit`, `warnings`. `generation.streamed` is `true` when the text arrived as a stream and `false` when it came in one piece. Render the final answer from this event, and mark it unfinished when `generation.truncated` is `true` (it stopped at max_tokens). |
 | `error` | At most once, in place of `done`. Nothing follows it. | `{"error": "...", "status": ...}`. `error` is the message `/query` puts in its `ERROR` answer. `status` is `400` for a bad request, `409` for route mode without its sidecar, the provider's own HTTP status for a generation failure that has one (`401` bad key, `429`, ...), `500` for anything unexpected, and `null` otherwise. An error the provider reports inside a stream it already opened (Anthropic's `overloaded_error`, for one) has no HTTP status of its own: `null`, with the provider's error type in the message. A Claude stream that ends before the API finished the message, and an OpenAI-compatible endpoint that answers `stream: true` without streaming (whose error names `stream: false` as the fix), end in `error` too, never in a `done` with a cut-off or empty answer. |
 
 - With `retrieve_only: true`, the stream is `retrieval` then `done`, with no `delta`.
@@ -315,6 +354,18 @@ A wrong **type** is different: `top_k: "ten"`, `lanes: "sparse"` (a string, not
 a list), a non-numeric `gate_threshold` — or a number outside a field's
 documented range — is rejected by request validation before retrieval runs, as
 FastAPI's usual `422` with a `detail` list.
+
+An unknown **name** is ignored for now, and the answer says so. A misspelled
+field, or one that belongs to another route (`max_tokens` on `/search`), changes
+nothing, and `/search`, `/query`, `/query/stream`, `/answer`, `/evidence_pack`,
+`/compare`, `/compare/stream` and `/graph/expand` name it in `warnings`, a list of
+strings beside the results. A `/compare` tree gets one string for itself and one for
+each branch that has such a field, with the branch's `id`. The sent value is not
+repeated. When there is nothing to report, `/query`, `/query/stream` and `/answer`
+send `null`, and the others leave `warnings` out. An answer with an error status
+(`400`, `409`, `422`, `503`) and a stream's `error` event carry no `warnings`. **A
+coming release will refuse such a request with a `422`**, so fix the caller when you
+see one. `POST /config` still ignores an unknown field without a word.
 
 Two habits follow. Read `error` / `confidence` before reading `results` or
 `sources`: an empty list that comes with an `error` is a rejected request, not
@@ -574,9 +625,9 @@ The `model` dimension has one branch per entry of each provider's `models:` list
 `provider` dimension, it includes an unavailable provider's models and marks them
 `available: false` with the same `unavailable_reason`. A model id's characters that
 a branch id cannot hold become `-`. `/compare` ignores the extra keys (`note`,
-`available`, `unavailable_reason`), so a branch can be posted as it is. `problems`
-names any `models:` item that could not be read, rather than dropping it without a
-word.
+`available`, `unavailable_reason`, `efforts`) and does not warn about them, so a
+branch can be posted as it is. `problems` names any `models:` item that could not be
+read, rather than dropping it without a word.
 
 Unavailable backends are **included and marked** rather than dropped, so a
 caller can explain why one is missing instead of silently omitting it. The
@@ -1197,7 +1248,7 @@ annotations and prompts.
 | `POST /api/providers/add` | Write a provider's `providers:` entry into `config.yaml` (`{id, model, base_url?, kind?, api_key_env?, label?, api_key?}`): a catalog entry's facts plus the chosen model, or a custom endpoint's. For a provider already there it sets `model` (and `base_url`) and adds the catalog fields it lacks. Comments are kept and the file is read back before it is written; `:8051` uses it after a restart. A provider whose key variable holds a value moves to a different `base_url` only when the same request carries `api_key`, which is written to `.env` first and the URL after it; without it the move is a `400`. If `config.yaml` cannot be written after that key was stored, the key is put back as it was and the reply says so. A custom endpoint whose `api_key_env` already holds a value in the environment is refused, typed key or not: it needs a variable of its own. A new `${VAR}` reference in `model`, `base_url` or `label` is a `400`. |
 | `POST /api/providers/pin` | Add a model to `providers.<id>.models`, the list the Query picker and Compare's Models dimension offer (`{id, model}`; `added: false` when it is already there). A new `${VAR}` reference in `model` is a `400`. |
 | `POST /api/service/restart` | Restart the warm query API. Returns the relaunch generation counter; fails loudly if the supervisor does not actually relaunch. |
-| `POST /api/service/restart-all` | Restart `:8051`, then the console itself — what a vault switch or a `:8051 + :8052` setting needs. The console exits with code 75 and its launcher (`rag console`, or the container's `docker-entrypoint.sh`, which set `NOETRIX_CONSOLE_SUPERVISOR`) relaunches it. Refuses and restarts nothing (400) when no such launcher started it, and (409) while a job is queued or running. Poll `GET /api/service/console` until its `boot_id` changes; if a job is queued while `:8051` restarts, the console stays up instead of orphaning it and that endpoint's `restart_aborted` says so. |
+| `POST /api/service/restart-all` | Restart `:8051`, then the console itself — what a vault switch or a `:8051 + :8052` setting needs. The console exits with code 75 and its launcher (`rag console`, or the container's `docker-entrypoint.sh`, which set `NOETRIX_CONSOLE_SUPERVISOR`) relaunches it. Refuses and restarts nothing (400) when no such launcher started it, or when `config.yaml` cannot be read or has an error under `security:`, and (409) while a job is queued or running. Poll `GET /api/service/console` until its `boot_id` changes; if a job is queued while `:8051` restarts, the console stays up instead of orphaning it and that endpoint's `restart_aborted` says so. With `security.serve_only` on in `config.yaml` the answer's `console.restarting` is `false`: the console closes and no new one comes. |
 | `POST /api/jobs`, `.../retry`, `.../cancel` | Queue, retry and cancel jobs. `index_append` takes `replace: true` (a boolean): the file is then the whole of every document it holds, and their other chunks are removed everywhere once its own are indexed. A retry of a job queued for another vault than the one this console runs on is a `409` that names both: switch back, restart the console, then retry. |
 | `POST /api/ingest/from_vault/queue` | Builds the plan above again on the server and queues exactly it (a client's plan is never trusted). Answers with `jobs` and `queued_paths`, the files those jobs cover; a file the plan skipped stays out of both. Nothing queueable is a 400. A group refused at queue time (a canvas whose index is busy, say) stops the run: the answer is `ok: false` with that refusal's status, the jobs and `queued_paths` so far, and `refused`. Index-changing: restart `:8051` after. |
 | `POST /api/upload`, `POST /api/ingest_inbox`, `POST /api/ingest_custom` | Stage files and run ingest passes. An upload is held to `webui.upload_max_mb` per file (`null`: no cap): over it is a `413`, that partial file is deleted, and files saved earlier in the same request stay and are listed in `saved`. An upload never overwrites an existing name. The cap limits what lands in the inbox: the web server receives the whole request into its temp folder before the route sees it. In `ingest_custom` a group's `output` must be a `*_chunks.jsonl` directly in the data folder and not one lane's own canonical chunk file; a bad one is refused (`400`, under `problems`) before any file moves, and so are a bad `pages` range and, in every group but `md`, a file name with a comma. `ingest_inbox` refuses such a name before the move too, and lists the `files` it did not find in the inbox under `missing`. With the form field `subdir=_canvas`, `.canvas` files are staged in `<inbox>/_canvas` instead, a folder the canvas lane never reads; any other file in that call is refused before anything is written. |

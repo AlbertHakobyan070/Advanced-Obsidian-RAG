@@ -1114,6 +1114,12 @@ webui:
 security:
   allowed_hosts: []      # extra Host names beyond loopback (a LAN name, a k8s Service)
   allowed_origins: []    # extra browser origins allowed to POST
+  # true = this install only answers questions: :8051 serves its read routes only, the
+  # console does not start, the MCP server lists read tools only, HyDE and query
+  # decomposition stay off, and other machines are refused unless RAG_API_TOKEN is set.
+  # See "Serve-only mode" in docs/api.md.
+  serve_only: false
+  serve_only_routes: []  # [] = every read route; else only these: ["POST /search", "GET /chunks/{id}"]
 
 # Knowledge-map harness (src/knowledge_map, `rag map`): turns one PDF chapter into
 # a typed, quote-grounded graph (map.json) and a staged (generated) canvas. It

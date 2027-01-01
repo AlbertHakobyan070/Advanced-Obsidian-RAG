@@ -49,7 +49,16 @@ def console(management_module, monkeypatch):
     monkeypatch.setattr(m, "_schedule_console_exit", lambda: calls.append("exit"))
     monkeypatch.setenv(m.CONSOLE_SUPERVISOR_ENV, "rag.bat")
     monkeypatch.setitem(m.app.state._state, "guard_settings", None)
+    Path(".env").touch()          # restart-all reads config.yaml again: without one here, the real .env above it loads
     return m, TestClient(m.app, base_url=CONSOLE), calls
+
+
+def _security_on_disk(key: str, value: str) -> None:
+    """Edit config.yaml while this console runs, as an operator does."""
+    text = Path("config.yaml").read_text(encoding="utf-8")
+    new = re.sub(rf"(?m)^  {key}: .*$", lambda _: f"  {key}: {value}", text, count=1)
+    assert new != text
+    Path("config.yaml").write_text(new, encoding="utf-8")
 
 
 def test_restarts_the_query_api_then_schedules_the_console_exit(console):
@@ -63,6 +72,47 @@ def test_restarts_the_query_api_then_schedules_the_console_exit(console):
     assert body["console"] == {"restarting": True, "boot_id": m._BOOT["boot_id"],
                                "supervisor": "rag.bat"}
     assert client.get("/api/service/console").json()["boot_id"] == m._BOOT["boot_id"]
+
+
+def test_with_serve_only_switched_on_no_new_console_is_promised(console):
+    """The next console will refuse to start, so nobody may wait for a new boot_id."""
+    _, client, calls = console
+    _security_on_disk("serve_only", "true")
+    body = client.post("/api/service/restart-all").json()
+    assert calls == ["rag", "exit"] and body["console"]["restarting"] is False
+    assert "security.serve_only" in body["note"] and "MCP server" in body["note"]
+    assert "boot_id" not in body["note"]
+
+
+@pytest.mark.parametrize("key, wrong, right, named", [
+    ("serve_only", "'yes'", "false", "security.serve_only"),
+    ("allowed_hosts", "nas.local", "[]", "security.allowed_hosts"),     # both would answer nothing but this error
+    ("serve_only", "[unclosed", "false", "line"),
+])
+def test_a_config_with_an_error_restarts_nothing(console, key, wrong, right, named):
+    """The new processes would meet it; this console still runs and can say what is wrong."""
+    _, client, calls = console
+    _security_on_disk(key, wrong)
+    r = client.post("/api/service/restart-all")
+    assert r.status_code == 400 and calls == []
+    assert "nothing was restarted" in r.json()["error"] and named in r.json()["error"]
+    _security_on_disk(key, right)
+    assert client.post("/api/service/restart-all").json()["console"]["restarting"] is True
+
+
+def test_a_mistyped_route_name_restarts_nothing(console):
+    """The next :8051 would refuse every request over it, and no console would be left to say why."""
+    import serve_api
+
+    m, client, calls = console
+    assert m._query_api_routes() == serve_api.ROUTE_PERMISSIONS
+    _security_on_disk("serve_only", "true")
+    _security_on_disk("serve_only_routes", '["POST /search", "GET /chunk/{id}"]')
+    r = client.post("/api/service/restart-all")
+    assert r.status_code == 400 and calls == []
+    assert "lists 'GET /chunk/{id}'," in r.json()["error"] and "GET /chunks/{chunk_id}" in r.json()["error"]
+    _security_on_disk("serve_only_routes", '["POST /search", "GET /chunks/{id}"]')
+    assert client.post("/api/service/restart-all").json()["console"]["restarting"] is False
 
 
 def test_a_second_request_while_one_is_under_way_restarts_nothing(console):
@@ -225,6 +275,7 @@ def test_both_launchers_agree_with_the_console_on_the_code_and_the_variable(mana
     assert f'if "%ERRORLEVEL%"=="{m.CONSOLE_RESTART_EXIT}"' in bat
     assert f'set "{SUPERVISOR_ENV}=rag.bat"' in bat
     assert f"CONSOLE_RESTART_EXIT={m.CONSOLE_RESTART_EXIT}" in entry.splitlines()
+    assert f"CONSOLE_OFF_EXIT={m.CONSOLE_OFF_EXIT}" in entry.splitlines()
     assert f"{SUPERVISOR_ENV}=docker-entrypoint" in entry
     # the console no longer replaces the shell: the supervisor is the last thing it runs
     assert "exec python -m uvicorn manage_api:app" not in entry
@@ -314,6 +365,37 @@ def test_a_stop_signal_reaches_the_console_and_keeps_its_exit_status(tmp_path):
     assert "exit=0" in done.stdout, done.stdout + done.stderr
     assert (tmp_path / "stopped").read_text().split() == ["got-term"]
     assert time.time() - t0 < 25, "the console was not signalled: the stand-in slept out its 30 s"
+
+
+@pytest.mark.skipif(_sh() is None, reason="no POSIX shell")
+def test_the_entrypoint_goes_on_without_a_console_that_is_off_on_purpose(tmp_path):
+    """Under security.serve_only the console exits with CONSOLE_OFF_EXIT before it listens. The
+    container stays up for the query API, a background job of this shell: it does not end, does
+    not launch the console again, and still ends as soon as it is told to stop."""
+    entry = ENTRYPOINT.read_text(encoding="utf-8")
+    funcs = re.search(r"(?ms)^CONSOLE_RESTART_EXIT=.*?^supervise_console\(\) \{.*?^\}\n", entry)
+    assert funcs
+    (tmp_path / "harness.sh").write_text(
+        "set -e\nCONSOLE_PORT=8052\nsleep 30 >/dev/null 2>&1 & echo $! > query-api\n"
+        + funcs.group(0) + "supervise_console\n", encoding="utf-8", newline="\n")
+    (tmp_path / "outer.sh").write_text(
+        'sh harness.sh & sup=$!\n'
+        'i=0; while [ ! -f launches ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n'
+        'sleep 1\n'                                     # long enough to end, or to launch it again
+        'if kill -0 "$sup" 2>/dev/null; then echo "still up"; fi\n'
+        'kill -TERM "$sup"\n'
+        'if wait "$sup"; then echo "exit=0"; else echo "exit=$?"; fi\n'
+        'kill "$(cat query-api)"\n', encoding="utf-8", newline="\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").write_text("#!/bin/sh\necho launched >> launches\nexit 78\n", encoding="utf-8", newline="\n")
+    (bin_dir / "python").chmod(0o755)
+    t0 = time.time()
+    done = subprocess.run([_sh(), "-c", 'PATH="$PWD/bin:$PATH"; export PATH; exec sh outer.sh'],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert "still up" in done.stdout and "exit=143" in done.stdout, done.stdout + done.stderr
+    assert (tmp_path / "launches").read_text().split() == ["launched"]
+    assert time.time() - t0 < 25, "the stop waited for the query API's 30 s"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="rag.bat runs under cmd.exe")

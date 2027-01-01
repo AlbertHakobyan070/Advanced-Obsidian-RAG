@@ -342,7 +342,9 @@ needed, no tokens spent. Management operations carry a `read` / `mutating` /
   answers only from an origin the guard trusts. Set `RAG_API_TOKEN` and every
   request also needs `Authorization: Bearer <token>`, apart from `GET /health`,
   CORS preflights and the console's page shell. The token decides who may call;
-  the tiers say what a caller should confirm first. See
+  the tiers say what a caller should confirm first. With
+  `security.serve_only: true` the install only answers questions: read routes
+  only, and no console. See
   **[Security](docs/api.md#security)**.
 - **An engines map.** `GET :8052/api/engines` lists every engine per component,
   with whether it is available now, whether it can be switched, and what a

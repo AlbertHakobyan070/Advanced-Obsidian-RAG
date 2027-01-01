@@ -1,0 +1,827 @@
+{
+  "config": {
+    "mcp.search_defaults": {
+      "include_text": 700,
+      "max_sources": 5
+    },
+    "retrieval": {
+      "code_file_types": [
+        "ipynb",
+        "py",
+        "r",
+        "rmd"
+      ],
+      "content_signals": {
+        "books": {
+          "path_contains": [
+            "books"
+          ],
+          "signals": [
+            "textbook",
+            "textbooks",
+            "book",
+            "books"
+          ]
+        },
+        "capstone": {
+          "path_contains": [
+            "capstone"
+          ],
+          "signals": [
+            "capstone",
+            "thesis"
+          ]
+        },
+        "cheatsheets": {
+          "path_contains": [
+            "cheat sheet",
+            "cheatsheet"
+          ],
+          "signals": [
+            "cheat sheet",
+            "cheat sheets",
+            "cheatsheet",
+            "cheatsheets"
+          ]
+        },
+        "coursera": {
+          "path_contains": [
+            "coursera"
+          ],
+          "signals": [
+            "coursera"
+          ]
+        },
+        "current": {
+          "path_contains": [
+            "current courses"
+          ],
+          "signals": [
+            "current course",
+            "current courses",
+            "this semester"
+          ]
+        },
+        "daily_notes": {
+          "file_types": [
+            "daily_note"
+          ],
+          "signals": [
+            "daily note",
+            "daily notes",
+            "study notes"
+          ]
+        },
+        "homework": {
+          "path_contains": [
+            "homework",
+            "hw",
+            "assignment"
+          ],
+          "signals": [
+            "homework",
+            "hw",
+            "assignment",
+            "assignments",
+            "problem set"
+          ]
+        },
+        "lectures": {
+          "path_contains": [
+            "lecture",
+            "slides"
+          ],
+          "signals": [
+            "lecture",
+            "lectures",
+            "slides",
+            "lecture notes"
+          ]
+        },
+        "notebooks": {
+          "file_types": [
+            "ipynb"
+          ],
+          "signals": [
+            "notebook",
+            "notebooks",
+            "jupyter"
+          ]
+        },
+        "passed": {
+          "path_contains": [
+            "passed"
+          ],
+          "signals": [
+            "passed course",
+            "passed courses",
+            "passed coursework"
+          ]
+        },
+        "tech_books": {
+          "path_contains": [
+            "tech books"
+          ],
+          "signals": [
+            "tech book",
+            "tech books"
+          ]
+        }
+      },
+      "cross_encoder_backend": "torch",
+      "cross_encoder_device": "auto",
+      "cross_encoder_max_length": 512,
+      "cross_encoder_model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+      "cross_encoder_onnx_file": "onnx/model_quint8_avx2.onnx",
+      "decompose": {
+        "enabled": false,
+        "max_subqueries": 3,
+        "timeout_s": 30
+      },
+      "dense_top_k": 20,
+      "domain_signals": {
+        "biz": [
+          "business intelligence",
+          "bi",
+          "business analytics",
+          "marketing analytics",
+          "marketing",
+          "dax",
+          "power bi",
+          "tableau"
+        ],
+        "db": [
+          "database",
+          "databases",
+          "sql",
+          "postgresql",
+          "postgres",
+          "mysql",
+          "mongodb",
+          "data engineering",
+          "sqlalchemy"
+        ],
+        "math": [
+          "calculus",
+          "linear algebra",
+          "numerical methods",
+          "math",
+          "mathematics",
+          "eigenvalue",
+          "eigenvalues"
+        ],
+        "ml": [
+          "machine learning",
+          "ml",
+          "deep learning",
+          "dl",
+          "neural network",
+          "neural networks",
+          "sklearn",
+          "scikit-learn",
+          "pytorch",
+          "tensorflow",
+          "reinforcement learning",
+          "rl",
+          "genai",
+          "generative ai",
+          "llm",
+          "gradient descent",
+          "hugging face"
+        ],
+        "nlp": [
+          "nlp",
+          "natural language processing",
+          "natural language",
+          "transformer",
+          "transformers",
+          "bert",
+          "mbert",
+          "tokenizer",
+          "tokenization",
+          "embedding",
+          "embeddings",
+          "spacy",
+          "nltk",
+          "stanza",
+          "sentencepiece"
+        ],
+        "prog": [
+          "data structures",
+          "algorithms",
+          "python development"
+        ],
+        "stats": [
+          "statistics",
+          "statistical",
+          "stats",
+          "probability",
+          "bayesian",
+          "bayes",
+          "hypothesis testing",
+          "conjugate prior",
+          "confidence interval"
+        ],
+        "swe": [
+          "software architecture",
+          "software engineering",
+          "devops",
+          "docker",
+          "kubernetes",
+          "fastapi",
+          "web development",
+          "design pattern",
+          "design patterns",
+          "microservices"
+        ],
+        "ts": [
+          "time series",
+          "forecasting",
+          "arima",
+          "sarima",
+          "seasonality"
+        ],
+        "viz": [
+          "visualization",
+          "visualizations",
+          "dataviz",
+          "data viz",
+          "data visualization",
+          "ggplot",
+          "matplotlib",
+          "seaborn",
+          "plotly",
+          "tableau",
+          "power bi"
+        ]
+      },
+      "generated_mode": "drop",
+      "hyde_cache": {
+        "enabled": true,
+        "path": "data/cache/hyde.sqlite"
+      },
+      "hyde_skip_signals": [
+        "code",
+        "script",
+        "function",
+        "snippet",
+        "notebook",
+        "implement",
+        "implementation",
+        "show me my",
+        "my r",
+        "my python",
+        "ggplot",
+        "geom_",
+        "dplyr",
+        "tidyverse",
+        "matplotlib",
+        "seaborn",
+        "pandas",
+        "numpy",
+        "sklearn",
+        "pytorch",
+        "regex",
+        "sql"
+      ],
+      "hyde_timeout_s": 20,
+      "lane_weights": {
+        "dense": 1.0,
+        "dense_code": 1.0,
+        "dense_scope": 1.0,
+        "hype": 1.0,
+        "omnisearch": 1.0,
+        "routed": 1.0,
+        "sparse": 1.0,
+        "sparse_code": 1.0,
+        "sparse_scope": 1.0
+      },
+      "laya": {
+        "batch_size": 16,
+        "device": "cpu",
+        "enabled": false,
+        "model_dir": "models/laya-noetrix"
+      },
+      "max_per_file": 0,
+      "metadata_boost": false,
+      "neighbor_context": false,
+      "neighbor_max_chars": 2500,
+      "neighbor_max_per_doc": 2,
+      "neighbor_max_total": 4,
+      "omnisearch": {
+        "base_url": "http://127.0.0.1:51361",
+        "enabled": false,
+        "excerpt_min_chars": 40,
+        "timeout": 1.5,
+        "top_k": 8
+      },
+      "parent_context": false,
+      "parents_file": "data/parents_md.jsonl",
+      "presets": {
+        "code": {
+          "boost_code": true,
+          "dense_top_k": 40,
+          "rerank_top_k": 10,
+          "sparse_top_k": 40,
+          "use_hyde": false
+        },
+        "concept": {
+          "rerank_top_k": 5,
+          "use_hyde": false
+        },
+        "fresh": {
+          "omnisearch": true,
+          "rerank_top_k": 8
+        },
+        "synthesis": {
+          "dense_top_k": 30,
+          "neighbor_context": true,
+          "parent_context": true,
+          "rerank_top_k": 10,
+          "sparse_top_k": 30,
+          "use_hyde": false
+        }
+      },
+      "relevance_gate": {
+        "enabled": false,
+        "scorer": "rerank_score",
+        "threshold": null
+      },
+      "rerank_http": {
+        "base_url": "http://127.0.0.1:8101/v1",
+        "model": "bge-reranker-v2-m3",
+        "timeout": 120
+      },
+      "rerank_instruction": "",
+      "rerank_instruction_format": "prefix",
+      "rerank_mode": "cross_encoder",
+      "rerank_pool": 40,
+      "rerank_top_k": 7,
+      "route": {
+        "max_new": 4,
+        "max_targets": 8,
+        "per_target": 1,
+        "pointers_file": "data/route_pointers.json",
+        "router_k": 10
+      },
+      "rrf_k": 60,
+      "scope_lanes": false,
+      "sparse_backend": "bm25s",
+      "sparse_top_k": 20,
+      "tantivy_filter_pool": 2000,
+      "use_hyde": false,
+      "warm_on_boot": false
+    }
+  },
+  "outputs": {
+    "GET /chunks/{chunk_id}": {
+      "chunk": [
+        "id",
+        "kind",
+        "metadata",
+        "text"
+      ],
+      "parent_section": [
+        "id",
+        "kind",
+        "metadata",
+        "text"
+      ]
+    },
+    "POST /search": {
+      "answer": [
+        "results",
+        "retrieval"
+      ],
+      "error_answer": [
+        "error",
+        "results",
+        "retrieval"
+      ],
+      "result": [
+        "cited",
+        "found_via",
+        "id",
+        "label",
+        "live",
+        "lookup_available",
+        "n",
+        "origin_id",
+        "provenance",
+        "score",
+        "text"
+      ]
+    },
+    "noetrix_health": {
+      "answer": [
+        "console",
+        "query_api",
+        "services_missing",
+        "tools"
+      ],
+      "console": {
+        "answering": [
+          "reachable",
+          "service",
+          "version"
+        ],
+        "refusing": [
+          "error",
+          "reachable",
+          "status",
+          "url"
+        ]
+      },
+      "query_api": {
+        "failed": [
+          "commit",
+          "error",
+          "hint",
+          "ready",
+          "serve_only",
+          "state",
+          "uptime_s",
+          "version",
+          "warm_error"
+        ],
+        "not_running": [
+          "error",
+          "reachable",
+          "url"
+        ],
+        "ready": [
+          "commit",
+          "generated_mode",
+          "ready",
+          "route",
+          "serve_only",
+          "state",
+          "uptime_s",
+          "version",
+          "warm_error"
+        ]
+      },
+      "tools": [
+        "loaded",
+        "not_loaded"
+      ]
+    }
+  },
+  "requirements_sha256": "462708e9eb0e73d6674098fa3e5e3de5d542e53c5dd9b134b3c05284a6bf1aaa",
+  "tools": {
+    "noetrix_get_chunk": {
+      "asks_the_user": false,
+      "destructive": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "include_text": {
+            "default": 6000,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunk_id"
+        ],
+        "type": "object"
+      },
+      "open_world": false,
+      "read_only": true,
+      "route": "GET /chunks/{chunk_id}",
+      "tier": "read"
+    },
+    "noetrix_health": {
+      "asks_the_user": false,
+      "destructive": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "open_world": false,
+      "read_only": true,
+      "route": "",
+      "tier": "read"
+    },
+    "noetrix_search": {
+      "asks_the_user": false,
+      "destructive": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_preset": {
+            "default": true,
+            "type": "boolean"
+          },
+          "decompose": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dense_top_k": {
+            "anyOf": [
+              {
+                "maximum": 200.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gate_scorer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gate_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generated_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "drop",
+                  "route"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hyde": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hype": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "include_text": {
+            "default": 1200,
+            "maximum": 6000.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "lane_weights": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lanes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_per_file": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_sources": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata_boost": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "neighbor_context": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "omnisearch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent_context": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "q": {
+            "type": "string"
+          },
+          "rerank": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rerank_instruction": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rerank_pool": {
+            "anyOf": [
+              {
+                "maximum": 500.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope_lanes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sparse_top_k": {
+            "anyOf": [
+              {
+                "maximum": 200.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "top_k": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "type": "object"
+      },
+      "open_world": true,
+      "read_only": true,
+      "route": "POST /search",
+      "tier": "read"
+    }
+  }
+}

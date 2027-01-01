@@ -65,6 +65,7 @@ Defaults (live-update the warm pipeline; persist=true also writes config.yaml):
 Port 8051 by default — pick any free port (8000 often collides with Jupyter)."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -78,12 +79,12 @@ from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, AsyncIterator, Iterator, Literal
+from typing import Annotated, Any, AsyncIterator, ClassVar, Iterator, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, model_validator
 from sse_starlette import EventSourceResponse, JSONServerSentEvent
 from starlette.concurrency import run_in_threadpool
 
@@ -100,7 +101,8 @@ from src.retrieval.relevance_gate import GATE_SCORERS
 from src.retrieval.retriever import LANES, RetrievedDoc, _clean_lane_set, _clean_lane_weights
 from src.retrieval.reranker import RERANK_MODES, RerankerExecutionError
 from src.utils.config_loader import Config, load_config, persist_config_values
-from src.utils.http_guard import GuardSettings, guard_settings, install_cors, install_guard
+from src.utils.http_guard import (GuardSettings, check_serve_only_routes, guard_settings, install_cors,
+                                  install_guard)
 from src.utils.provenance import (PROVENANCE, RouteUnavailableError, UnstampedProvenanceError,
                                    provenance_of)
 from src.utils.branding import QUERY_API_TITLE, QUERY_SERVICE
@@ -169,6 +171,7 @@ async def lifespan(app: FastAPI):
         # Stored BEFORE the build: the request guard takes its settings from it, so
         # a pipeline that fails to build is still guarded by the configured ones.
         _STATE["cfg"] = cfg
+        _guard_settings()        # the guard refuses everything over a bad security.* value; this logs it too
         # Before the build: a bad profile is a boot error, so no pipeline serves without it.
         _STATE["profiles"] = checked_profiles(cfg)
         _STATE["rag"] = RAGPipeline.from_config(cfg)
@@ -213,13 +216,23 @@ def _guard_settings() -> GuardSettings:
     loopback only, so /health can still report why the service is not ready."""
     cfg = _STATE.get("cfg") or Config({}, Path.cwd())
     own_port = urlsplit(cfg.get("webui.rag_api", "http://127.0.0.1:8051")).port or 8051
-    return guard_settings(cfg, own_port=own_port)
+    settings = guard_settings(cfg, own_port=own_port)
+    if settings.serve_only:
+        check_serve_only_routes(cfg, ROUTE_PERMISSIONS)
+    return settings
+
+
+def _serve_only() -> bool:
+    """Whether security.serve_only is on, by the settings the guard is enforcing: they are read
+    once, so config.yaml may say something else by now."""
+    settings = app.state.guard_settings
+    return settings is not None and settings.serve_only
 
 
 # Installed BEFORE the CORS middleware below, on purpose: Starlette runs the
 # middleware added last outermost, so CORS wraps the guard and its refusals carry
 # CORS headers. Without them the console page could not read a 401 from :8051.
-install_guard(app, _guard_settings)
+install_guard(app, _guard_settings, guard_routes=True)
 
 # The management web UI (manage_api.py, default :8052) calls this API from the
 # browser; same-machine, different port = CORS. Only the origins the guard trusts
@@ -238,7 +251,47 @@ _PROFILE_HELP = ("Named execution profile from GET /schema `profiles` (fast | ba
                  "shipped). Fields you set yourself win.")
 
 
-class QueryIn(BaseModel):
+class _NotesUnknown(BaseModel):
+    """A request body that remembers the names of the fields it does not have. Names only:
+    extra="allow" would also put their values in GET /history (model_dump) and let
+    getattr(body, ...) in _apply_profile act on them."""
+    _unknown: list[str] = PrivateAttr(default_factory=list)
+    _harmless: ClassVar[frozenset[str]] = frozenset()       # names that are no field and no mistake
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _note_unknown(cls, data: Any, handler: Any) -> Any:
+        body = handler(data)
+        if isinstance(data, dict):
+            body._unknown = sorted(data.keys() - cls.model_fields.keys() - cls._harmless)
+        return body
+
+
+def _warnings(body: _NotesUnknown, route: str) -> list[str] | None:
+    """The answer's `warnings`, or None: one for the body and one per /compare branch.
+    repr() because a JSON name need not be valid text."""
+    parts = [("", body), *((f" in branch {b.id!r}", b) for b in getattr(body, "branches", ()))]
+    return [f"POST {route} does not take {', '.join(map(repr, part._unknown))}{where}: ignored. "
+            "A coming release will refuse the request." for where, part in parts if part._unknown] or None
+
+
+def _warns(route: str) -> Any:
+    """Put _warnings() on whatever answer the route's handler returns, a 200 with an error included."""
+    def wrap(handler: Any) -> Any:
+        @functools.wraps(handler)
+        def call(body):
+            out = handler(body)
+            if found := _warnings(body, route):
+                if isinstance(out, dict):
+                    out["warnings"] = found
+                else:
+                    out.warnings = found
+            return out
+        return call
+    return wrap
+
+
+class QueryIn(_NotesUnknown):
     q: str
     # Per-call override of rerank_top_k (how many reranked chunks reach the
     # LLM). Omit to use the config default / preset value.
@@ -377,7 +430,7 @@ class QueryIn(BaseModel):
     progress: bool = False
 
 
-class SearchIn(BaseModel):
+class SearchIn(_NotesUnknown):
     q: str
     top_k: int | None = Field(default=None, ge=1, le=50)
     dense_top_k: int | None = Field(default=None, ge=1, le=200)
@@ -500,10 +553,15 @@ class QueryOut(BaseModel):
     # The citation audit (the call's audit_mode, else generation.audit_mode); None when its
     # mode is off or no source reached the generator.
     audit: dict[str, Any] | None = None
+    # Names the request fields this route does not have, which were ignored; None when there were none.
+    warnings: list[str] | None = None
 
 
-class CompareBranchIn(BaseModel):
+class CompareBranchIn(_NotesUnknown):
     """One branch of a query comparison tree."""
+    # What GET /compare/options adds for its reader: its branches post as they are.
+    _harmless: ClassVar[frozenset[str]] = frozenset({"note", "available", "unavailable_reason", "efforts"})
+
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     label: str | None = Field(default=None, max_length=100)
     top_k: int | None = Field(default=None, ge=1, le=50)
@@ -559,7 +617,7 @@ _BRANCH_MAX = 6
 _BRANCH_MAX_QUERY = 3
 
 
-class CompareIn(BaseModel):
+class CompareIn(_NotesUnknown):
     q: str = Field(min_length=1)
     mode: Literal["search", "query"] = "search"
     branches: list[CompareBranchIn] = Field(min_length=_BRANCH_MIN,
@@ -581,7 +639,7 @@ class _NavigatorWalk(BaseModel):
     edge_types: list[Annotated[str, Field(pattern=r"\S")]] | None = Field(default=None, min_length=1, max_length=20)
 
 
-class GraphExpandIn(_NavigatorWalk):
+class GraphExpandIn(_NotesUnknown, _NavigatorWalk):
     """Graph RAG traversal. This is human-in-the-loop option (c): retrieval
     with NO generation at all."""
     # Exactly one of q / seeds. Supplying both is a 400, not a silent
@@ -598,7 +656,7 @@ class GraphExpandIn(_NavigatorWalk):
     include_text: int = Field(default=1200, ge=0, le=6000)
 
 
-class AnswerIn(BaseModel):
+class AnswerIn(_NotesUnknown):
     """Generation over a CALLER-SUPPLIED document set — human-in-the-loop
     options (a) and (b). (a) merge: pass the previous result's ids plus the
     graph's. (b) graph only: pass just the graph's. Same call, different list,
@@ -742,11 +800,16 @@ _RETRIEVAL_FIELDS = (
 # The walk knobs /evidence_pack hands RAGPipeline.graph_search (its WALK_KEYS).
 _WALK_FIELDS = ("depth", "max_per_hop", "max_total", "seed_top_k", "bridges",
                 "cross_canvas", "wikilinks", "direction", "edge_types")
+# The knobs security.serve_only keeps off: each is a model call made for every search.
+_SERVE_ONLY_OFF = ("hyde", "decompose")
 
 
 def _retrieval_kwargs(body: BaseModel) -> dict[str, Any]:
     """Extract only per-call search knobs from any request/branch model."""
-    return {name: getattr(body, name) for name in _RETRIEVAL_FIELDS}
+    knobs = {name: getattr(body, name) for name in _RETRIEVAL_FIELDS}
+    if _serve_only():       # False, not None: an unset knob follows the preset, then the config
+        knobs.update(dict.fromkeys(_SERVE_ONLY_OFF, False))
+    return knobs
 
 
 def _audit_kwargs(mode: str | None) -> dict[str, str]:
@@ -788,7 +851,13 @@ def _apply_profile(body: Any) -> tuple[Any, dict | None]:
     None) when it names none. Only the fields the caller left unset and this model has are
     filled, so an explicit field beats the profile, and the profile beats the preset (the
     pipeline applies a preset only under fields that reach it unset). An unknown name is a
-    KeyError listing the loaded ones, which each endpoint refuses as an unknown preset."""
+    KeyError listing the loaded ones, which each endpoint refuses as an unknown preset. So is a
+    call that asks for a knob security.serve_only keeps off; a profile's own is left out."""
+    off = _SERVE_ONLY_OFF if _serve_only() else ()
+    for name in off:
+        if getattr(body, name, None):         # /answer's model has neither
+            raise KeyError(f"{name} is off on this server: security.serve_only in config.yaml keeps "
+                           "HyDE and query decomposition off. Leave it out, or send false")
     if body.profile is None:
         return body, None
     profiles = _STATE.get("profiles", {})     # the lifespan loads them before the pipeline
@@ -800,7 +869,7 @@ def _apply_profile(body: Any) -> tuple[Any, dict | None]:
     # stays unset and the gate's rules decide. /answer's model has neither field.
     if getattr(body, "gate_threshold", None) is not None or getattr(body, "gate_scorer", None) is not None:
         fields_set = fields_set | {"gate"}
-    model_fields = set(type(body).model_fields)
+    model_fields = set(type(body).model_fields).difference(off)
     if getattr(body, "retrieve_only", False):   # generates nothing: as on /search, no audit_mode
         model_fields.discard("audit_mode")
     applied = fill(profiles[body.profile], fields_set, model_fields)
@@ -1054,7 +1123,7 @@ def _current_config() -> dict[str, Any]:
         "rerank_top_k": rag.rerank_top_k,
         "dense_top_k": rag.retriever.dense_top_k,
         "sparse_top_k": rag.retriever.sparse_top_k,
-        "use_hyde": rag.hyde.enabled,
+        "use_hyde": rag.hyde.enabled and not _serve_only(),
         "reranker": {
             "mode": rag.reranker.mode,
             "model": rag.reranker.model_name,
@@ -1091,6 +1160,7 @@ def health() -> dict:
         "commit": _STARTED_COMMIT,
         # retrieval.warm_on_boot's load failed (the service still serves); else null
         "warm_error": _STATE.get("warm_error"),
+        "serve_only": _serve_only(),            # true: read routes only, and no console
     }
     if ready:
         # retrieval.generated_mode as the pipeline resolved it (spec §5.1).
@@ -1153,6 +1223,7 @@ def set_config(body: ConfigIn) -> dict:
 
 
 @app.post("/query", response_model=QueryOut)
+@_warns("/query")
 def query(body: QueryIn) -> QueryOut:
     rag = _rag()
     t0 = time.perf_counter()
@@ -1416,6 +1487,7 @@ def _query_steps(rag: RAGPipeline, body: QueryIn) -> Iterator[JSONServerSentEven
         out = _retrieve_only_out(body, docs, info, t0, "/query/stream(retrieve_only)")
         yield _sse("retrieval", out.model_dump(mode="json", include={"sources", "retrieval"}))
         out.generation["streamed"] = False
+        out.warnings = _warnings(body, "/query/stream")
         yield _sse("done", out.model_dump(mode="json"))
         return
     # The sources as /query shows them, before any is marked cited.
@@ -1443,6 +1515,7 @@ def _query_steps(rag: RAGPipeline, body: QueryIn) -> Iterator[JSONServerSentEven
         return
     out = _answer_out(body, generator, ans, info, t0, "/query/stream")
     out.generation["streamed"] = bool(ans.streamed)
+    out.warnings = _warnings(body, "/query/stream")
     yield _sse("done", out.model_dump(mode="json"))
 
 
@@ -1472,6 +1545,7 @@ def _delta_events(stream: Iterator[str]) -> Iterator[JSONServerSentEvent]:
 
 
 @app.post("/search")
+@_warns("/search")
 def search(body: SearchIn) -> dict:
     """
     Retrieval ONLY — hybrid search + rerank, no generation. The response is
@@ -1523,6 +1597,7 @@ def _graph() -> Any:
 
 
 @app.post("/graph/expand")
+@_warns("/graph/expand")
 def graph_expand(body: GraphExpandIn) -> dict:
     """
     Walk the canvas graph. NO LLM is involved, so this works with the
@@ -1643,6 +1718,7 @@ def graph_expand(body: GraphExpandIn) -> dict:
 
 
 @app.post("/answer", response_model=QueryOut)
+@_warns("/answer")
 def answer(body: AnswerIn) -> QueryOut:
     """
     Grounded generation over a document set the CALLER chose — the other half
@@ -1759,6 +1835,7 @@ def answer(body: AnswerIn) -> QueryOut:
 
 
 @app.post("/evidence_pack")
+@_warns("/evidence_pack")
 def evidence_pack(body: EvidencePackIn) -> dict:
     """
     One call for a multi-part question: a search (plus, with graph=true, a graph
@@ -2184,12 +2261,14 @@ def _compare_out(body: CompareIn, out: list[dict[str, Any]], t0: float,
         "RETRIEVE_ONLY" if body.mode == "search" else "COMPARE",
         len(summary["membership"]), t0,
     )
+    warnings = _warnings(body, endpoint)
     return {
         "q": body.q,
         "mode": body.mode,
         "branches": out,
         "comparison": summary,
         "ms": int((time.perf_counter() - t0) * 1000),
+        **({"warnings": warnings} if warnings else {}),
     }
 
 
@@ -2535,6 +2614,8 @@ def schema() -> dict:
     # The reranker only holds a Laya scorer when retrieval.laya.enabled is on.
     laya_on = getattr(getattr(rag, "reranker", None), "laya_scorer", None) is not None
     generated_mode = getattr(rag, "generated_mode", None)
+    warns = ("; warnings: names the request fields it ignored, if any (a coming release "
+             "will refuse them with a 422)")
     retrieval_body = {
         "q": "str",
         "top_k": "1-50? (reranked chunks returned)",
@@ -2714,7 +2795,7 @@ def schema() -> dict:
                 },
                 "response": "stable evidence ids + origin ids, lookup support, "
                             "labels/text/scores, and an "
-                            "effective retrieval/provenance echo",
+                            "effective retrieval/provenance echo" + warns,
             },
             "POST /graph/expand": {
                 "experimental": True,
@@ -2754,7 +2835,7 @@ def schema() -> dict:
                             "retrieval.route.per_target primary chunks of each "
                             "span it cites, in page order, for at most "
                             "retrieval.route.max_targets spans (a cite with no "
-                            "pages gives the file's first chunks, in document order)",
+                            "pages gives the file's first chunks, in document order)" + warns,
             },
             "POST /answer": {
                 # /answer itself is not gated — it needs no graph — but it is
@@ -2790,7 +2871,7 @@ def schema() -> dict:
                     "include_text": "0-6000?", "max_sources": "int?",
                 },
                 "response": "the /query shape: answer, citations, sources, "
-                            "generation provenance, verification, audit",
+                            "generation provenance, verification, audit" + warns,
             },
             "POST /evidence_pack": {
                 # Available without graph mode: only graph=true needs it.
@@ -2834,7 +2915,7 @@ def schema() -> dict:
                             "provenance_mix, dropped_below_min_score, graph, retrieval "
                             "[{q, rerank_mode, timings, graph_stats, route (search "
                             "time), graph_route (the walk's own routing; graph=true "
-                            "under route only)}], ms",
+                            "under route only)}], ms" + warns,
             },
             "POST /query": {
                 "purpose": "full RAG: retrieve + grounded, cited answer",
@@ -2858,7 +2939,7 @@ def schema() -> dict:
                             "answer and all its sources (null when that pass did not run; "
                             "supported is also null for a citation with no readable verdict); audit: the "
                             "citation audit (null when its mode is off or no source "
-                            "reached the generator)",
+                            "reached the generator)" + warns,
                 "confidence_values": ["HIGH", "MEDIUM", "LOW", "UNKNOWN",
                                       "RETRIEVE_ONLY", "ERROR"],
             },
@@ -2923,7 +3004,7 @@ def schema() -> dict:
                 "response": "per-branch results plus effective-evidence and "
                             "origin-chunk membership/ranks, common/unique ids "
                             "and pairwise overlap; raw scores are intentionally "
-                            "not compared",
+                            "not compared" + warns,
                 "evidence_reuse": "branches differing only by provider/model "
                                   "reuse the exact same retrieved chunks",
                 "concurrency": "retrieval runs branch by branch; query-mode "

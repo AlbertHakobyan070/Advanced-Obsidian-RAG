@@ -12,7 +12,10 @@ The contracts worth pinning:
      commit), `missing` or `not running` — never a guess, and the failure to
      check one part never hides the others.
 """
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -81,6 +84,19 @@ def test_both_apis_report_the_version(management_module):
     schema = management_module.api_schema()
     assert schema["version"] == V
     assert schema["endpoints"]["GET /api/releases"]["permission"] == "read"
+
+
+@pytest.mark.parametrize("line, address", [("http://127.0.0.1:8051/", "http://127.0.0.1:8051"), ("", "http://127.0.0.1:8051")])
+def test_the_console_asks_the_query_api_at_a_clean_address(tmp_path, line, address):
+    """requests 2.34 sends "//health" as it is, so a trailing slash in webui.rag_api made the console
+    call a healthy query API down. The address is read at import: a process of its own."""
+    text = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
+    text, n = re.subn(r"(?m)^(  rag_api:).*$", rf"\1 {line}", text)
+    assert n == 1
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
+    r = subprocess.run([sys.executable, "-c", "import manage_api; print('<' + manage_api.RAG_API + '>')"], cwd=tmp_path,
+                       env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=120)
+    assert f"<{address}>" in r.stdout, r.stdout + r.stderr[-2000:]
 
 
 # ------------------------------------------------------------ /api/releases

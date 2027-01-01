@@ -8937,10 +8937,10 @@ async function ragLogTail(n){
 const RAG_FAILURE_HINT=`The last setting you changed is the
     usual cause — a model id that cannot be downloaded, or an index path that
     no longer exists. Fix it in Settings and restart again.`;
-function showRagFailure(title,detail,logText,hint){
+function showRagFailure(title,detail,logText,hint,look="failed"){
   const box=$("#rag-restart-out");if(!box)return;
   box.style.display="block";
-  box.innerHTML=`<div class="pill failed">${esc(title)}</div>
+  box.innerHTML=`<div class="pill ${look}">${esc(title)}</div>
     ${detail?`<p class="hint" style="margin:8px 0 0">${esc(detail)}</p>`:""}
     ${logText==null?"":`<pre class="log">${esc(logText)}</pre>`}
     <p class="hint" style="margin:8px 0 0">${esc(hint||RAG_FAILURE_HINT)}</p>`;
@@ -8965,9 +8965,10 @@ function watchRagReady(lbl,reset,t0,onReady){
       toast("query API failed to start — see the report under the header",1);return}
     if(Date.now()-t0>DEADLINE){clearInterval(poll);reset();
       showRagFailure(`:8051 never reported ready (${secs()}s)`,
-                     "The process is not answering /health at all, which "+
-                     "usually means it is crashing on startup and being "+
-                     "relaunched in a loop.",await ragLogTail(80));
+                     "This page gets no answer from /health. Either the process "+
+                     "crashes on startup again and again, or it answers everything "+
+                     "with an error about config.yaml, which shows only when you open "+
+                     `${state.ragApi}/health yourself.`,await ragLogTail(80));
       toast("query API did not come back — see the report under the header",1)}
   },3000);
 }
@@ -9024,20 +9025,30 @@ async function restartAllOnce(confirmed){
   // The console goes away now: stop the tab's polling, which would only toast its errors.
   clearInterval(state.timers.tab);clearInterval(state.timers.log);
   $("#dot-manage").className="dot bad";$("#dot-rag").className="dot bad";
-  toast(`:${r.port} relaunched — the console restarts next…`);
-  const old=r.console.boot_id,DEADLINE=90000;
+  const old=r.console.boot_id,closes=!r.console.restarting,DEADLINE=90000;
+  toast(`:${r.port} relaunched — the console ${closes?"closes":"restarts"} next…`);
+  // security.serve_only is on: no new console comes. The console says so itself, so repeat it now: looks
+  // that fail could not prove it. The looks below only take it back: a job queued meanwhile keeps this
+  // console, or somebody starts it again.
+  if(closes){
+    showRagFailure("the console closes for good",
+      "security.serve_only is on in config.yaml, so this install now only answers queries, on :8051. "+
+      "To get the console back, set it to false and start the console again.",
+      null,"An MCP server that runs keeps its old settings until you restart it too. If :8051 does not "+
+      `come back, open ${state.ragApi}/health: an error in config.yaml shows there.`,"done");
+    watchRagReady(lbl,reset,t0,s=>toast(`query API ready ✓ (${s}s)`))}
   const poll=setInterval(async()=>{
-    lbl.textContent=`console… ${secs()}s`;
+    if(!closes)lbl.textContent=`console… ${secs()}s`;
     let c=null;
     try{c=await api("/api/service/console")}catch(e){}
     // The console called its exit off (a job was queued meanwhile): it is the old
     // one still, and waiting cannot change that.
-    if(c&&c.boot_id===old&&c.restart_aborted){clearInterval(poll);reset();
+    if(c&&c.boot_id===old&&c.restart_aborted){clearInterval(poll);if(!closes)reset();
       $("#dot-manage").className="dot ok";$("#nav button.on")?.click();
       showRagFailure("the console was not restarted",c.restart_aborted,null,
         "Nothing is wrong with it: run restart both again once the job is done.");
       toast("the console was not restarted — see the report under the header",1);return}
-    if(c&&c.boot_id!==old){clearInterval(poll);$("#dot-manage").className="dot ok";
+    if(c&&c.boot_id!==old){clearInterval(poll);$("#dot-manage").className="dot ok";if(out)out.style.display="none";
       // Re-arm the open tab's polling now: if :8051 then fails, the page is not
       // reloaded and would otherwise stay frozen on what it showed before.
       $("#nav button.on")?.click();
@@ -9046,7 +9057,7 @@ async function restartAllOnce(confirmed){
         try{sessionStorage.setItem(RESTART_ALL_DONE,String(s))}catch(e){}
         location.reload()});
       return}
-    if(Date.now()-t0>DEADLINE){clearInterval(poll);reset();
+    if(Date.now()-t0>DEADLINE){clearInterval(poll);if(closes)return;reset();
       showRagFailure(`the console did not come back (${secs()}s)`,
         ":8051 was restarted; the console exited for its launcher to relaunch it, and no new console has answered since.",
         null,"Its own output says why: the `rag console` window on Windows, `docker compose logs rag` in Docker. Reload this page once it is up.");

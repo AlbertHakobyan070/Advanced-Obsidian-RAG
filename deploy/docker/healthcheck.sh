@@ -4,7 +4,9 @@
 #   healthcheck.sh          READY: the query API reports "ready":true.
 #   healthcheck.sh live     ALIVE: both servers answer HTTP. Says nothing about
 #                           the index; a pipeline that failed to build, or is
-#                           still loading, is alive.
+#                           still loading, is alive. Under security.serve_only
+#                           there is no console, and the query API's /health
+#                           says so: its answer is enough.
 #
 # Why not just `curl -f /health`: that endpoint returns 200 while the index is
 # loading and 200 again when the pipeline failed to build (the body then says
@@ -24,7 +26,8 @@ case "${1:-ready}" in
     curl -fsS --max-time 4 "$API/health" | grep -q '"ready":true'
     ;;
   live)
-    curl -fsS --max-time 4 -o /dev/null "$API/health"
+    body=$(curl -fsS --max-time 4 "$API/health")
+    case "$body" in *'"serve_only":true'*) exit 0 ;; esac
     if [ -n "${RAG_API_TOKEN:-}" ]; then
       curl -fsS --max-time 4 -o /dev/null -H "Authorization: Bearer ${RAG_API_TOKEN}" "$CONSOLE/docs"
     else

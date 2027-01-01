@@ -180,8 +180,9 @@ def apps(monkeypatch, management_module):
     config.yaml in the cwd, which the query API's guard reads on first use."""
     import serve_api
     monkeypatch.delenv("RAG_API_TOKEN", raising=False)
-    clients = {8051: TestClient(serve_api.app, base_url=QUERY_URL),
-               8052: TestClient(management_module.app, base_url=CONSOLE_URL)}
+    here = ("127.0.0.1", 50000)          # the bridge's own address: security.serve_only asks for it
+    clients = {8051: TestClient(serve_api.app, base_url=QUERY_URL, client=here),
+               8052: TestClient(management_module.app, base_url=CONSOLE_URL, client=here)}
     sent = []
 
     def fake(method, url, *, params=None, json=None, headers=None, timeout=None):
@@ -616,3 +617,102 @@ def test_noetrix_outline_is_a_named_tool(live):
     assert json.loads(source.content[0].text)["chapters"] == [
         {"chapter": "1 Foundations", "page_start": 2, "page_end": 2, "chunks": 1}]
     assert live.apps.sent[-1]["url"].endswith("/outline/Books%2Fb.pdf")
+
+
+# ---------------------------------------------------------------- security.serve_only
+
+@pytest.fixture
+def serve_only(apps, services, monkeypatch):
+    """serve_only(routes, **mcp keys) -> a server over the real :8051 app, both of them under a
+    config with security.serve_only on."""
+    def start(routes=(), **mcp):
+        security = {"security": {"serve_only": True, "serve_only_routes": list(routes)}}
+        cfg = _cfg()
+        cfg._data.update(security)
+        cfg._data["mcp"].update(mcp)
+        monkeypatch.setitem(apps.query._STATE, "cfg", Config(security, ROOT))
+        monkeypatch.setitem(apps.query.app.state._state, "guard_settings", None)     # read again, from that config
+        monkeypatch.setitem(apps.query._STATE, "rag", _fake_rag())
+        return S.build_server(services, cfg)
+    return start
+
+
+SERVE_ONLY_TOOLS = {"noetrix_health", "noetrix_outline", "noetrix_search", "noetrix_evidence_pack",
+                    "noetrix_graph_expand", "noetrix_query", "noetrix_compare", "noetrix_compare_options",
+                    "noetrix_get_chunk", "noetrix_stats"}
+
+
+def _ports(apps) -> set[int]:
+    return {urlsplit(s["url"]).port for s in apps.sent}
+
+
+def test_serve_only_lists_the_query_apis_read_tools_and_never_asks_the_console(serve_only, apps):
+    tools = _list(serve_only())
+    assert set(tools) == SERVE_ONLY_TOOLS
+    assert all(t.annotations.read_only_hint and t.meta is None for t in tools.values())
+    assert _ports(apps) == {8051}
+
+
+def test_serve_only_lists_no_tool_whose_route_is_not_a_read(serve_only, apps, monkeypatch):
+    """Every named tool of :8051 is a read today; one that changes something must not slip in later."""
+    monkeypatch.setitem(apps.query.ROUTE_PERMISSIONS, "GET /stats", "mutating")
+    assert set(_list(serve_only())) == SERVE_ONLY_TOOLS - {"noetrix_stats"}
+
+
+def test_serve_only_routes_narrows_the_tools_too(serve_only, apps):
+    """Keys as GET /schema's endpoints write them: the route itself calls its parameter chunk_id."""
+    server = serve_only(["POST /search", "GET /chunks/{id}"])
+    assert set(_list(server)) == {"noetrix_health", "noetrix_search", "noetrix_get_chunk"}
+    found = _call(server, "noetrix_search", {"q": "x"})
+    assert not found.is_error, found.content[0].text
+    apps.sent.clear()
+    for name, args in (("noetrix_query", {"q": "x"}), ("noetrix_read", {"op": "GET /stats"}),
+                       ("noetrix_change", {"op": "POST /config", "params": {"rerank_top_k": 1}})):
+        refused = _call(server, name, args)
+        assert refused.is_error and f"no tool named '{name}'" in refused.content[0].text
+    assert apps.sent == []               # a console that is off on purpose is no missing service to try again
+
+
+def test_serve_only_leaves_out_the_search_defaults_the_query_api_refuses(serve_only, apps, services):
+    """Set in config.yaml, they would make every search ask for what is off there and fail. A
+    caller that asks for one itself still hears why not."""
+    off = dict.fromkeys(apps.query._SERVE_ONLY_OFF, True)
+    server = serve_only(search_defaults={"include_text": 700, **off})
+    found = _call(server, "noetrix_search", {"q": "x"})
+    assert not found.is_error, found.content[0].text
+    assert apps.sent[-1]["json"] == {"q": "x", "include_text": 700}
+    for knob in off:
+        refused = _call(server, "noetrix_search", {"q": "x", knob: True})
+        assert refused.is_error and "security.serve_only" in refused.content[0].text
+    cfg = _cfg()
+    cfg._data["mcp"]["search_defaults"] = off
+    assert S._State(services, cfg).search_defaults == off     # without the mode, as configured
+
+
+def test_serve_only_health_says_what_is_off_on_purpose(serve_only, apps):
+    server = serve_only(codemode={"enabled": True})
+    assert "noetrix_codemode" not in _list(server)
+    report = json.loads(_call(server, "noetrix_health", {}).content[0].text)
+    assert report["query_api"]["serve_only"] is True and report["services_missing"] == {}
+    off = report["tools"]["not_loaded"]
+    assert set(off) == {t.name for t in T.NAMED} - SERVE_ONLY_TOOLS | set(T.DISPATCHERS) | {"noetrix_codemode"}
+    assert all("security.serve_only" in why for why in off.values())
+    console = report["console"]                       # the keys it has when the console is not running
+    assert console["reachable"] is False and "security.serve_only" in console["error"] and _ports(apps) == {8051}
+
+
+def test_serve_only_keeps_the_query_apis_own_reason_when_it_is_missing(serve_only, apps):
+    server = serve_only()
+    apps.query._STATE.pop("rag")                      # :8051 answers 503
+    assert set(_list(server)) == {"noetrix_health"}
+    off = json.loads(_call(server, "noetrix_health", {}).content[0].text)["tools"]["not_loaded"]
+    assert "HTTP 503" in off["noetrix_search"] and "security.serve_only" in off["noetrix_documents"]
+    apps.query._STATE["rag"] = _fake_rag()
+    assert set(_list(server)) == SERVE_ONLY_TOOLS     # and it is still tried again
+
+
+def test_a_malformed_serve_only_stops_the_mcp_server_naming_it(services):
+    cfg = _cfg()
+    cfg._data["security"] = {"serve_only": "yes"}
+    with pytest.raises(ValueError, match="security.serve_only in config.yaml must be true or false"):
+        S.build_server(services, cfg)

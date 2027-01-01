@@ -110,11 +110,13 @@ python mcp_server.py --http --host 0.0.0.0 &
 
 # The console runs under a supervisor too, for the console's "restart both"
 # button (POST /api/service/restart-all): it restarts :8051, then exits with
-# CONSOLE_RESTART_EXIT, and this loop starts it again. Any other exit still
+# CONSOLE_RESTART_EXIT, and this loop starts it again. It exits with
+# CONSOLE_OFF_EXIT when security.serve_only is on: there is no console then, on
+# purpose, and the container goes on for the query API. Any other exit still
 # stops the container, as the old `exec` did, with the console's own status.
 # NOETRIX_CONSOLE_SUPERVISOR tells the console something will relaunch it;
-# without it the button refuses rather than just stop the console. 75 must
-# match CONSOLE_RESTART_EXIT in manage_api.py.
+# without it the button refuses rather than just stop the console. Both numbers
+# must match manage_api.py's.
 #
 # This shell is now the container's main process (PID 1), which the kernel
 # delivers no signal to unless it has a handler — hence the trap: `docker stop`
@@ -122,6 +124,7 @@ python mcp_server.py --http --host 0.0.0.0 &
 # grace period and ends in SIGKILL. uvicorn exits 0 on SIGTERM, so the
 # container's exit status stays what it was with `exec`.
 CONSOLE_RESTART_EXIT=75
+CONSOLE_OFF_EXIT=78
 
 stop_console() {
   if [ -n "${console_pid:-}" ]; then
@@ -146,6 +149,11 @@ supervise_console() {
       status=$?
     fi
     console_pid=""
+    if [ "$status" -eq "$CONSOLE_OFF_EXIT" ]; then
+      echo "[rag] no console, on purpose (security.serve_only): the query API goes on without one."
+      wait
+      exit 0
+    fi
     if [ "$status" -ne "$CONSOLE_RESTART_EXIT" ]; then
       exit "$status"
     fi

@@ -1,0 +1,21 @@
+{
+ "src/mcp_bridge/client.py": {
+  "var-annotated": 1
+ },
+ "src/mcp_bridge/codemode.py": {
+  "attr-defined": 1
+ },
+ "src/mcp_bridge/codemode_child.py": {
+  "arg-type": 1,
+  "assignment": 2,
+  "attr-defined": 2,
+  "misc": 3,
+  "union-attr": 3
+ },
+ "src/mcp_bridge/server.py": {
+  "arg-type": 3
+ },
+ "src/mcp_bridge/tools.py": {
+  "call-arg": 1
+ }
+}

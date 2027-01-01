@@ -29,6 +29,7 @@ the indexes at startup and stays warm.
 """
 from __future__ import annotations
 
+import ast
 import copy
 from functools import lru_cache
 import itertools
@@ -66,8 +67,8 @@ from src.utils.branding import CONSOLE_API_TITLE, CONSOLE_SERVICE
 from src.utils.chroma_client import persistent_client
 from src.utils import lane_guard
 from src.utils import release
-from src.utils.config_loader import Config, load_config
-from src.utils.http_guard import guard_settings, install_cors, install_guard
+from src.utils.config_loader import Config, load_config, serve_only
+from src.utils.http_guard import check_serve_only_routes, guard_settings, install_cors, install_guard
 from src.utils.release import PRODUCT_VERSION
 from src.utils.logger import configure_logging, get_logger
 
@@ -79,13 +80,21 @@ CFG: Config = load_config()
 # defaults, and the first configuration wins (see src/utils/logger.py).
 configure_logging(level=CFG.get("logging.level", "INFO"), console=True)
 
+# Under security.serve_only there is no console at all. Refused here, before the first folder is
+# made below, and with an exit code of its own: docker-entrypoint.sh then keeps :8051 running.
+CONSOLE_OFF_EXIT = 78                # sysexits.h's EX_CONFIG
+if serve_only(CFG):
+    print("The console did not start: security.serve_only is true in config.yaml, so this install only "
+          "answers queries, on :8051. Set it to false to get the console back.", file=sys.stderr)
+    raise SystemExit(CONSOLE_OFF_EXIT)
+
 JOBS_DIR = CFG.path("webui.jobs_dir") if CFG.get("webui.jobs_dir") else ROOT / "logs" / "jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR = CFG.path("paths.chunks_file").parent
 MANIFEST_CACHE = (CFG.path("webui.manifest_cache")
                   if CFG.get("webui.manifest_cache")
                   else DATA_DIR / ".manifest_cache.json")
-RAG_API = CFG.get("webui.rag_api", "http://127.0.0.1:8051")
+RAG_API = (CFG.get("webui.rag_api") or "http://127.0.0.1:8051").rstrip("/")
 COLLECTION = CFG.get("paths.collection_name", "obsidian_vault")
 PAGE = 5000                      # ChromaDB paging batch (see module docstring)
 
@@ -7725,6 +7734,14 @@ def _rag_port() -> int:
     return urlparse(RAG_API).port or 8051
 
 
+def _query_api_routes() -> dict[str, str]:
+    """serve_api.py's ROUTE_PERMISSIONS as the file has it now: the next :8051 goes by that. Read, not
+    imported, which would load the whole pipeline into this process."""
+    tree = ast.parse((ROOT / "serve_api.py").read_bytes())
+    return next(ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "ROUTE_PERMISSIONS")
+
+
 def _pid_on_port(port: int) -> int | None:
     out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
                          capture_output=True, text=True).stdout
@@ -8000,10 +8017,14 @@ def service_restart_all() -> dict:
 
     Refuses, restarting nothing, when the console has no launcher that would
     relaunch it, while a job is queued or running (exiting would orphan its
-    subprocess), or while a restart-all is already under way. A failed :8051
-    restart also leaves the console running. Otherwise :8051 is relaunched
-    exactly as POST /api/service/restart does, the response is sent, and the
-    console exits ~1 s later for its launcher to start it again."""
+    subprocess), when config.yaml cannot be read or has an error under
+    security: (the new processes would only meet that error), or while a
+    restart-all is already under way. A failed :8051 restart also leaves the
+    console running. Otherwise :8051 is relaunched exactly as
+    POST /api/service/restart does, the response is sent, and the
+    console exits ~1 s later for its launcher to start it again. With
+    security.serve_only switched on that new console refuses to start, so the
+    answer says restarting: false and nobody waits for it."""
     global _console_exiting, _restart_aborted
     supervisor = _console_supervisor()
     if not supervisor:
@@ -8021,6 +8042,15 @@ def service_restart_all() -> dict:
             f"{len(busy)} job(s) queued or running — restarting the console would "
             "orphan them. Nothing was restarted; try again when the Jobs tab is idle.")},
             status_code=409)
+    try:                                             # config.yaml as the new processes will read it
+        cfg = load_config()
+        closes = guard_settings(cfg, own_port=_rag_port()).serve_only
+        if closes:                                   # over a wrong name :8051 would refuse every request
+            check_serve_only_routes(cfg, _query_api_routes())
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        return JSONResponse({"ok": False, "error":
+                             f"nothing was restarted: config.yaml has an error: {e}"},
+                            status_code=400)
     with _CONSOLE_EXIT_LOCK:
         if _console_exiting:
             return JSONResponse({"ok": False, "error":
@@ -8039,11 +8069,15 @@ def service_restart_all() -> dict:
     _schedule_console_exit()
     return {"ok": True, **info,
             "log": str(_serve_api_log_path()),
-            "console": {"restarting": True, "boot_id": _BOOT["boot_id"],
+            "console": {"restarting": not closes, "boot_id": _BOOT["boot_id"],
                         "supervisor": supervisor},
-            "note": "The console relaunches in a few seconds: poll "
-                    "GET /api/service/console until boot_id changes. :8051 "
-                    "reloads models + indexes: poll its /health until ready "
+            "note": ("The console closes and does not start again: "
+                     "security.serve_only is on in config.yaml. An MCP server that "
+                     "runs keeps its old settings until it is restarted too. "
+                     if closes else
+                     "The console relaunches in a few seconds: poll "
+                     "GET /api/service/console until boot_id changes. ") +
+                    ":8051 reloads models + indexes: poll its /health until ready "
                     "(~1–3 min)."}
 
 
@@ -8881,10 +8915,14 @@ def api_schema() -> dict:
                            "vault switch or a setting marked ':8051 + :8052'. "
                            "Refuses, restarting nothing: 400 when no such "
                            "launcher started the console "
-                           "(NOETRIX_CONSOLE_SUPERVISOR unset), 409 while a job "
+                           "(NOETRIX_CONSOLE_SUPERVISOR unset), or config.yaml "
+                           "cannot be read or has an error under security:, "
+                           "409 while a job "
                            "is queued or running or a restart-all is under way. "
                            "Then poll GET /api/service/console until boot_id "
-                           "changes, and :8051 /health until ready."},
+                           "changes, and :8051 /health until ready. "
+                           "console.restarting false: security.serve_only is on, "
+                           "so the console closes and no new one comes."},
             "GET /api/service/console": {
                 "permission": "read",
                 "purpose": "this console process: boot_id (new on every "

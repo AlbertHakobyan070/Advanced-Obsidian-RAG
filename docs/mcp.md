@@ -160,6 +160,18 @@ The console keeps the token for the current tab only (session storage) and
 sanitises everything it renders; see [Security](api.md#security). The MCP server
 and other non-browser callers keep it in their own environment.
 
+## In serve-only mode
+
+With `security.serve_only: true` in `config.yaml` (see
+[Serve-only mode](api.md#serve-only-mode)) there is no console, and the server
+does not look for one. It lists `noetrix_health` and the query API's own read
+tools: `noetrix_search`, `noetrix_query`, `noetrix_get_chunk` and the like. When
+`security.serve_only_routes` names routes, only their tools are listed. Every
+other tool, the dispatchers and `noetrix_codemode` included, is not, and
+`noetrix_health` says so under `tools.not_loaded`. A read route that has no tool of
+its own, such as `GET /outline/{source}` for one file's chapters, is then open
+over HTTP only.
+
 ## Connect a client
 
 The paths below are placeholders: use your checkout's real location.
@@ -341,6 +353,7 @@ JSON; a `result` that holds NaN or Infinity is reported as not JSON-serialisable
 2. Set `mcp.codemode.enabled: true` in `config.yaml` and restart the MCP server.
 3. Call `noetrix_health`. The tool is listed only when all of these hold; otherwise
    `tools.not_loaded.noetrix_codemode` says which one failed:
+   - `security.serve_only` is off;
    - the server runs on Windows and `win32job` (pywin32) imports;
    - `RAG_API_TOKEN` is set for the MCP server, and a `GET /stats` without a token
      is answered `401` by each service (asked once, when the tools are loaded);

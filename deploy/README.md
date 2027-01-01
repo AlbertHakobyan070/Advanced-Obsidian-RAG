@@ -144,9 +144,9 @@ handled by the one-shot `volume-perms` service, which runs on every `up`.
 | PaddleOCR GPU, embedding sidecar (`Dockerfile`) | yes | **no** — CUDA wheels and an NVIDIA runtime only exist for amd64 |
 | embedding sidecar CPU (`embed-sidecar/Dockerfile.cpu`) | yes | yes |
 
-CI builds both architectures of the CPU images (`.github/workflows/docker-build.yml`);
-the arm64 build there is emulated (QEMU), and it **builds** the image — nothing in CI
-*runs* it. Without building anything, `uv pip compile requirements.txt -c
+The image workflow (see [CI](#ci)) builds both architectures of the CPU images; the arm64
+build there is emulated (QEMU), and it **builds** the image — nothing in CI *runs* it.
+Without building anything, `uv pip compile requirements.txt -c
 deploy/docker/constraints.txt --python-platform aarch64-unknown-linux-gnu --python-version
 3.11 --only-binary :all:` proves every Python pin has an arm64 wheel.
 
@@ -322,11 +322,17 @@ your registry and cluster, and nothing has been run against one.
 
 ## CI
 
-`.github/workflows/docker-build.yml` builds every image on pull requests and pushes
-nothing, and runs `tests/test_deploy_assets.py` (generator, pins, non-root, the
-build-context rules, and the manifests rendered and schema-checked offline). A
-separate job publishes to GHCR; it is **manual only** (a hand-started run with
-"publish" ticked) and has never been run.
+`.github/workflows/tests.yml` runs the whole test suite for every pull request, including
+`tests/test_deploy_assets.py` (generator, pins, non-root, the build-context rules, and the
+manifests rendered and schema-checked offline), and checks that the compose files parse.
+It builds no image.
+
+`.github/workflows/docker-build.yml` builds every image and pushes nothing. It is started
+**by hand only**, because a run costs many times the Actions minutes of the suite: before
+a release, and for a pull request that changes a Dockerfile, a pin or what an image copies
+(`gh workflow run docker-build.yml --ref <branch>`). Until someone starts it, an image that
+no longer builds goes unnoticed. A separate job publishes to GHCR; it runs only with
+"publish" ticked and has never been run.
 
 ## Not done
 

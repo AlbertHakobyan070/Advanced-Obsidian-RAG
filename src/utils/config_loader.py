@@ -85,6 +85,22 @@ class Config:
         return self._data
 
 
+def serve_only(cfg: Config) -> bool:
+    """security.serve_only: off without the key, and an error for anything but true or false.
+    Whoever wrote it meant to lock the install down, so a slip is never read as off."""
+    block = cfg.get("security")
+    if block is None:                    # no block, or nothing in it
+        return False
+    if not isinstance(block, dict):
+        raise ValueError("security in config.yaml must hold 'name: value' lines: look for a stray dash "
+                         "or a missing colon")
+    value = block.get("serve_only", False)
+    if not isinstance(value, bool):      # quoted as the file has it: :8051 sends this error to anyone who asks
+        raise ValueError("security.serve_only in config.yaml must be true or false, got "
+                         f"{cfg.raw_get('security.serve_only')!r}")
+    return value
+
+
 def persist_config_values(cfg_path: str | Path, changes: dict[str, Any]) -> list[str]:
     """
     Rewrite scalar values in config.yaml IN PLACE, preserving comments and

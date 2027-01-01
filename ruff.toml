@@ -1,0 +1,17 @@
+# Lint rules that catch bugs, not style. tests/test_lint_ratchet.py runs them over every
+# Python file git tracks or would track, and fails when a file gains a finding;
+# tests/ruff_baseline.json holds the counts that existed when the ratchet came in. No
+# formatter: it would churn the large modules and bury real diffs.
+target-version = "py311"
+extend-exclude = [".claude"]    # other worktrees live there in a developer's checkout
+
+[lint]
+select = [
+    "E9",       # syntax errors, and files ruff cannot read
+    "F",        # pyflakes: undefined or unused names, redefinitions
+    "B",        # bugbear: mutable defaults, loop-variable closures, zip without strict
+    "BLE001",   # except Exception / except BaseException
+    "E722",     # bare except, which BLE001 leaves out
+    "S110",     # try / except / pass
+    "PLE",      # pylint errors
+]

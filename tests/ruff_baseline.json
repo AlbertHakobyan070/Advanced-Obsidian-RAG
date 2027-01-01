@@ -1,0 +1,299 @@
+{
+ "app.py": {
+  "BLE001": 1
+ },
+ "build_hype.py": {
+  "BLE001": 1
+ },
+ "canvas_refresh.py": {
+  "B905": 2
+ },
+ "delete_doc.py": {
+  "B905": 1
+ },
+ "embed-sidecar/server.py": {
+  "B904": 1,
+  "BLE001": 1
+ },
+ "eval/bench/configs.py": {
+  "B905": 1
+ },
+ "eval/bench/draft.py": {
+  "B905": 1
+ },
+ "eval/bench/judge.py": {
+  "B905": 1,
+  "BLE001": 1
+ },
+ "eval/bench/metrics.py": {
+  "B905": 1
+ },
+ "eval/bench/questions.py": {
+  "B904": 1
+ },
+ "eval/bench/report.py": {
+  "B905": 1
+ },
+ "eval/bench/route_strata.py": {
+  "B905": 1
+ },
+ "eval/bench/runner.py": {
+  "B905": 1,
+  "BLE001": 2
+ },
+ "eval/bench/stats.py": {
+  "B905": 1
+ },
+ "manage_api.py": {
+  "B904": 4,
+  "BLE001": 36,
+  "F402": 1,
+  "S110": 5
+ },
+ "ocr-sidecar/server.py": {
+  "BLE001": 7
+ },
+ "recalibrate_courses.py": {
+  "B905": 1
+ },
+ "serve_api.py": {
+  "B905": 1,
+  "BLE001": 18
+ },
+ "src/embeddings/embedder.py": {
+  "B905": 1
+ },
+ "src/embeddings/reembed.py": {
+  "B905": 5
+ },
+ "src/fetch_engines.py": {
+  "BLE001": 1
+ },
+ "src/generation/generator.py": {
+  "BLE001": 1
+ },
+ "src/index_ops.py": {
+  "B007": 2,
+  "B905": 6
+ },
+ "src/ingestion/canvas_edit.py": {
+  "B007": 1,
+  "B904": 1
+ },
+ "src/ingestion/code_loader.py": {
+  "B905": 1,
+  "BLE001": 1,
+  "F541": 3
+ },
+ "src/ingestion/ipynb_loader.py": {
+  "B905": 1,
+  "BLE001": 4,
+  "F541": 3
+ },
+ "src/ingestion/obsidian_parser.py": {
+  "BLE001": 1,
+  "F401": 2,
+  "F541": 3,
+  "F841": 1
+ },
+ "src/ingestion/ocr_paddle.py": {
+  "BLE001": 1
+ },
+ "src/ingestion/ocr_scan.py": {
+  "BLE001": 2,
+  "S110": 1
+ },
+ "src/ingestion/ocr_vlm.py": {
+  "BLE001": 4,
+  "F401": 1
+ },
+ "src/ingestion/pdf_loader.py": {
+  "BLE001": 13,
+  "F401": 1,
+  "F541": 3,
+  "S110": 1
+ },
+ "src/ingestion/web_import.py": {
+  "BLE001": 3
+ },
+ "src/knowledge_map/coverage.py": {
+  "B905": 1
+ },
+ "src/knowledge_map/llm_step.py": {
+  "BLE001": 1
+ },
+ "src/knowledge_map/run.py": {
+  "B023": 4
+ },
+ "src/knowledge_map/scout.py": {
+  "B904": 1
+ },
+ "src/ocr_studio/engines.py": {
+  "BLE001": 2
+ },
+ "src/ocr_studio/pages.py": {
+  "B904": 1
+ },
+ "src/ocr_studio/render.py": {
+  "B023": 1,
+  "B904": 1
+ },
+ "src/pipeline.py": {
+  "B905": 2
+ },
+ "src/retrieval/context_expand.py": {
+  "B905": 1,
+  "BLE001": 1,
+  "F401": 1
+ },
+ "src/retrieval/evidence_pack.py": {
+  "B905": 1
+ },
+ "src/retrieval/graph_expand.py": {
+  "B905": 5
+ },
+ "src/retrieval/hyde.py": {
+  "BLE001": 1
+ },
+ "src/retrieval/omnisearch_client.py": {
+  "BLE001": 3,
+  "S110": 1
+ },
+ "src/retrieval/outline.py": {
+  "B905": 1
+ },
+ "src/retrieval/relevance_gate.py": {
+  "B905": 1
+ },
+ "src/retrieval/reranker.py": {
+  "B905": 2
+ },
+ "src/retrieval/retriever.py": {
+  "B905": 6
+ },
+ "src/versioning/update.py": {
+  "B905": 3
+ },
+ "tests/test_audit_mode_api.py": {
+  "F811": 1
+ },
+ "tests/test_bench_questions.py": {
+  "F401": 1
+ },
+ "tests/test_bench_runner.py": {
+  "B905": 1
+ },
+ "tests/test_bench_stats.py": {
+  "B905": 1
+ },
+ "tests/test_canvas_refresh.py": {
+  "B905": 2
+ },
+ "tests/test_canvas_staging.py": {
+  "B008": 1
+ },
+ "tests/test_chunk_file_losses.py": {
+  "B023": 1
+ },
+ "tests/test_codemode.py": {
+  "F811": 20
+ },
+ "tests/test_compare_models.py": {
+  "B905": 1
+ },
+ "tests/test_compare_stream.py": {
+  "B905": 1,
+  "F401": 1
+ },
+ "tests/test_config_writer.py": {
+  "B905": 1
+ },
+ "tests/test_delete_all_collections.py": {
+  "B905": 1
+ },
+ "tests/test_deploy_assets.py": {
+  "B905": 1
+ },
+ "tests/test_doc_versioning.py": {
+  "B905": 3,
+  "F841": 1
+ },
+ "tests/test_e2e_console_flows.py": {
+  "B905": 1
+ },
+ "tests/test_embedding_guard.py": {
+  "B905": 2
+ },
+ "tests/test_embedding_registry.py": {
+  "B905": 1
+ },
+ "tests/test_generation_hardening.py": {
+  "F401": 1
+ },
+ "tests/test_graph_twin.py": {
+  "B905": 2
+ },
+ "tests/test_hyde_cache.py": {
+  "BLE001": 1
+ },
+ "tests/test_index_ops.py": {
+  "B023": 1,
+  "B905": 4
+ },
+ "tests/test_job_cancel.py": {
+  "BLE001": 1
+ },
+ "tests/test_km_walk.py": {
+  "B905": 1
+ },
+ "tests/test_lane_weights.py": {
+  "F401": 1
+ },
+ "tests/test_laya_notebook.py": {
+  "B905": 1
+ },
+ "tests/test_ocr_studio.py": {
+  "B905": 1
+ },
+ "tests/test_onnx_reranker.py": {
+  "B905": 1
+ },
+ "tests/test_pipeline_generated.py": {
+  "B905": 1
+ },
+ "tests/test_profiles.py": {
+  "F811": 1
+ },
+ "tests/test_recalibrate_courses.py": {
+  "B905": 2
+ },
+ "tests/test_reembed.py": {
+  "B905": 2,
+  "F401": 2
+ },
+ "tests/test_replace_without_gap.py": {
+  "B905": 3
+ },
+ "tests/test_reranker_config.py": {
+  "F811": 1
+ },
+ "tests/test_review036_misc.py": {
+  "F401": 1
+ },
+ "tests/test_scope_lanes.py": {
+  "B905": 1,
+  "F401": 1
+ },
+ "tests/test_sdk.py": {
+  "B023": 3
+ },
+ "tests/test_stamp_provenance.py": {
+  "B905": 2
+ },
+ "tests/test_stream_display.py": {
+  "B905": 1
+ },
+ "tools/laya/export_pairs.py": {
+  "B905": 3
+ }
+}

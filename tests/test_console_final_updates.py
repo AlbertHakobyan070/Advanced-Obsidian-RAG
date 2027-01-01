@@ -145,6 +145,86 @@ def test_restart_both_reports_on_the_visible_split_button():
     assert 'lbl.textContent="restart :8051"' in once
 
 
+def _run_page(function: str, harness: str):
+    """Run one of the page's functions under node. `harness` defines what it calls and logs one JSON value."""
+    r = subprocess.run([NODE, "-"], input=_fn(function) + "\n}\n" + textwrap.dedent(harness), capture_output=True,
+                       text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@needs_node
+def test_restart_both_says_that_the_console_closes_for_good():
+    """With security.serve_only switched on no new console comes: the page says so at once, and not as a failure."""
+    out = _run_page("async function restartAllOnce(confirmed){", """
+        const els = {}, $ = k => els[k] ??= {style: {}, click() {}};
+        const state = {timers: {}, ragApi: "http://q"}, uiConfirm = async () => true, ragLogTail = async () => "";
+        let now, tick, answers, restarting, seen;
+        Date.now = () => now;
+        const setInterval = f => { tick = f; return 1; }, clearInterval = id => { if (id === 1) tick = null; };
+        const report = () => $("#rag-restart-out").style, toast = () => {};
+        const showRagFailure = (...a) => { seen.push([Math.round(now / 1000), ...a]); report().display = ""; };
+        const watchRagReady = () => seen.push([Math.round(now / 1000), "watching :8051"]);
+        const api = async (path, opts) => {
+          if (opts) return {port: 8051, console: {restarting, boot_id: "old"}};
+          const a = answers.length > 1 ? answers.shift() : answers[0];
+          if (!a) throw new Error("Failed to fetch");
+          return a;
+        };
+        const run = async (r, a) => {
+          [now, tick, seen, restarting, answers] = [0, null, [], r, a];
+          await restartAllOnce(true);
+          for (let i = 0; i < 100 && tick; i++) { now += 1000; await tick(); }
+          return seen;
+        };
+        (async () => {
+          const old = {boot_id: "old", restart_aborted: null}, off = {...old, restart_aborted: "a job was queued"};
+          console.log(JSON.stringify({
+            closes: await run(false, [old, null]),
+            calledOff: await run(false, [old, null, null, null, old, off]),
+            dot: els["#dot-manage"].className,
+            again: [await run(false, [old, null, {boot_id: "new"}]), report().display],
+            lost: await run(true, [old, null]),
+            back: await run(true, [old, null, {boot_id: "new"}]),
+            stays: await run(true, [old, off]),
+          }));
+        })();
+    """)
+    # said at once and only once: the console's own answer says it, no look has to prove it. :8051 is still waited for
+    (at, title, why, log, then, look), watching = out["closes"]
+    assert (at, look, log) == (0, "done", None) and "closes for good" in title and watching == [0, "watching :8051"]
+    assert "security.serve_only" in why and "MCP server" in then and "http://q/health" in then
+    # taken back when the console calls its exit off, however many looks failed or found it still there before
+    assert [said[1] for said in out["calledOff"]] == [title, "watching :8051", "the console was not restarted"]
+    assert out["calledOff"][2][2] == "a job was queued" and out["dot"] == "dot ok"
+    # and hidden when somebody starts the console again meanwhile
+    assert [said[1] for said in out["again"][0]] == [title, *["watching :8051"] * 2] and out["again"][1] == "none"
+    # with a new console to come, it ends as before
+    assert out["lost"][0][1].startswith("the console did not come back") and out["lost"][0][0] > 90
+    assert out["back"] == [[3, "watching :8051"]]
+    assert [said[1:3] for said in out["stays"]] == [["the console was not restarted", "a job was queued"]]
+
+
+@needs_node
+def test_a_query_api_that_never_gets_ready_is_not_called_a_crash():
+    """Over a wrong security: value it answers every request with that error, which no page may read (no CORS then)."""
+    title, why, log = _run_page("function watchRagReady(lbl,reset,t0,onReady){", """
+        const els = {}, $ = k => els[k] ??= {}, state = {ragApi: "http://q"}, toast = () => {};
+        const ragLogTail = async () => "the log", authFetch = async () => { throw new TypeError("Failed to fetch"); };
+        let now = 0, tick, said;
+        Date.now = () => now;
+        const setInterval = f => { tick = f; return 1; }, clearInterval = () => { tick = null; };
+        const showRagFailure = (...a) => { said = a; };
+        (async () => {
+          watchRagReady({}, () => {}, 0, () => {});
+          while (tick) { now += 3000; await tick(); }
+          console.log(JSON.stringify(said));
+        })();
+    """)
+    assert "never reported ready" in title and log == "the log"
+    assert "config.yaml" in why and "http://q/health" in why
+
+
 # ---- 4 + 5. exports, table position, frozen Output ---------------------------------------
 
 def test_the_model_table_comes_after_the_overlap_section_and_both_export():
