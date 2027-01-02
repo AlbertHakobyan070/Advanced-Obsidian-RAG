@@ -149,6 +149,16 @@ def test_a_queued_or_running_job_blocks_the_restart(console, status):
     assert client.post("/api/service/restart-all").status_code == 200
 
 
+def test_a_running_delete_or_retag_blocks_the_restart(console):
+    """Otherwise :8051 restarts at once and the console's own exit waits for the delete, unannounced."""
+    m, client, calls = console
+    with m._store_claim:
+        r = client.post("/api/service/restart-all")
+    assert r.status_code == 409 and "delete or retag is running" in r.json()["error"]
+    assert calls == []
+    assert client.post("/api/service/restart-all").status_code == 200 and not m._store_claim.locked()
+
+
 def test_a_failed_query_api_restart_leaves_the_console_running(console, monkeypatch):
     m, client, calls = console
 
@@ -190,7 +200,7 @@ def test_the_exit_uses_the_relaunch_code(management_module):
     assert codes == [m.CONSOLE_RESTART_EXIT] == [75]
 
 
-@pytest.mark.parametrize("lock_name", ["_CONFIG_WRITE_LOCK", "_vault_lock", "_eval_lock",
+@pytest.mark.parametrize("lock_name", ["_store_claim", "_CONFIG_WRITE_LOCK", "_vault_lock", "_eval_lock",
                                        "_manifest_lock", "_jobs_lock"])
 def test_the_exit_waits_for_an_in_flight_write(management_module, lock_name):
     """os._exit between a write's open and its replace would tear config.yaml, the

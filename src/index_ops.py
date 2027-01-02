@@ -62,6 +62,40 @@ def chunk_jsonls(cfg) -> list[Path]:
     return chunk_union_files(cfg.path("paths.chunks_file"))
 
 
+def store_differences(cfg, client, collection: str) -> dict:
+    """The documents on which the chunk files and `collection` disagree, by chunk id. Reads only.
+
+    {"file_ids", "dense_ids": how many ids each side holds, "file_only", "dense_only": source file ->
+    ids the other side lacks, "unreadable": chunk file -> lines that are no record}. An id alone is
+    compared: old text or a lost label under the same id does not show. A file that was ingested and
+    not appended yet is file_only too."""
+    source, unreadable = {}, {}
+    for path in chunk_jsonls(cfg):
+        with open(path, "rb") as f:
+            for raw in f:
+                if not raw.strip():
+                    continue
+                try:
+                    rec = json.loads(raw.decode("utf-8", errors="replace"))
+                    meta = rec.get("metadata") or {}
+                    doc_id = rec.get("doc_id") or rec.get("id") or meta["id"]     # Chunk.from_jsonl_record's rule
+                    source.setdefault(str(doc_id), str(meta.get("source_file", "")))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    unreadable[path.name] = unreadable.get(path.name, 0) + 1
+    col = client.get_collection(collection)
+    dense, at = set(), 0
+    while ids := col.get(limit=PAGE, offset=at, include=[])["ids"]:
+        dense.update(ids)
+        at += len(ids)
+    extra = sorted(dense - source.keys())
+    metas = [m for k in range(0, len(extra), PAGE)
+             for m in col.get(ids=extra[k:k + PAGE], include=["metadatas"])["metadatas"]]
+    return {"file_ids": len(source), "dense_ids": len(dense),
+            "file_only": dict(Counter(source[i] for i in source.keys() - dense)),
+            "dense_only": dict(Counter(str((m or {}).get("source_file", "")) for m in metas)),
+            "unreadable": unreadable}
+
+
 def backup_jsonl(path: Path, tag: str) -> Path:
     """Copy `path` to its next free .bak name and return that name. One request can rewrite a
     file twice in a second (two documents on a small vault). The name is taken with an exclusive

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from functools import lru_cache
+from functools import lru_cache, wraps
 import itertools
 import hashlib
 import json
@@ -307,6 +307,10 @@ _ORDER: list[str] = []
 _QUEUE: "Queue[str]" = Queue()
 _PROCS: dict[str, subprocess.Popen] = {}
 _jobs_lock = threading.Lock()
+# Held by a delete or a retag from its first check to its answer, and by the worker while it marks a job
+# running. Two that overlap each rewrite chunks.jsonl from the rows they read: the later replace brings
+# back what the earlier one dropped. Taken BEFORE every other lock here.
+_store_claim = threading.Lock()
 
 # Each job runs in a process group of its own, so a cancel ends what the job started
 # too (an OCR engine, a headless browser, a pip run), not only main.py: terminate() on
@@ -1049,7 +1053,8 @@ def _worker() -> None:
         job = _JOBS.get(jid)
         if job is None or job.status == "cancelled" or _skip_if_blocked(job):
             continue
-        with _jobs_lock:                    # a cancel between the check above and here wins
+        # The claim: no job starts inside a delete or a retag that has already looked for running jobs.
+        with _store_claim, _jobs_lock:      # a cancel between the check above and here wins
             if job.status == "cancelled":
                 continue
             job.status, job.started = "running", time.time()
@@ -1634,7 +1639,26 @@ def _writers_busy_answer(what: str, done: str, readers: bool = True) -> JSONResp
         f"Nothing was {done}.")}, status_code=409)
 
 
+def _store_writer(route):
+    """For every route that writes the stores itself: one at a time, and no job starts meanwhile. The
+    other one is refused, not queued: a delete can take minutes. The second of waiting is for the worker,
+    which holds the claim only while it marks a job running."""
+    @wraps(route)
+    def one_at_a_time(body):
+        if not _store_claim.acquire(timeout=1):
+            return JSONResponse({"ok": False, "error": (
+                "Another delete or retag is running. Nothing was changed. "
+                "Repeat this request when it has finished (one request can name several documents).")},
+                status_code=409)
+        try:
+            return route(body)
+        finally:
+            _store_claim.release()
+    return one_at_a_time
+
+
 @app.post("/api/documents/delete")
+@_store_writer
 def documents_delete(body: DeleteIn) -> dict:
     """
     Remove documents from the INDEX (never from the vault): paged delete from
@@ -1718,6 +1742,7 @@ def _retag_meta(m: dict, set_domain: Optional[str], set_course: Optional[str],
 
 
 @app.post("/api/documents/retag")
+@_store_writer
 def documents_retag(body: RetagIn) -> dict:
     """
     Set domain and/or course and/or add/remove tags on whole documents.
@@ -7956,8 +7981,8 @@ def _exit_for_relaunch(delay: float = 1.0, _exit=os._exit) -> None:
     """Exit with CONSOLE_RESTART_EXIT once no console write is in flight.
 
     The delay lets the restart-all response reach the browser. The locks that
-    guard config.yaml, the vault registry, an eval set and the manifest cache
-    are then held, so the exit cannot land between one of those writes' open
+    guard config.yaml, the vault registry, an eval set, the manifest cache and
+    a delete's or retag's writes to the stores are then held, so the exit cannot land between one of those writes' open
     and its replace. _jobs_lock is held too, for one more check: a job queued
     after restart-all looked (its :8051 restart takes seconds, and nothing
     stops a job being posted meanwhile) would be orphaned by the exit, so the
@@ -7973,7 +7998,7 @@ def _exit_for_relaunch(delay: float = 1.0, _exit=os._exit) -> None:
         # The order other code nests them in: a vault switch holds _vault_lock
         # while it writes config.yaml under _CONFIG_WRITE_LOCK. Taking them the
         # other way round could deadlock against a switch in flight.
-        for lock in (_vault_lock, _CONFIG_WRITE_LOCK, _eval_lock, _manifest_lock,
+        for lock in (_store_claim, _vault_lock, _CONFIG_WRITE_LOCK, _eval_lock, _manifest_lock,
                      _jobs_lock):
             held.enter_context(lock)
         busy = [f"{j.kind} {j.id}" for j in _JOBS.values()
@@ -8017,7 +8042,7 @@ def service_restart_all() -> dict:
 
     Refuses, restarting nothing, when the console has no launcher that would
     relaunch it, while a job is queued or running (exiting would orphan its
-    subprocess), when config.yaml cannot be read or has an error under
+    subprocess), while a delete or retag runs, when config.yaml cannot be read or has an error under
     security: (the new processes would only meet that error), or while a
     restart-all is already under way. A failed :8051 restart also leaves the
     console running. Otherwise :8051 is relaunched exactly as
@@ -8042,6 +8067,11 @@ def service_restart_all() -> dict:
             f"{len(busy)} job(s) queued or running — restarting the console would "
             "orphan them. Nothing was restarted; try again when the Jobs tab is idle.")},
             status_code=409)
+    if not _store_claim.acquire(timeout=1):          # the exit would wait for it, perhaps for minutes
+        return JSONResponse({"ok": False, "error": (
+            "a delete or retag is running. Nothing was restarted; try again when it has finished.")},
+            status_code=409)
+    _store_claim.release()
     try:                                             # config.yaml as the new processes will read it
         cfg = load_config()
         closes = guard_settings(cfg, own_port=_rag_port()).serve_only

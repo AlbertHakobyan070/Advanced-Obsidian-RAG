@@ -152,6 +152,7 @@ measured slower than torch: measure on yours before switching.
 | `build_tantivy.py` | EXPERIMENTAL. Build the tantivy index beside the BM25 pickle (optional `tantivy` package), so `retrieval.sparse_backend: tantivy` can rank the BM25 lanes; restart the query API after switching. While that backend is set, every sparse rebuild rebuilds it too, and a stale index is refused rather than searched. |
 | `recalibrate_courses.py` | Re-tag the grouping label in place without re-embedding; changes only labels a machine made (a hand retag is reported, not changed); `--all-files`, `--include-path`, `--where-course`, `--report` list exactly which chunks change. |
 | `main.py relocate` | Metadata-only move of indexed files (`rename_map.jsonl`): rewrites path metadata in every JSONL, parents, HyPE, every collection and OCR Studio; `--dry-run` / `--verify`; refuses canvas files (REPLACE them); servers down, then `rebuild_bm25.py`. |
+| `main.py check-stores` | Read only. Names every document whose chunks are in the chunk files and not in the active collection, or the other way round, and exits `1` when there is one. A file that was ingested and not appended yet is named too. Run it while no job, delete or retag writes the index. |
 | `delete_doc.py` | Preview only: lists what a removal would touch and prints the console's `POST /api/documents/delete` call, which removes it from both indexes. |
 | `dedup_jsonl.py` | Drop duplicate `doc_id`s from a chunk file. |
 | `build_hype.py` | Build hypothetical-prompt embeddings (HyPE) for a scoped set. |

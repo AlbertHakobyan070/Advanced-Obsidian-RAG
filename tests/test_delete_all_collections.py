@@ -7,8 +7,11 @@ A document delete used to leave the chunk in every collection but the active one
 parents sidecar, and it rewrote the JSONLs with no backup. Real Chroma stores and
 JSONLs under tmp_path; manage_api is pointed at them with monkeypatched globals.
 """
+import ast
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from eval.bench.questions import question_from_dict, save_suite
+from src import index_ops
 from src.embeddings.registry import EmbeddingSpec
 from src.embeddings.sidecar import make_sidecar, write_sidecar
 from src.utils.chroma_client import persistent_client
@@ -518,3 +522,230 @@ def test_a_chroma_failure_part_way_is_a_500_saying_what_may_be_gone(world, monke
 
     assert r.status_code == 500, "a part-way Chroma failure still answered 200"
     assert "part way" in r.json()["error"] and "injected failure" in r.json()["error"]
+
+
+# ---- one writer of the stores at a time (manage_api._store_claim) ----
+
+
+def _post(m, what, source, **more):
+    return TestClient(m.app, base_url="http://127.0.0.1").post(
+        f"/api/documents/{what}", json={"source_files": [source], "rebuild": False, **more})
+
+
+def _in_file(world, source):
+    return [r["doc_id"] for r in map(json.loads, world.data.joinpath("chunks.jsonl").read_text("utf-8").splitlines())
+            if r["metadata"]["source_file"] == source]
+
+
+@pytest.fixture
+def held(world, monkeypatch):
+    """Runs the first request up to its backup of chunks.jsonl (read done, replace not) and holds it there."""
+    reached, go, real = threading.Event(), threading.Event(), index_ops.backup_jsonl
+
+    def backup(path, tag):
+        if not reached.is_set():
+            reached.set()
+            assert go.wait(30), "the test never released the first request"
+        return real(path, tag)
+    monkeypatch.setattr(index_ops, "backup_jsonl", backup)
+    answer, threads = {}, []
+
+    def start(*args, **more):
+        t = threading.Thread(target=lambda: answer.update(r=_post(world.m, *args, **more)))
+        threads.append(t)
+        t.start()
+        assert reached.wait(30), "the first request never reached its rewrite"
+
+    def finish():
+        go.set()
+        threads[0].join(30)
+        return answer["r"]
+    yield SimpleNamespace(start=start, finish=finish)
+    go.set()
+    for t in threads:
+        t.join(30)
+
+
+@pytest.mark.parametrize("first, more", [("delete", {}), ("retag", {"domain": "db"})])
+def test_a_delete_that_was_confirmed_stays_deleted(world, held, first, more):
+    held.start(first, "b.md", **more)
+    second = _post(world.m, "delete", "a.md")
+    assert held.finish().status_code == 200
+
+    if second.status_code == 200:                     # whoever is told "deleted" must find it deleted
+        assert _in_file(world, "a.md") == _ids(world.main, "a.md") == [], "the other request put a.md back"
+    assert second.status_code == 409 and "Nothing was changed" in second.json()["error"]
+    assert _in_file(world, "a.md") == _ids(world.main, "a.md") == ["a1", "a2"]      # refused: untouched in both
+    assert _post(world.m, "delete", "a.md").status_code == 200                      # the claim was given back
+    assert _in_file(world, "a.md") == _ids(world.main, "a.md") == []
+
+
+def test_a_retag_is_refused_while_a_delete_runs(world, held):
+    held.start("delete", "a.md")
+    assert _post(world.m, "retag", "b.md", domain="db").status_code == 409
+    assert held.finish().status_code == 200 and _in_file(world, "a.md") == []
+
+
+def test_a_job_queued_during_a_delete_starts_after_it(world, held, monkeypatch, tmp_path):
+    m, started = world.m, []
+
+    class Done:
+        def __init__(self, *a, **k):
+            started.append(1)
+            self.pid = 424242
+
+        def poll(self):
+            return 0
+
+        def wait(self):
+            return 0
+    monkeypatch.setattr(m.subprocess, "Popen", Done)
+    monkeypatch.setattr(m, "_write_job_record", lambda job: None)
+    job = m.Job(id="claim1", kind="ingest_md", argv=["x"], params={}, log_file=str(tmp_path / "j.log"))
+    held.start("delete", "a.md")
+    monkeypatch.setitem(m._JOBS, job.id, job)
+    m._QUEUE.put(job.id)
+    time.sleep(0.5)
+    assert not started and job.status == "queued", "a writing job started inside a delete"
+    assert held.finish().status_code == 200
+    end = time.monotonic() + 20
+    while job.ended is None and time.monotonic() < end:
+        time.sleep(0.02)
+    assert started and job.status == "done"
+
+
+def test_a_failed_request_gives_the_claim_back(world, monkeypatch):
+    monkeypatch.setattr(world.m, "build_manifest", lambda *a, **k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        _post(world.m, "delete", "a.md")
+    assert not world.m._store_claim.locked()
+
+
+def _unclaimed(source):
+    """Routes that reach a store write through functions of this file, without @_store_writer."""
+    funcs = {f.name: f for f in ast.walk(ast.parse(source)) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    def name(node):
+        return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+
+    def writes(fn, seen):
+        if fn in seen:
+            return False
+        calls = [c for c in ast.walk(funcs[fn]) if isinstance(c, ast.Call)]
+        return any(name(c.func) in ("rewrite_jsonl", "delete_sources", "settle_other_rows")
+                   or name(c.func) in ("add", "update", "upsert", "delete") and any(k.arg == "ids" for k in c.keywords)
+                   or name(c.func) in funcs and writes(name(c.func), seen | {fn}) for c in calls)
+
+    def marks(f):
+        return [ast.unparse(d) for d in f.decorator_list]
+    routes = [n for n, f in funcs.items() if any(d.startswith("app.") for d in marks(f)) and writes(n, frozenset())]
+    # The LAST mark: above @app.post it would wrap a function that FastAPI never calls.
+    return routes, [n for n in routes if marks(funcs[n])[-1] != "_store_writer"]
+
+
+def test_every_route_that_writes_the_stores_takes_the_claim(world):
+    routes, without = _unclaimed(Path(world.m.__file__).read_text(encoding="utf-8"))
+    assert {"documents_delete", "documents_retag"} <= set(routes), "the scan no longer sees the known writers"
+    assert not without, f"add @_store_writer under @app.post: {without}"
+    wrong = '@_store_writer\n@app.post("/x")\ndef x(body):\n    rewrite_jsonl()\n'
+    assert _unclaimed(wrong)[1] == ["x"]
+
+
+# ---- a console that dies inside a delete (Chroma first, then the files) ----
+
+
+class _Killed(BaseException):
+    """Not an Exception: no handler of the route may answer for a process that is gone."""
+
+
+DELETE_STEPS = 6                                      # three collections, then chunks, HyPE and parents
+
+
+@pytest.mark.parametrize("step", range(DELETE_STEPS + 1))
+def test_repeating_a_delete_heals_a_kill_at_any_step(world, monkeypatch, step):
+    """A kill before each write in turn, then the same request again. A raise still runs the finally
+    blocks, so a temp file that a real kill leaves behind is not covered here."""
+    from chromadb.api.models.Collection import Collection
+    from src.utils import atomic_io
+    m, done, armed = world.m, [], [True]
+
+    def counted(real):
+        def call(*a, **k):
+            if armed[0] and len(done) == step:
+                raise _Killed
+            done.append(1)
+            return real(*a, **k)
+        return call
+    monkeypatch.setattr(Collection, "delete", counted(Collection.delete))
+    monkeypatch.setattr(atomic_io, "_replace", counted(atomic_io._replace))
+    body = m.DeleteIn(source_files=["a.md"], rebuild=False)
+
+    if step < DELETE_STEPS:
+        with pytest.raises(_Killed):
+            m.documents_delete(body)
+        armed[0] = False
+        assert m.documents_delete(body)["ok"]
+    else:                                             # no step left to kill: DELETE_STEPS counts them all
+        assert m.documents_delete(body)["ok"] and len(done) == DELETE_STEPS
+
+    assert [_ids(c, "a.md") for c in (world.main, world.eg2, world.hype)] == [[], [], []]
+    for name in ("chunks.jsonl", "hype_questions.jsonl", "parents_md.jsonl"):
+        assert b'"a.md"' not in (world.data / name).read_bytes(), name
+    assert _in_file(world, "b.md") == ["b1"] and _ids(world.main, "b.md") == ["b1"]
+
+
+# ---- index_ops.store_differences and main.py check-stores ----
+
+
+def _check_stores(world, capsys, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "load_config", lambda path: world.cfg)
+    monkeypatch.setattr(main, "_bootstrap_logging", lambda cfg: None)
+    args = main.build_parser().parse_args(["check-stores"])
+    try:
+        args.func(args)
+    except SystemExit as e:
+        return e.code, capsys.readouterr()
+    return 0, capsys.readouterr()
+
+
+def test_check_stores_names_the_documents_the_stores_disagree_on(world, capsys, monkeypatch):
+    monkeypatch.setattr(index_ops, "PAGE", 2)                        # more rows than one page
+    with open(world.data / "pdf_chunks.jsonl", "wb") as f:           # p1 was never embedded in this world
+        f.write(_lines(_chunk("b1", "b.md"), {**_chunk("b1", "b.md"), "doc_id": None, "id": "b1"}))    # an old row's id
+    before = {p.name: p.read_bytes() for p in world.data.iterdir()}
+    assert _check_stores(world, capsys, monkeypatch)[0] == 0
+
+    world.main.delete(ids=["a1", "a2"])
+    world.main.add(ids=["z1"], embeddings=[[1.0, 0.0, 0.0]], documents=["z"], metadatas=[{"source_file": "z.md"}])
+    assert index_ops.store_differences(world.cfg, world.client, ACTIVE) == {
+        "file_ids": 3, "dense_ids": 2, "file_only": {"a.md": 2}, "dense_only": {"z.md": 1}, "unreadable": {}}
+    code, said = _check_stores(world, capsys, monkeypatch)
+    assert code == 1 and "a.md: 2 id(s) only in the chunk files" in said.out
+    assert "z.md: 1 id(s) only in obsidian_vault" in said.out
+    assert {p.name: p.read_bytes() for p in world.data.iterdir()} == before
+
+
+def test_check_stores_counts_a_line_that_is_no_record(world, capsys, monkeypatch):
+    with open(world.data / "pdf_chunks.jsonl", "wb") as f:
+        f.write(_lines(_chunk("b1", "b.md")) + b'{"doc_id": "cut\n[1]\n{"text": "no id"}\n')
+    code, said = _check_stores(world, capsys, monkeypatch)
+    assert code == 1 and "pdf_chunks.jsonl: 3 line(s) that are no chunk record" in said.out
+
+
+@pytest.mark.parametrize("empty_folder", [False, True])
+def test_check_stores_never_creates_a_missing_store(world, capsys, monkeypatch, tmp_path, empty_folder):
+    store = tmp_path / "not-there"
+    if empty_folder:
+        store.mkdir()
+    world.cfg.as_dict()["paths"]["chroma_dir"] = str(store)
+    code, said = _check_stores(world, capsys, monkeypatch)
+    assert code == 2 and "no vector store" in said.err
+    assert list(store.iterdir()) == [] if empty_folder else not store.exists()
+
+
+def test_check_stores_says_when_the_collection_is_missing(world, capsys, monkeypatch):
+    """Not exit 1: that means the stores were compared and differ."""
+    world.cfg.as_dict()["paths"]["collection_name"] = "never_built"
+    code, said = _check_stores(world, capsys, monkeypatch)
+    assert code == 2 and "never_built" in said.err

@@ -26,6 +26,27 @@ reconstructed on 2026-10-14 from the commit history and the session notes,
 one per shipped milestone, so read them as a map of when things landed rather
 than as release-day notes.
 
+## [0.39.1] - 2027-01-02
+
+One fix: a deleted document could come back. Earlier versions have the bug too, so update if you delete or retag documents.
+Nothing is re-embedded and no setting changes.
+
+To see whether an earlier overlap left something behind, run `python main.py check-stores` while nothing writes the index. A
+document you deleted that is named as "only in the chunk files" is such a leftover: delete it once more.
+
+### Added
+- **`main.py check-stores` names the documents on which the chunk files and the vector store disagree.** It reads only, and
+  exits with `1` when there is one and with `2` when it could not compare.
+
+### Changed
+- **Restart-all refuses while a delete or a retag runs** (`409`, nothing restarted), as it does while a job runs.
+
+### Fixed
+- **A deleted document no longer comes back when two requests overlap.** Two deletes, or a delete and a retag, sent at the same
+  moment both answered "done", and the later one wrote back the rows the earlier one had removed from the chunk file. The
+  next keyword index rebuild then made the document findable again. Now one runs and the other gets a `409` and changes
+  nothing, and no job starts inside a delete or a retag.
+
 ## [0.39.0] - 2027-01-01
 
 For installs that only answer questions, and for the programs that call them. A new serve-only mode closes everything but

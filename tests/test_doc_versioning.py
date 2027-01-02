@@ -7,8 +7,10 @@ tests/test_graph_engine.py's WhereCollection does), so a filter real Chroma woul
 range filter that costs seconds on the live store, cannot pass here by matching nothing. Its
 update/upsert merge metadata and delete a key set to None: chromadb 1.5.9's behaviour, probed.
 """
+import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -1015,3 +1017,105 @@ def test_adopt_verify_fetches_the_index_in_batches_and_never_for_pdfs(w, monkeyp
     out = vup.adopt(w.cfg, all_unknown=True, verify=True, client=w.client)
     assert out["counts"]["verified"] == 5 and out["skipped"][0]["source_file"] == "Books/b.pdf"
     assert calls and max(len(c) for c in calls) <= 2 and not any(s.endswith(".pdf") for c in calls for s in c)
+
+
+# ---- a kill at every step of an update ----
+
+
+def _record_steps(w, out, monkeypatch):
+    """Copy all stores just before each write of update(). A kill runs no finally block, so the states
+    are copied, not reached by raising. Returns the list of (label, folder, collection rows)."""
+    points = []
+
+    def snap(label):
+        folder = out / f"{len(points):03}"
+        shutil.copytree(w.data, folder / "data")
+        points.append((label, folder / "data", {n: copy.deepcopy(c.rows) for n, c in w.client.cols.items()}))
+
+    def watch(mp, obj, name, label):
+        real = getattr(obj, name)
+
+        def call(*a, **k):
+            snap(f"{label} {Path(a[-1]).name.split('.tmp')[0]}" if label in ("replace", "open", "unlink") else label)
+            return real(*a, **k)
+        mp.setattr(obj, name, call)
+
+    with monkeypatch.context() as mp:
+        watch(mp, os, "replace", "replace")
+        watch(mp, Path, "unlink", "unlink")
+        for n, c in w.client.cols.items():
+            for op in ("upsert", "update", "delete"):
+                watch(mp, c, op, f"{op} {n}")
+        watch(mp, E, "build_sparse_union", "sparse")
+        yield points
+        snap("end")
+
+
+@pytest.mark.parametrize("edited_since", [False, True])
+def test_an_update_killed_at_any_step_is_finished_by_the_next_one(w, tmp_path, monkeypatch, edited_since):
+    """Two documents in one batch. From each state a kill can leave, the next update must end with all
+    stores equal and the text that was indexed before still readable as a kept version."""
+    files, other = ["a.md", "b.md"], "obsidian_vault_eg2"
+    bm25 = w.data / "bm25.json"
+
+    def sparse(*a, **k):
+        rows = [r for f in index_ops.chunk_jsonls(w.cfg) for r in E.iter_jsonl_records(f)]
+        bm25.write_text(json.dumps(sorted([r["doc_id"], r["text"]] for r in rows)), encoding="utf-8")
+        return len(rows)
+
+    def text(rel, last):
+        return f"# {rel}\n\n{ONE}\n\n## Two\n\n{f'The {last} closing part of {rel}. ' * 9}\n"
+
+    def stores():
+        return {"dense": sorted([i, r[0]] for i, r in _col(w).rows.items()),
+                "files": sorted([r["doc_id"], r["text"]] for rel in files for r in jsonl_rows(w, rel)),
+                "sparse": json.loads(bm25.read_text(encoding="utf-8"))}
+
+    def kept(rel):
+        return [sorted([c["id"], c["text"]] for c in vup.history_version(w.cfg, rel, v["n"])["chunks"])
+                for v in vup.history(w.cfg, rel)["versions"]]
+
+    monkeypatch.setattr(E, "build_sparse_union", sparse)
+    monkeypatch.setattr("src.versioning.state.LOCK_TRIES", 1)
+    monkeypatch.setattr("src.versioning.state.LOCK_WAIT_S", 0)
+    w.client.cols[other] = FakeCollection(other)
+    before = {}
+    for rel in files:
+        put(w, rel, text(rel, "first"))
+        before[rel] = sorted([r["doc_id"], r["text"]] for r in ingest(w, rel))
+    w.client.cols[other].rows = copy.deepcopy(_col(w).rows)
+    for rel in files:
+        put(w, rel, text(rel, "second"), age=50)
+    vscan.scan(w.cfg)
+
+    steps = _record_steps(w, tmp_path / "steps", monkeypatch)
+    points = next(steps)
+    vup.update(w.cfg, files=files, client=w.client, embedder=w.emb)
+    assert next(steps, None) is None
+    want = stores()
+    assert want["dense"] == want["files"] == want["sparse"] and len(points) > 20
+    recorded = max(i for i, (label, *_) in enumerate(points) if label == "replace state.json")
+
+    bad = []
+    for k, (label, data, rows) in enumerate(points):
+        shutil.rmtree(w.data)
+        shutil.copytree(data, w.data)
+        for n, c in w.client.cols.items():
+            c.rows = copy.deepcopy(rows[n])
+        (w.data / "versions" / "state.json.lock").unlink(missing_ok=True)     # its message says to delete it
+        for rel in files:
+            put(w, rel, text(rel, "third" if edited_since else "second"), age=20 if edited_since else 50)
+        vscan.scan(w.cfg, label=f"step-{k}")          # two scans in one second need two names
+        monkeypatch.setattr(os, "getpid", lambda k=k: 900000 + k)             # the next update is another process
+        try:
+            vup.update(w.cfg, files=files, client=w.client, embedder=w.emb)
+        except VersioningError as e:
+            if edited_since or stores() != want:
+                bad.append((k, label, f"refused: {e}"))
+                continue
+        now = stores()
+        if not now["dense"] == now["files"] == now["sparse"] or not edited_since and now != want:
+            bad.append((k, label, "the stores differ"))
+        if not (edited_since and k > recorded):       # the killed update was complete: its own text is kept now
+            bad += [(k, label, f"{rel}: the earlier text is lost") for rel in files if before[rel] not in kept(rel)]
+    assert not bad, bad[:3]

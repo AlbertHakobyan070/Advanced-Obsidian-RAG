@@ -754,6 +754,33 @@ def cmd_stamp_provenance(args):
     print(f"NEXT: {sys.executable} rebuild_bm25.py, then restart :8051")
 
 
+def cmd_check_stores(args):
+    cfg = load_config(args.config)
+    _bootstrap_logging(cfg)
+    from src.utils.chroma_client import persistent_client
+
+    chroma_dir = cfg.path("paths.chroma_dir")
+    if not (chroma_dir / "chroma.sqlite3").is_file():     # opening a store that is not there would create it
+        print(f"ERROR: no vector store at {chroma_dir}", file=sys.stderr)
+        sys.exit(2)
+    name = cfg.get("paths.collection_name", "obsidian_vault")
+    client = persistent_client(chroma_dir)
+    if name not in {c.name for c in client.list_collections()}:
+        print(f"ERROR: {chroma_dir} has no collection {name}", file=sys.stderr)
+        sys.exit(2)
+    d = index_ops.store_differences(cfg, client, name)
+    print(f"chunk files {d['file_ids']} id(s), {name} {d['dense_ids']} id(s)")
+    for key, what in (("file_only", f"only in the chunk files, not in {name}"),
+                      ("dense_only", f"only in {name}, not in the chunk files")):
+        for source, n in sorted(d[key].items()):
+            print(f"{source or '(no source file)'}: {n} id(s) {what}")
+    for file, n in sorted(d["unreadable"].items()):
+        print(f"{file}: {n} line(s) that are no chunk record")
+    if d["file_only"] or d["dense_only"] or d["unreadable"]:
+        sys.exit(1)
+    print("The stores hold the same chunks")
+
+
 def cmd_versions(args):
     """Document versioning: scan | adopt | plan | update | keep. Prints a JSON line last."""
     import json
@@ -1202,6 +1229,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--yes", action="store_true",
                       help="Apply: Chroma first, then the JSONLs (with a .bak). Servers must be down")
     sp.set_defaults(func=cmd_stamp_provenance)
+
+    cs = sub.add_parser("check-stores",
+                        help="Read only: name every document whose chunks are in the chunk files and not "
+                             "in the active collection, or the other way round; exit 1 when there is one")
+    cs.set_defaults(func=cmd_check_stores)
 
     vs = sub.add_parser("versions",
                         help="Document versioning (versioning.enabled): scan the vault for documents changed "
